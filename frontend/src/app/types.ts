@@ -1,5 +1,5 @@
 export type AccommodationRequirement = 'REQUIRED' | 'NO_ROOM' | 'NO_DISPO' | 'UNRESOLVED';
-export interface AccommodationRequirementFields { hasFisAccommodationDeviation?: boolean; fisAccommodationDeviationReasons?: string[]; accommodationRequirement?: AccommodationRequirement; accommodationRequirementSource?: 'DEFAULT' | 'IMPORT' | 'MANUAL'; }
+export interface AccommodationRequirementFields { hasFisAccommodationDeviation?: boolean; fisAccommodationRequirementSources?: AccommodationRequirement[]; fisAccommodationDeviationReasons?: string[]; accommodationRequirement?: AccommodationRequirement; accommodationRequirementSource?: 'DEFAULT' | 'IMPORT' | 'MANUAL'; }
 export type AccommodationRateCategory = 'STANDARD' | 'SPECIAL';
 export interface AccommodationRateFields { accommodationRateCategory?: AccommodationRateCategory; accommodationRateSource?: 'DEFAULT' | 'MANUAL' | 'APPROVAL'; accommodationRateApprovalId?: number; accommodationRateApprovalIds?: number[]; accommodationRateExplanation?: string; }
 export type ApartmentLayout = { bedrooms: number[]; showers: number };

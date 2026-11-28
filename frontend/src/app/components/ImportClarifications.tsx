@@ -1,4 +1,7 @@
-import type {FisImportPreview} from '../types';
+import {useMemo} from 'react';
+import {FisDeviationBadge,fisDeviationLabel} from './AccommodationRequirementField';
+import {requirementLabel} from '../services/accommodationRequirement';
+import type {FisImportPreview,FisImportPreviewPerson} from '../types';
 import type {ImportSession} from '../data/importSessions';
 import {familyLabel,findingFamilies,findingNextStep,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {ContentCard,OpsButton,SectionHeader,StatusChip} from '../design-system';
@@ -14,11 +17,14 @@ export function FindingEvidence({finding,preview,session}:{finding:ImportFinding
  </div>;
 }
 
-export function ImportClarifications({familyScoped=false,preview,session,findings,canWrite,onPerson,onPeople,onDecision,onQuestion,onExistingQuestion}:{
- familyScoped?:boolean;preview:FisImportPreview;session:ImportSession;findings:ImportFinding[];canWrite:boolean;
+export function ImportClarifications({familyScoped=false,visiblePeople,preview,session,findings,canWrite,onPerson,onPeople,onDecision,onQuestion,onExistingQuestion}:{
+ familyScoped?:boolean;visiblePeople?:ReadonlySet<FisImportPreviewPerson>;preview:FisImportPreview;session:ImportSession;findings:ImportFinding[];canWrite:boolean;
  onPerson:(key:string)=>void;onPeople:(keys:string[])=>void;onDecision:(id:string)=>void;
  onQuestion:(keys:string[])=>void;onExistingQuestion:(id:string)=>void;
 }){
+ const deviations=useMemo(()=>Array.from(visiblePeople??preview.people, person=>({
+   person, requirement:Boolean(fisDeviationLabel(person,'requirement')), rate:Boolean(fisDeviationLabel(person,'rate')),
+ })).filter(({requirement,rate})=>requirement||rate),[preview.people,visiblePeople]);
  const pending=session.approvals.filter(a=>a.decision==='PENDING');
  const questions=session.nationClarifications?.items.filter(i=>i.state==='OPEN')??[];
  const groups=[['Importfehler',findings.filter(i=>i.kind==='error')],['Klärungsbedarf',findings.filter(i=>i.kind==='clarification')],['Informative Hinweise',findings.filter(i=>i.kind==='info')]] as const;
@@ -38,6 +44,14 @@ export function ImportClarifications({familyScoped=false,preview,session,finding
     </div>
    </details>)}</div>
   </details>)}
+  {deviations.length > 0 && <details>
+    <summary className="cursor-pointer text-sm font-bold">Dokumentierte Abweichungen ({deviations.length} Personen)</summary>
+    <ul className="mt-2 space-y-1 text-sm">{deviations.map(({person,requirement,rate})=><li key={person.matchKey} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <button type="button" className="font-bold text-[var(--ops-primary)] underline" onClick={()=>onPerson(person.matchKey)}>{person.firstname} {person.lastname}</button>
+      {requirement && <span className="inline-flex items-center gap-1.5">{requirementLabel(person.accommodationRequirement)}<FisDeviationBadge person={person} field="requirement"/></span>}
+      {rate && <span className="inline-flex items-center gap-1.5">Sondertarif<FisDeviationBadge person={person} field="rate"/></span>}
+    </li>)}</ul>
+  </details>}
   {pending.map(a=>{const keys=(a.quotaDetails?.candidates??a.quotaDetails?.singleRoomCandidates??[]).map(p=>p.personKey);return <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--ops-border)] p-2 text-sm"><span><strong>Entscheidung offen</strong> · {a.description}{a.quotaDetails?.family?` · ${familyLabel(a.quotaDetails.family)}`:''}</span><div className="flex flex-wrap gap-2">{keys.length>0&&<OpsButton onClick={()=>onPeople(keys)}>Betroffene Personen ({keys.length})</OpsButton>}<OpsButton onClick={()=>onDecision(a.id)}>Entscheidung {canWrite?'bearbeiten':'ansehen'}</OpsButton></div></div>;})}
   {questions.map(q=><div key={q.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--ops-border)] p-2 text-sm"><span>{q.required&&q.relevant!==false?'Vor Freigabe klären':'Rückfrage offen'} · {q.subject.label}</span><OpsButton onClick={()=>onExistingQuestion(q.id)}>Rückfrage ansehen</OpsButton></div>)}
  </ContentCard></div>;

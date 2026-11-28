@@ -1216,3 +1216,34 @@ def test_guided_correction_rechecks_the_draft_after_waiting_for_another_writer(e
     assert next(payload['error'] for code, payload in responses if code == 409) == 'STALE_PREVIEW'
     assert ImportSessionEvent.query.filter_by(session_id=int(session_id),
                                                event_type='ACCOMMODATION_REQUIREMENT_MANUAL').count() == 1
+
+
+def test_fis_requirement_deviation_tracks_current_source_in_preview_and_people(events):
+    event = events[0]
+    client = app.test_client()
+    first = upload(event)
+    run(first, event)
+    athlete = Athlete.query.filter_by(fis_code='9300953').one()
+    person_url = f'/api/athletes/{athlete.id}'
+    changed = client.patch(person_url, json={'accommodationRequirement': 'NO_ROOM'})
+    assert changed.json['fisAccommodationRequirementSources'] == ['REQUIRED']
+
+    def assert_deviation(expected):
+        detail = client.get(person_url).json
+        listing = next(p for p in client.get('/api/athletes').json if p['id'] == str(athlete.id))
+        for person in (detail, listing):
+            assert person['accommodationRequirement'] == 'NO_ROOM'
+            assert person['hasFisAccommodationDeviation'] is expected
+            assert person.get('fisAccommodationRequirementSources') == (['REQUIRED'] if expected else None)
+
+    repeated = upload(event)
+    run(repeated, event)
+    assert_deviation(True)
+
+    fresh = upload(event, changed=lambda people: people[0].update(Room_type='No Room'))
+    preview = client.get(f"/api/import/sessions/{fresh['session']['id']}?view=workspace").json['preview']
+    target = next(p for p in preview['people'] if p['matchKey'] == '9300953')
+    assert target['accommodationRequirement'] == 'NO_ROOM'
+    assert target['hasFisAccommodationDeviation'] is False
+    run(fresh, event)
+    assert_deviation(False)

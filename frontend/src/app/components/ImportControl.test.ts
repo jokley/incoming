@@ -147,3 +147,22 @@ test('competition limits use only sporting evidence and hide housing totals',()=
  const champion=render();assert.ok(champion.includes('Verifiziertes Weltmeisterrecht berücksichtigt.'));
  assert.ok(champion.includes('4 regulär + 1 WM')&&!champion.includes('Sportliche Übermeldung prüfen.'));
 });
+
+test('documented deviations belong to the affected field only',()=>{
+ const render = (changes: object) => renderToStaticMarkup(createElement(PersonControlDetails,{person:{...person,...changes},preview,control}));
+ const icons = (html:string) => [...html.matchAll(/role="img"[^>]*aria-label="([^"]+)"/g)].map(match=>match[1]);
+ assert.deepEqual(icons(render({})), []);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'DEFAULT'})), []);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'MANUAL'})), [
+   'Systemstandard: Regulärer Tarif · Operativ: Sondertarif · Manuell festgelegt',
+ ]);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'APPROVAL',accommodationRateApprovalId:9})), [
+   'Systemstandard: Regulärer Tarif · Operativ: Sondertarif · Genehmigter Tarif',
+ ]);
+ const need = {accommodationRequirement:'NO_ROOM',hasFisAccommodationDeviation:true,
+   fisAccommodationDeviationReasons:['Unterkunftsbedarf'],fisAccommodationRequirementSources:['REQUIRED']};
+ const html = render(need);
+ assert.deepEqual(icons(html), ['FIS: Unterkunft benötigt · Operativ: Kein Zimmer benötigt']);
+ assert.match(html,/role="img" tabindex="0"/);
+ assert.deepEqual(icons(render({...need,accommodationRequirement:'UNRESOLVED'})), []);
+});

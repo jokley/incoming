@@ -1,5 +1,5 @@
-import { FisDeviationBadge } from './AccommodationRequirementField';
-import { requiresAccommodation } from '../services/accommodationRequirement.ts';
+import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
+import { requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import type { AccommodationRequirement } from '../types';
 import { AccommodationRateChip, AccommodationRateField } from './AccommodationRate';
@@ -252,15 +252,14 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             </Box>
           </Box> : null}
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
-          {athlete?.accommodationDecisionLabel && <StatusChip tone={athlete.accommodationDecisionLabel === 'Abweichung FIS' || athlete.accommodationRequirement === 'UNRESOLVED' ? 'warning' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
-          {athlete && <FisDeviationBadge person={athlete} expanded/>}
+          {athlete?.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && <StatusChip tone={athlete.accommodationRequirement === 'UNRESOLVED' ? 'error' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
           {stay.requirement === 'UNRESOLVED' && <Alert severity="warning" sx={{ my: 1 }}>Unterkunftsbedarf offen. Bitte eine Entscheidung treffen. Bis dahin bleibt die Person von der Disposition ausgeschlossen.</Alert>}
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
             onChange={event => setStay(current => ({...current, requirementTouched: true, releaseRequirement: false,
               requirement: event.target.checked ? 'NO_DISPO' : 'REQUIRED'}))} />} />
           {stay.requirement === 'NO_DISPO' && booked && <Typography variant="body2" color="warning.main">Bestehende Buchung bleibt erhalten.</Typography>}
           <FieldGrid>
-            <TextField id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
               disabled={!permissions.canEdit || saving || stay.requirement === 'NO_DISPO' || stay.releaseRequirement}
               onChange={event => setStay(current => ({...current, requirement: event.target.value as AccommodationRequirement, requirementTouched: true, releaseRequirement: false}))}>
               <MenuItem value="UNRESOLVED" disabled>Unterkunftsbedarf offen</MenuItem>
@@ -268,6 +267,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               <MenuItem value="REQUIRED">Unterkunft benötigt</MenuItem>
               <MenuItem value="NO_ROOM" disabled={booked}>Kein Zimmer benötigt</MenuItem>
             </TextField>
+              {athlete && stay.requirement === athlete.accommodationRequirement && !stay.releaseRequirement && <FisDeviationBadge person={athlete} field="requirement"/>}
+            </div>
             <TextField id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
               onChange={event => setStay(current => ({...current, roomType: event.target.value,
                 partner: /shared/i.test(event.target.value) ? current.partner : '', requirementTouched: true}))}>
@@ -278,7 +279,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               onChange={event => setStay(current => ({...current, partner: event.target.value, requirementTouched: true}))}
               helperText={stay.requirement === 'REQUIRED' && shared && partnerOpen ? 'Unterkunftsbedarf dieser Person ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.' : undefined}
               slotProps={{htmlInput: {maxLength: 200}}} />
-            {stay.requirement === 'REQUIRED' && <AccommodationRateField compact value={stay.rate} disabled={!permissions.canEdit || saving}
+            {stay.requirement === 'REQUIRED' && <AccommodationRateField compact decision={athlete ?? undefined} value={stay.rate} disabled={!permissions.canEdit || saving}
               onChange={rate=>setStay(current=>({...current,rate}))}/>}
           </FieldGrid>
           {permissions.canEdit && athlete?.accommodationRequirementSource === 'MANUAL' && canReturnToFis &&
@@ -527,7 +528,7 @@ export function Athletes() {
             </thead>
             <tbody>
               {filtered.map(athlete => <tr key={athlete.id} tabIndex={0} onClick={() => openPerson(athlete)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') openPerson(athlete); }} className={`group cursor-pointer outline-none transition hover:bg-[var(--ops-surface-elevated)] focus:bg-[var(--ops-tone-primary-surface)] ${athlete.accommodationRequirement === 'NO_DISPO' ? 'bg-[var(--ops-surface-overlay)]' : ''}`}>
-                <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
+                <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory} decision={athlete}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
                 <Cell><b>{athlete.nationCode}</b></Cell><Cell>{genderLabel(athlete.gender)}</Cell>
                 <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
                 <Cell>{date(athlete.arrivalDate)}</Cell><Cell>{date(athlete.departureDate)}</Cell>
@@ -535,7 +536,7 @@ export function Athletes() {
                 <Cell><span title={personAccommodation(athlete).details}><InlineActionLink className="ops-table-wrap text-xs" onClick={event=>{event.stopPropagation();navigate(assignmentWorkspaceHref({personId:athlete.id}));}}>{roomTypeLabel(athlete)}</InlineActionLink></span></Cell>
                 <Cell><div className="flex flex-col items-start gap-1"><span className="ops-table-wrap text-xs text-[var(--ops-warning)]" title={stayWindowDetails(athlete.stayWindow)}>{stayWindowText(athlete.stayWindow)}</span><AthleteNoteBadge label="Intern" note={athlete.internalNote} athlete={athlete} onOpen={openPerson}/><AthleteNoteBadge label="Extern" note={athlete.additionalItems} athlete={athlete} onOpen={openPerson}/></div></Cell>
                 <Cell><span className="ops-table-wrap"><StatusChip tone={personAccommodation(athlete).tone}>{assignmentLabel(athlete)}</StatusChip></span>
-                  <FisDeviationBadge person={athlete}/>{athlete.accommodationDecisionLabel && (athlete.accommodationRequirement !== 'NO_DISPO' || athlete.accommodationDecisionLabel !== assignmentLabel(athlete)) &&
+                  {fisDeviationLabel(athlete, "requirement") && <span className="inline-flex items-center gap-1.5 text-xs">{athlete.accommodationRequirement === 'NO_DISPO' ? 'Nicht disponieren' : requirementLabel(athlete.accommodationRequirement)}<FisDeviationBadge person={athlete} field="requirement"/></span>}{athlete.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && !fisDeviationLabel(athlete, "requirement") && (athlete.accommodationRequirement !== 'NO_DISPO' || athlete.accommodationDecisionLabel !== assignmentLabel(athlete)) &&
                     <span className="mt-1 block text-xs">{athlete.accommodationDecisionLabel}</span>}{athlete.accommodationRequirement === 'NO_DISPO' && Boolean(athlete.accommodationCoverage?.segments.length || athlete.assignment?.hasAssignment) &&
                   <span className="mt-1 block text-xs text-[var(--ops-warning)]">Bestehende Buchung bleibt erhalten.</span>}</Cell>
                 <Cell>{athleteWorkCategory(athlete) === 'review' ? <button type="button" className="text-left" onClick={event => { event.stopPropagation(); navigate(`${assignmentWorkspaceHref({ bookingId: athlete.assignment?.bookingId, hotelId: athlete.assignment?.hotelId, personId: athlete.id })}&workflow=review`); }}><StatusChip tone="warning">Disposition prüfen</StatusChip>{reviewHint(athlete) && <span className="mt-1 block whitespace-nowrap text-[10px] font-medium text-[var(--ops-text-subtle)]">{reviewHint(athlete)}</span>}</button> : <StatusChip tone={athleteWorkCategory(athlete) === 'conflict' ? 'warning' : athleteWorkCategory(athlete) === 'new' ? 'primary' : 'neutral'}>{importLabel(athlete)}</StatusChip>}</Cell>

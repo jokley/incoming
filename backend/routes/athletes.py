@@ -271,6 +271,7 @@ def add_accommodation_decision(data, athlete, requests):
     current = accommodation_wish(requirement, athlete.room_type, athlete.shared_with_name)
     matches = []
     reasons = set()
+    requirement_sources = set()
     if manual and requirement != 'UNRESOLVED':
         for reported in requests:
             source = source_requirement([reported['roomType']])[0]
@@ -286,6 +287,8 @@ def add_accommodation_decision(data, athlete, requests):
                         differences.add('Zimmertyp')
                     if wish[2] and current[2] != wish[2]:
                         differences.add('Zimmerpartner')
+                if differences & {'No Dispo', 'Unterkunftsbedarf'}:
+                    requirement_sources.add(source)
                 reasons.update(differences)
                 if differences or current == wish:
                     matches.append(not differences)
@@ -303,6 +306,8 @@ def add_accommodation_decision(data, athlete, requests):
     data.update(accommodationDecisionLabel=label, hasFisAccommodationDeviation=deviation)
     if reasons:
         data['fisAccommodationDeviationReasons'] = sorted(reasons)
+    if requirement_sources:
+        data['fisAccommodationRequirementSources'] = sorted(requirement_sources)
 
 
 @athletes.route('/api/athletes/<int:athlete_id>', methods=['GET'])

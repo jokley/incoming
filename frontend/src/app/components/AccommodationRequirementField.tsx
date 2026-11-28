@@ -1,7 +1,7 @@
 import { Button, Checkbox, FormControlLabel, MenuItem, TextField, Tooltip } from '@mui/material';
 import { GitCompareArrows } from 'lucide-react';
-import type { AccommodationRequirement, AccommodationRequirementFields } from '../types';
-import { requirementSourceLabel, requiresAccommodation } from '../services/accommodationRequirement';
+import type { AccommodationRateFields, AccommodationRequirement, AccommodationRequirementFields } from '../types';
+import { requirementLabel, requirementSourceLabel, requiresAccommodation } from '../services/accommodationRequirement';
 export function AccommodationRequirementField({person,onChange,onRelease,disabled=false,label='Unterkunftsbedarf',compact=false,allowNoDispo=false,sourceRoomType,onToggleNoDispo,pending,hiddenProvenance=false,error=false,unresolvedOnlyNoDispo=false}:{person:AccommodationRequirementFields;onChange:(value:AccommodationRequirement)=>void;onRelease?:()=>void;disabled?:boolean;label?:string;compact?:boolean;allowNoDispo?:boolean;sourceRoomType?:string;onToggleNoDispo?:(checked:boolean)=>void;pending?:{value:AccommodationRequirement|null};hiddenProvenance?:boolean;error?:boolean;unresolvedOnlyNoDispo?:boolean}) {
   const excluded = person.accommodationRequirement === 'NO_DISPO';
   const unresolved = person.accommodationRequirement === 'UNRESOLVED';
@@ -23,12 +23,31 @@ export function AccommodationRequirementField({person,onChange,onRelease,disable
 {!hiddenProvenance && !compact && !requiresAccommodation(person) && <p className="text-[10px] leading-tight text-[var(--ops-text-muted)]">Erzeugt keinen offenen Unterkunftsbedarf.</p>}</div>;
 }
 
-export function FisDeviationBadge({person, expanded=false}: {person: AccommodationRequirementFields; expanded?: boolean}) {
-  if (!person.hasFisAccommodationDeviation) return null;
-  const reason = person.fisAccommodationDeviationReasons?.join(', ');
-  const label = reason ? `Abweichung zur FIS-Meldung · ${reason}` : 'Abweichung zur FIS-Meldung';
-  if (expanded) return <span className="block text-xs text-[var(--ops-warning)]">{label}</span>;
-  return <Tooltip title={label}><span role="img" aria-label={label} className="inline-flex align-middle text-[var(--ops-warning)]">
-    <GitCompareArrows size={14} aria-hidden="true"/>
-  </span></Tooltip>;
+type DeviationPerson = AccommodationRequirementFields & AccommodationRateFields;
+type DeviationField = 'requirement' | 'rate';
+
+export function fisDeviationLabel(person: DeviationPerson, field: DeviationField): string | undefined {
+  if (field === 'rate') {
+    if (person.accommodationRateCategory !== 'SPECIAL') return;
+    const decision = person.accommodationRateSource === 'MANUAL' ? 'Manuell festgelegt'
+      : person.accommodationRateSource === 'APPROVAL' ? 'Genehmigter Tarif' : undefined;
+    return decision && `Systemstandard: Regulärer Tarif · Operativ: Sondertarif · ${decision}`;
+  }
+  const reason = person.fisAccommodationDeviationReasons?.find(value => value === 'Unterkunftsbedarf' || value === 'No Dispo');
+  if (!person.hasFisAccommodationDeviation || !reason || person.accommodationRequirement === 'UNRESOLVED') return;
+  const sources = person.fisAccommodationRequirementSources?.map(requirementLabel).join(' / ');
+  return sources ? `FIS: ${sources} · Operativ: ${requirementLabel(person.accommodationRequirement)}`
+    : `Abweichung zur FIS-Meldung · ${reason}`;
+}
+
+export function FisDeviationBadge({person, field}: {person: DeviationPerson; field: DeviationField}) {
+  const label = fisDeviationLabel(person, field);
+  if (!label) return null;
+  return <Tooltip title={label} enterTouchDelay={0} leaveTouchDelay={2500}>
+    <span role="img" tabIndex={0} aria-label={label} onClick={event => event.stopPropagation()}
+      onKeyDown={event => event.stopPropagation()}
+      className="inline-flex shrink-0 align-middle text-[var(--ops-warning)] focus-visible:outline focus-visible:outline-2">
+      <GitCompareArrows size={14} aria-hidden="true"/>
+    </span>
+  </Tooltip>;
 }

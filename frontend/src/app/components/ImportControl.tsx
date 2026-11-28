@@ -53,16 +53,15 @@ export function PersonControlDetails({person, preview, control, findings, requir
       </dl>
       {messages(stayIssues)}
       {stayIssues.length === 0 && stayWindowText(row?.stayWindow) && <p className="text-sm" title={stayWindowDetails(row?.stayWindow)}>{stayWindowText(row?.stayWindow)} {stayWindowNights(row?.stayWindow)}</p>}
-      {requirement ?? <dl><Fact label="Unterkunftsbedarf">{requirementLabel(person.accommodationRequirement)}</Fact></dl>}
+      {requirement ?? <dl><Fact label="Unterkunftsbedarf">{requirementLabel(person.accommodationRequirement)} <FisDeviationBadge person={person} field="requirement"/></Fact></dl>}
       {messages(requirementIssues)}
       <dl className="grid gap-2 sm:grid-cols-2">
         <Fact label="Zimmertyp">{value(person.roomType)}</Fact>
         <Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}</Fact>
       </dl>
       {messages(otherIssues)}
-      <FisDeviationBadge person={person} expanded/>
     </section>
-    {tariff ?? <dl><Fact label="Unterkunftstarif">{person.accommodationRateCategory === 'SPECIAL' ? 'Sondertarif' : 'Regulärer Tarif'}</Fact></dl>}
+    {tariff ?? <dl><Fact label="Unterkunftstarif">{person.accommodationRateCategory === 'SPECIAL' ? 'Sondertarif' : 'Regulärer Tarif'} <FisDeviationBadge person={person} field="rate"/></Fact></dl>}
     <details className="text-sm text-[var(--ops-text-muted)]">
       <summary className="cursor-pointer font-bold">FIS-Meldung und Quellen</summary>
       <p className="mt-2">Entries List · {person.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${person.rowNumber}`}</p>
@@ -120,10 +119,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
     <PersonControlDetails person={person} preview={preview} control={session?.importControl} findings={findings}
       requirement={<>
-        <AccommodationRequirementField person={requirement} hiddenProvenance allowNoDispo
+        <div className="flex items-center gap-1.5"><div className="min-w-0 flex-1"><AccommodationRequirementField person={requirement} hiddenProvenance allowNoDispo
           error={findings.some(issue => issue.kind === 'error' && issue.personKeys.includes(person.matchKey) && issue.code.startsWith('ACCOMMODATION_REQUIREMENT_') && issue.category !== 'stay')}
           disabled={!canWrite || stayBlocked || correction?.field === 'rate' || (person.accommodationRequirement === 'UNRESOLVED' && !person.unresolvedSourceAccommodation)}
-          unresolvedOnlyNoDispo={person.accommodationRequirement === 'UNRESOLVED'} onChange={value => choose(value === (person.accommodationRequirement ?? 'REQUIRED') ? null : {field: 'requirement', value})}/>
+          unresolvedOnlyNoDispo={person.accommodationRequirement === 'UNRESOLVED'} onChange={value => choose(value === (person.accommodationRequirement ?? 'REQUIRED') ? null : {field: 'requirement', value})}/></div>
+          {correction?.field !== 'requirement' && <FisDeviationBadge person={person} field="requirement"/>}</div>
         {person.accommodationRequirementSource === 'MANUAL' && <OpsButton disabled={!canWrite || stayBlocked || correction?.field === 'rate' || person.accommodationRequirement === 'UNRESOLVED'}
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
@@ -132,10 +132,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         {error && correction?.field === 'requirement' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}
       tariff={<>
-        <AccommodationRateField compact value={correction?.field === 'rate' ? correction.value : person.accommodationRateCategory}
+        <AccommodationRateField compact decision={person} value={correction?.field === 'rate' ? correction.value : person.accommodationRateCategory}
           disabled={!canWrite || rateProtected || correction?.field === 'requirement'}
           onChange={value => choose(value === (person.accommodationRateCategory ?? 'STANDARD') ? null : {field: 'rate', value})}/>
-        {person.accommodationRateSource === 'MANUAL' && <p className="text-sm text-[var(--ops-warning)]">Tarif manuell festgelegt</p>}
         {error && correction?.field === 'rate' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}/>
     {needsReason && <TextField sx={{mt: 2}} fullWidth size="small" required label="Begründung" value={reason}
