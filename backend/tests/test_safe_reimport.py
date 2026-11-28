@@ -1122,3 +1122,97 @@ def test_compact_import_queue_scopes_metadata_and_preserves_workflow(events):
         assert row['pendingDecisions'] == sum(a['decision'] == 'PENDING' for a in old['approvals'])
         assert row['hasOpenSubmissions'] == (old['status'] not in {'ARCHIVED', 'CANCELLED'}
                                              and any(item['status'] != 'IMPORTED' for item in old['submissions']))
+
+
+def test_guided_correction_resolves_source_error_with_audited_reason_and_rejects_stale_review(events):
+    event = events[0]
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    key = '9300953'
+    assert any(error['code'] == 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'
+               for error in draft['errors'])
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/{key}?view=workspace'
+    command = {'versionId': draft['session']['currentVersionId'],
+               'planDigest': draft['changePlan']['digest'],
+               'accommodationRequirement': 'NO_ROOM'}
+    client = app.test_client()
+    missing = client.patch(endpoint, json=command)
+    assert missing.status_code == 409 and missing.json['error'] == 'CORRECTION_REASON_REQUIRED'
+    command['reason'] = 'Unterkunft durch Nation bestätigt'
+    saved = client.patch(endpoint, json=command)
+    assert saved.status_code == 200, saved.json
+    preview = saved.json['preview']
+    assert preview['errors'] == []
+    assert preview['rooms'][0]['roomType'].lower() == 'no room'
+    assert next(p for p in preview['people'] if p['matchKey'] == key)['accommodationRequirement'] == 'NO_ROOM'
+    audit = ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                              event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
+    entry = json.loads(audit.description)
+    assert audit.username and audit.created_at
+    assert entry['reason'] == command['reason']
+    assert entry['new']['accommodationRequirement'] == 'NO_ROOM'
+    assert entry['old']['accommodationRequirement'] == 'REQUIRED'
+    assert str(entry['sourceRows'][0]['versionId']) == str(command['versionId'])
+    stale = client.patch(endpoint, json={**command, 'accommodationRequirement': 'REQUIRED'})
+    assert stale.status_code == 409 and stale.json['error'] == 'STALE_PREVIEW'
+    assert run(draft, event)['summary']['peopleCreated'] == 2
+    assert Athlete.query.filter_by(fis_code=key).one().accommodation_requirement == 'NO_ROOM'
+
+
+def test_guided_tariff_rejects_booked_person_and_saves_for_unbooked_person(events):
+    event = events[0]
+    initial = upload(event)
+    run(initial, event)
+    booked = booking([Athlete.query.filter_by(fis_code='9300953').one()])
+    draft = upload(event)
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-rates'
+    command = {'versionId': draft['session']['currentVersionId'],
+               'planDigest': draft['changePlan']['digest'],
+               'accommodationRateCategory': 'SPECIAL', 'reason': 'Tarif fachlich bestätigt'}
+    client = app.test_client()
+    protected = client.patch(f'{endpoint}/9300953?view=workspace', json=command)
+    assert protected.status_code == 409 and protected.json['error'] == 'ACCOMMODATION_RATE_PROTECTED'
+    assert db.session.get(RoomBooking, booked.id) is not None
+    changed = client.patch(f'{endpoint}/9300954?view=workspace', json=command)
+    assert changed.status_code == 200, changed.json
+    preview = changed.json['preview']
+    assert not preview['planStale']
+    assert next(p for p in preview['people'] if p['matchKey'] == '9300954')['accommodationRateCategory'] == 'SPECIAL'
+    audit = ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                              event_type='ACCOMMODATION_RATE_MANUAL').one()
+    assert json.loads(audit.description)['reason'] == command['reason']
+
+
+def test_guided_correction_rechecks_the_draft_after_waiting_for_another_writer(events, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import app as routes
+
+    draft = upload(events[0])
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/9300953'
+    review = {'versionId': draft['session']['currentVersionId'],
+              'planDigest': draft['changePlan']['digest'], 'reason': 'Gleichzeitige Bewertung'}
+    ready = Barrier(2)
+    lock = routes.lock_accommodation_writes
+
+    def wait_for_requests():
+        ready.wait(timeout=10)
+        return lock()
+
+    monkeypatch.setattr(routes, 'lock_accommodation_writes', wait_for_requests)
+
+    def save(requirement):
+        with app.test_client() as client:
+            response = client.patch(endpoint, json={**review, 'accommodationRequirement': requirement})
+            return response.status_code, response.json
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(workers.map(save, ('NO_ROOM', 'NO_DISPO')))
+    assert sorted(code for code, _ in responses) == [200, 409]
+    assert next(payload['error'] for code, payload in responses if code == 409) == 'STALE_PREVIEW'
+    assert ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                               event_type='ACCOMMODATION_REQUIREMENT_MANUAL').count() == 1

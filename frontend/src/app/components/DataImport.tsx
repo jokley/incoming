@@ -2,12 +2,12 @@ import { concreteRoomDemand, excelDemandRecords } from '../services/planningCalc
 import type {AccommodationRequirement, NNPlanningControls} from '../types';
 import {OfficialLinkDialog,type OfficialLinkProposal} from './OfficialLinkDialog';
 import {ImportClarifications} from './ImportClarifications';
-import {importFindings,personFamilies,sourceFamily} from '../services/importFindings';
+import {importFindings,nextImportCorrectionPerson,personFamilies,sourceFamily} from '../services/importFindings';
 import { usePermissions } from '../auth/AuthProvider';
 import { NationClarificationDialog } from './NationClarificationDialog';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import {deferredImportPersonKeys,familyImportPlacement,quotaImportPlacement,groupImportItems,personImportPlacement,roomImportPlacement,singleRoomSummary,sportClarifications,importListFilters,personMatchesImportFilter,roomMatchesImportFilter,roomNeedsPartner,personMatchesQuotaFilter,type QuotaPeopleFilter,type ImportListFilter} from '../services/importHints';
-import {ImportPersonDialog,visibleControlIssues} from './ImportControl';
+import {ImportPersonDialog,visibleControlIssues,type ImportPersonCorrection} from './ImportControl';
 import type {ImportControl} from '../types';
 import { useActiveEvent, useActiveEventBlocker } from '../events/ActiveEventProvider';
 import { AccommodationRateProvenance } from './AthleteTariffSelection';
@@ -15,8 +15,8 @@ import { QuotaOverviewDialog, AthleteQuotaPreviewStatus } from './QuotaOverviewD
 import {stayWindowRowText,stayWindowNights} from '../services/stayWindow';
 import { ImportChangePlan } from './ImportChangePlan';
 import { canConfirmReview, importReviewRequest } from '../services/importReview';
-import { AccommodationRequirementField, FisDeviationBadge } from './AccommodationRequirementField';
-import { AccommodationRateField } from './AccommodationRate';
+import { FisDeviationBadge } from './AccommodationRequirementField';
+import { requirementLabel } from '../services/accommodationRequirement';
 import type { SingleRoomQuotaExemptReason } from '../types';
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -103,7 +103,6 @@ export function DataImport() {
   useEffect(()=>{setQuestion(null);},[selected?.id,selected?.currentVersionId]);
   const openQuestion=(action:'OPEN'|'REPLY'|'RESOLVE',item?:NationClarification)=>setQuestion({action,item});
   const [savingTask, setSavingTask] = useState(false);
-  const [pendingRequirement,setPendingRequirement]=useState<{key:string; value:AccommodationRequirement|null}|null>(null);
   const [destructiveConfirmed,setDestructiveConfirmed]=useState(false);
   useEffect(()=>{setDestructiveConfirmed(false);},[preview?.changePlan?.digest]);
   const { eventId, selectedEvent } = useActiveEvent();
@@ -206,24 +205,26 @@ export function DataImport() {
     finally { setSavingTask(false); }
   };
 
-  const setPreviewRequirement = async (personKey:string, accommodationRequirement:AccommodationRequirement|null) => {
-    if(!selected||savingTask)return;
-    setSavingTask(true);setPendingRequirement({key:personKey,value:accommodationRequirement});setError(null);
+  const savePersonCorrection = async (key: string, correction: ImportPersonCorrection, reason: string, advance: boolean) => {
+    if (!selected?.currentVersionId || !preview?.changePlan?.digest || savingTask) return false;
+    const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
+    setSavingTask(true);
     try {
-      const updated = await api.stageAccommodationRequirement(selected.id, personKey, accommodationRequirement);
+      const updated = correction.field === 'requirement'
+        ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
+        : await api.stageAccommodationRate(selected.id, key, correction.value, review);
+      if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
       setSelected(updated);
-      setPreview(updated.preview ?? null);
+      setPreview(updated.preview);
       updateQueue(updated);
+      if (advance) {
+        const next = nextImportCorrectionPerson(updated.preview, updated.importControl, key);
+        if (next) showPerson(next);
+      }
+      return true;
+    } finally {
+      setSavingTask(false);
     }
-    catch(e){setError(e instanceof Error ? `Unterkunftsbedarf konnte nicht gespeichert werden. ${e.message}` : 'Unterkunftsbedarf konnte nicht gespeichert werden.');}
-    finally {setPendingRequirement(null);setSavingTask(false);}
-  };
-  const setPreviewRate = async (personKey:string, category:'STANDARD'|'SPECIAL') => {
-    if(!selected)return;
-    setSavingTask(true);setError(null);
-    try {const updated=await api.stageAccommodationRate(selected.id,personKey,category);setSelected(updated);setPreview(updated.preview??null);updateQueue(updated);}
-    catch(e){setError(e instanceof Error ? e.message : 'Tarif konnte nicht gespeichert werden.');}
-    finally {setSavingTask(false);}
   };
   const setPreviewExemption = async (personKey: string, reason: string, refreshDialog = false) => {
     if (!selected) return;
@@ -364,7 +365,7 @@ export function DataImport() {
     const name=`${p.firstname} ${p.lastname}`;
     const personKey=String((p as FisImportPreviewPersonWithKey).matchKey??'');
     const exemption=p.function?.toLowerCase() === 'athlete' ? <button type="button" aria-label={`Weltmeisterstatus ${name}`} aria-pressed={p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION'} disabled={!canEditPreview || p.singleRoomQuotaExemptReason === 'OTHER'} onClick={() => void setPreviewExemption(personKey,p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? '' : 'WORLD_CHAMPION',true)} className="inline-flex items-center gap-1 rounded-md border px-2 py-1"><Crown className={`h-4 w-4 ${p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'text-amber-500 fill-amber-200' : ''}`}/>{p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'Weltmeister' : '—'}</button> : p.singleRoomQuotaExemptReason === 'OTHER' ? 'Historische EZ-Ausnahme' : '—';
-    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Details →</span></button>{planningLabel(personKey)} <FisDeviationBadge person={p}/><p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{visibleIssuesByPerson.get(personKey)?.map((issue,index)=><p key={index} title={`${issue.source??''}${issue.row?` · Zeile ${issue.row}`:''}`} className="ops-table-wrap mt-1 max-w-xs text-xs text-[var(--ops-warning)]">{issue.message}</p>)}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <div className="w-[190px] max-w-full space-y-1"><AccommodationRequirementField compact sourceRoomType={p.entryAccommodationSource?.roomType || p.roomType || "Keine Angabe"} label={`Unterkunftsbedarf ${name}`} person={p} pending={pendingRequirement?.key===personKey?pendingRequirement:undefined} disabled={!canEditPreview || (p.accommodationRequirement === 'UNRESOLVED' && !p.unresolvedSourceAccommodation)} onChange={value=>void setPreviewRequirement(personKey,value)} onRelease={()=>void setPreviewRequirement(personKey,null)} onToggleNoDispo={checked=>void setPreviewRequirement(personKey,checked ? 'NO_DISPO' : 'REQUIRED')}/>{p.accommodationRequirementReviewRequired && <p className="text-xs">Unterkunftswunsch prüfen; unbekannte Werte bedeuten nicht No room.</p>}</div>, <div className="max-w-[220px] space-y-1"><AccommodationRateField dense compact label={`Unterkunftstarif ${name}`} value={p.accommodationRateCategory} disabled={!canEditPreview || p.accommodationRequirement === 'NO_DISPO' || p.accommodationRequirement === 'NO_ROOM' || p.accommodationRequirement === 'UNRESOLVED'} onChange={category=>void setPreviewRate(personKey,category)}/><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
+    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)} <FisDeviationBadge person={p}/><p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{visibleIssuesByPerson.get(personKey)?.map((issue,index)=><p key={index} title={`${issue.source??''}${issue.row?` · Zeile ${issue.row}`:''}`} className="ops-table-wrap mt-1 max-w-xs text-xs text-[var(--ops-warning)]">{issue.message}</p>)}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', requirementLabel(p.accommodationRequirement), <div>{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
     if(noDispoKeys.has(personKey))deferredRows.add(row);
     return row;
   }) ?? [];
@@ -480,8 +481,11 @@ export function DataImport() {
         </ContentCard>
       </div>
     </SplitPageLayout>
-    <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
-    {activePerson&&preview&&<ImportPersonDialog key={activePerson.matchKey} person={activePerson} pending={pendingRequirement?.key===activePerson.matchKey?pendingRequirement:undefined} requirementError={error} preview={preview} session={selected} canWrite={canEditPreview} onRequirement={value=>void setPreviewRequirement(activePerson.matchKey,value)} onClose={()=>setPersonKey(null)} />}
+    <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={activePerson ? null : currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
+    {activePerson&&preview&&<ImportPersonDialog key={`${selected?.currentVersionId}:${activePerson.matchKey}`} person={activePerson}
+      findings={findings} preview={preview} session={selected} busy={savingTask} canWrite={canEditPreview&&Boolean(preview.changePlan?.digest)&&!preview.planStale}
+      onSave={(correction,reason,advance)=>savePersonCorrection(activePerson.matchKey,correction,reason,advance)}
+      onClose={()=>setPersonKey(null)} />}
     {closingSession&&<EnterpriseDialog open title="Importsession schließen?" size="medium" onClose={()=>{if(!confirming)setClosingSession(null);}} actions={<><OpsButton disabled={confirming} onClick={()=>setClosingSession(null)}>Abbrechen</OpsButton><OpsButton disabled={confirming} onClick={()=>void closeSession()}>Importsession schließen</OpsButton></>}>
       <p className="text-sm">Der aktuelle Importworkflow und alle offenen Prüfungen dieser Nation werden beendet. Die Nationsmeldung verschwindet aus der aktiven Importwarteschlange. Bereits importierte Personen, Zimmer und Genehmigungen bleiben unverändert.</p>
       <p className="mt-3 font-bold">{closingSession.nation}</p>{closeError&&<p role="alert" className="mt-3 text-[var(--ops-error)]">{closeError}</p>}

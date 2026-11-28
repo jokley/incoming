@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {importFindings,sourceComparison,findingNextStep,personFamilies} from './importFindings.ts';
+import {importFindings,nextImportCorrectionPerson,sourceComparison,findingNextStep,personFamilies} from './importFindings.ts';
 import {personMatchesImportFilter} from './importHints.ts';
 import type {FisImportPreview,ImportControl} from '../types.ts';
 
@@ -34,7 +34,7 @@ test('source comparison uses stored order and actual source families without fil
  const rows=sourceComparison(f,p);
  assert.equal(rows[0].family,'Freestyle/Freeski (FS)');assert.equal(rows[1].family,'Snowboard (SB)');
  assert.equal(rows[0].departure,'2027-03-15');assert.equal(rows[1].arrival,'2027-03-16');
- assert.match(rows[1].requirement,/NO_ROOM/);assert.match(findingNextStep(f),/Excel/);
+ assert.match(rows[1].requirement,/kein Zimmer/);assert.match(findingNextStep(f),/Excel/);
 });
 test('informative warnings stay informative; backend clarification is preserved',()=>{
  const p=preview({warnings:[{code:'INFO_OFFICIALS_OVER_BASIS',message:'Informativ'}]});
@@ -54,4 +54,12 @@ test('shared-family filter uses source evidence, not multiple competitions; miss
  assert.equal(personMatchesImportFilter(p.people[0],'withoutRoom',p),true);
  assert.equal(personMatchesImportFilter(p.people[0],'noRoom',p),false);
  p.people[0].sourceRows=[{versionId:11,version:1,row:2}];assert.equal(personMatchesImportFilter(p.people[0],'shared',p),false);
+});
+
+test('guided navigation uses new findings and stays on a person with a remaining blocker', () => {
+  const blocked = preview({errors: [shared('a'), shared('b')]});
+  assert.equal(nextImportCorrectionPerson(blocked, undefined, 'a'), undefined);
+  const fixed = preview({errors: [shared('b')]});
+  assert.equal(nextImportCorrectionPerson(fixed, undefined, 'a'), 'b');
+  assert.equal(nextImportCorrectionPerson(preview(), undefined, 'a'), undefined);
 });

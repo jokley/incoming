@@ -277,6 +277,9 @@ test('automatic person selection is shared by athlete and Officials quota views 
   if(/^\/import\/sessions\/1\/accommodation-requirements\/p[25]$/.test(path) && req.method()==='PATCH'){
    assert.equal(new URL(req.url()).searchParams.get('view'),'workspace');
    const payload=req.postDataJSON();
+   assert.equal(payload.versionId, session.currentVersionId);
+   assert.equal(payload.planDigest, preview.changePlan.digest);
+   assert.equal(payload.reason, 'Unterkunft mit der Nation geklärt');
    const i=Number(path.at(-1));
    if(i===2 && rejectRequirement){
     rejectRequirement=false;
@@ -326,7 +329,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  assert.equal(await page.locator('th[scope="rowgroup"]').count(),1);
  assert.equal(await list.locator('tr[data-provisional-planning="deferred"]').count(),0);assert.match(await list.locator('th[scope="rowgroup"]').innerText(),/9 Personen/);
  const excluded=list.getByRole('button',{name:'Importdetails Athlete4 Synthetic',exact:true});assert.equal(await excluded.isEnabled(),true);
- await excluded.click();await page.getByRole('dialog',{name:'Athlete4 Synthetic',exact:true}).waitFor();assert.equal(await page.locator('[role="dialog"]').count(),2);await page.keyboard.press('Escape');
+ await excluded.click();await page.getByRole('dialog',{name:'Athlete4 Synthetic',exact:true}).waitFor();await list.waitFor({state:'hidden'});assert.equal(await page.getByRole('dialog').count(),1);await page.keyboard.press('Escape');
  await list.getByLabel('Person suchen').fill('Athlete4');assert.equal(await list.getByText('Außerhalb der Planungsempfehlung',{exact:true}).count(),1);
  await list.getByLabel('Person suchen').fill('');
  await page.screenshot({path:'/workspace/artifacts/preview-person-selection-dark.png',animations:'disabled'});
@@ -386,28 +389,40 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await openPeople();
  list=page.getByRole('dialog',{name:'Personen der Importvorschau'});
  const beforeSaveListRequests=listRequests;
- const toggle = list.getByRole('checkbox',{name:'Nicht disponieren · Unterkunftsbedarf Athlete2 Synthetic'});
- await toggle.click();
- await list.getByRole('status').filter({hasText:'Bedarf wird gespeichert'}).waitFor();
- assert.equal(await toggle.isChecked(),true);
+ const openImportPerson = async (name: string) => {
+  await list.getByRole('button',{name:`Importdetails ${name}`}).click();
+  const editor=page.getByRole('dialog',{name,exact:true});
+  await editor.waitFor();
+  return editor;
+ };
+ const chooseRequirement = async (editor: ReturnType<typeof page.getByRole>, label: string) => {
+  await editor.getByRole('combobox',{name:'Unterkunftsbedarf'}).click();
+  await page.getByRole('option',{name:label,exact:true}).click();
+  await editor.getByLabel('Begründung').fill('Unterkunft mit der Nation geklärt');
+ };
+ let importDetail=await openImportPerson('Athlete2 Synthetic');
+ await chooseRequirement(importDetail,'Nicht einplanen');
+ assert.deepEqual(writes,[]);
+ await importDetail.getByRole('button',{name:'Speichern',exact:true}).click();
  finishRejectedPatch();
- await list.getByRole('alert').filter({hasText:'Änderungsplan erneut prüfen.'}).waitFor();
- await toggle.and(page.locator('input:not(:checked)')).waitFor();
- await toggle.click();
+ await importDetail.getByRole('alert').filter({hasText:'Änderungsplan erneut prüfen.'}).waitFor();
+ assert.notEqual(people[2].accommodationRequirement,'NO_DISPO');
+ await importDetail.getByRole('button',{name:'Speichern',exact:true}).click();
+ await importDetail.getByRole('status').filter({hasText:'Gespeichert und erneut geprüft.'}).waitFor();
+ await importDetail.getByRole('button',{name:'Schließen',exact:true}).click();
  const skipped=list.getByRole('row').filter({hasText:'Athlete2 Synthetic'});
  await skipped.getByRole('img',{name:/Abweichung zur FIS-Meldung.*No Dispo/}).waitFor();
  assert.equal(await skipped.getAttribute('data-provisional-planning'),'deferred');
- assert.equal(await skipped.locator('.MuiSelect-nativeInput').evaluateAll(inputs =>
-   inputs.length === 2 && inputs.every(input => getComputedStyle(input).display === 'none')), true);
+ assert.equal(await skipped.locator('.MuiSelect-nativeInput').count(),0);
  await page.screenshot({path:'/workspace/artifacts/import-no-dispo-fis-abweichung.png',animations:'disabled'});
- await list.getByRole('button',{name:'Importdetails Athlete5 Synthetic'}).click();
- const importDetail=page.getByRole('dialog',{name:'Athlete5 Synthetic'});
- await importDetail.getByRole('checkbox',{name:/Nicht disponieren/}).click();
+ importDetail=await openImportPerson('Athlete5 Synthetic');
+ await chooseRequirement(importDetail,'Nicht einplanen');
+ await importDetail.getByRole('button',{name:'Speichern',exact:true}).click();
  await importDetail.getByText(/Abweichung zur FIS-Meldung/).waitFor();
- await importDetail.getByRole('checkbox',{name:/Nicht disponieren/}).click();
+ await chooseRequirement(importDetail,'Unterkunft benötigt');
+ await importDetail.getByRole('button',{name:'Speichern',exact:true}).click();
  await importDetail.getByText(/Abweichung zur FIS-Meldung/).waitFor({state:'detached'});
  assert.equal(people[5].accommodationRequirement,'REQUIRED');
- assert.equal(await importDetail.getByRole('checkbox',{name:/Nicht disponieren/}).isChecked(),false);
  await importDetail.getByRole('button',{name:'Schließen',exact:true}).click();
  assert.equal(await list.getByRole('button',{name:/^Importdetails/}).count(),9);
  assert.equal(listRequests,beforeSaveListRequests);
@@ -418,10 +433,9 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.reload();
  await page.getByRole('button',{name:'Prüfung fortsetzen',exact:true}).click();
  await openPeople();
- assert.equal(await toggle.isChecked(),true);
+ assert.match(await skipped.innerText(),/Nicht einplanen/);
  const released=list.getByRole('row').filter({hasText:'Athlete5 Synthetic'});
  assert.equal(await released.getAttribute('data-provisional-planning'),null);
- assert.equal(await released.getByRole('checkbox').isChecked(),false);
  assert.match(await released.innerText(),/Unterkunft benötigt/);
  await page.goto(`${origin}/athletes`);
  const personRow=page.getByRole('row').filter({hasText:'Athlete2 Synthetic'});
@@ -515,7 +529,10 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await display.getByRole('button',{name:'Freestyle / Freeski',exact:true}).click();
  await openPeople();
  assert.match(await counts.innerText(),/39 Personen/);
- assert.equal(await list.getByRole('checkbox',{name:/Athlete8 Synthetic/}).isDisabled(),true);
+ await list.getByLabel('Person suchen').fill('Athlete8');
+ const unresolvedEditor = await openImportPerson('Athlete8 Synthetic');
+ assert.equal(await unresolvedEditor.getByRole('combobox',{name:'Unterkunftsbedarf'}).isDisabled(),true);
+ await unresolvedEditor.getByRole('button',{name:'Schließen',exact:true}).click();
  await list.getByRole('button',{name:'Dialog schließen',exact:true}).click();
  await list.waitFor({state:'hidden'});
  await display.getByRole('button',{name:'Gesamt',exact:true}).click();
