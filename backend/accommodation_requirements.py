@@ -4,6 +4,12 @@ NO_ACCOMMODATION = frozenset({'NO_ROOM', 'NO_DISPO'})
 REQUIREMENTS = NO_ACCOMMODATION | {'REQUIRED'}
 NO_BOOKABLE_DEMAND = NO_ACCOMMODATION | {'UNRESOLVED'}
 INVALID_REQUIREMENT = 'accommodationRequirement must be REQUIRED, NO_ROOM, NO_DISPO or null'
+DEFERABLE_REQUIREMENT_ERRORS = frozenset({
+    'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT', 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS',
+    'ACCOMMODATION_REQUIREMENT_PARTNER_STAY',
+})
+
+
 NORMAL_REQUESTS = {'single', 'double', 'double shared', 'double single', 'appartment', 'apartment', 'ez', 'dz', 'ez / du', 'dz / du'}
 
 
@@ -155,6 +161,18 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
         existing = _find_existing_athlete(person, maps)
         current = requirement_projection(existing)
         override = (overrides or {}).get(person.get('matchKey'))
+        if override and override.get('requirement') == 'UNRESOLVED':
+            if existing is not None or override['base'] != current or not (person.get('fisCode') or person.get('competitorId')):
+                from imports.event_context import ImportValidationError
+                raise ImportValidationError('ACCOMMODATION_DEFERRAL_UNSAFE',
+                    'Offene Unterkunft kann für diese Person nicht ohne Bestandsprüfung übernommen werden.')
+            person.setdefault('entryAccommodationSource', {
+                key: person.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')
+            })
+            person.update(accommodationRequirement='UNRESOLVED', accommodationRequirementSource='IMPORT',
+                          importAccommodationRequirement=None, accommodationRequirementReviewRequired=True,
+                          roomType=None, sharedWithName=None)
+            continue
         deferred = person.get('unresolvedSourceAccommodation')
         allow_no_dispo = deferred and existing is None and override and override.get('requirement') in {None, 'NO_DISPO'}
         if (deferred or current['accommodationRequirement'] == 'UNRESOLVED') and override and not allow_no_dispo:
@@ -207,7 +225,9 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
                 bool(existing.room_booking_memberships) if read_context is not None and existing else has_bookings(existing)):
             issues.append({'code': 'ACCOMMODATION_REQUIREMENT_BOOKINGS', 'message': BOOKING_MESSAGE,
                            'details': {'personKey': person.get('matchKey')}})
-        elif source_requirement(values)[1] and effective['accommodationRequirementSource'] != 'MANUAL':
+        elif (source_requirement(values)[1] and effective['accommodationRequirementSource'] != 'MANUAL'
+              and not (person['accommodationRequirement'] == 'UNRESOLVED' and existing
+                       and can_defer_imported_requirement(existing))):
             issues.append({'code': 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT', 'message': 'Widersprüchliche Unterkunftswünsche in Entries und Room List.',
                            'details': {'personKey': person.get('matchKey')}})
         if person['accommodationRequirement'] not in NO_BOOKABLE_DEMAND:

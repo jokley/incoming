@@ -2080,6 +2080,13 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         if not e.get('code', '').startswith(('ENTRY_QUOTA_GENDER_', 'ENTRY_WSC_MEMBERSHIP', 'ENTRY_WSC_SOURCE_', 'ENTRY_SINGLE_ROOM_CONTEXT_', 'ACCOMMODATION_REQUIREMENT_'))]
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + single_room_context_errors(people, rooms))
+    preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
+    shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
+                        if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}
+    deferred_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'} - shared_open_keys
+    preview['warnings'].extend(
+        {'code': 'ACCOMMODATION_DEFERRED', 'message': 'Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.',
+         'details': {'personKey': key}} for key in sorted(deferred_keys))
     membership_warnings = [
         {'code': 'ENTRY_QUOTA_MEMBERSHIP_UNRESOLVED',
          'message': 'Keine exakte Competition-Membership für die Quotenprüfung vorhanden',

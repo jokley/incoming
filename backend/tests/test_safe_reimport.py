@@ -1138,9 +1138,6 @@ def test_guided_correction_resolves_source_error_with_audited_reason_and_rejects
                'planDigest': draft['changePlan']['digest'],
                'accommodationRequirement': 'NO_ROOM'}
     client = app.test_client()
-    missing = client.patch(endpoint, json=command)
-    assert missing.status_code == 409 and missing.json['error'] == 'CORRECTION_REASON_REQUIRED'
-    command['reason'] = 'Unterkunft durch Nation bestätigt'
     saved = client.patch(endpoint, json=command)
     assert saved.status_code == 200, saved.json
     preview = saved.json['preview']
@@ -1151,7 +1148,7 @@ def test_guided_correction_resolves_source_error_with_audited_reason_and_rejects
                                               event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
     entry = json.loads(audit.description)
     assert audit.username and audit.created_at
-    assert entry['reason'] == command['reason']
+    assert entry['reason'] == ''
     assert entry['new']['accommodationRequirement'] == 'NO_ROOM'
     assert entry['old']['accommodationRequirement'] == 'REQUIRED'
     assert str(entry['sourceRows'][0]['versionId']) == str(command['versionId'])
@@ -1247,3 +1244,63 @@ def test_fis_requirement_deviation_tracks_current_source_in_preview_and_people(e
     assert target['hasFisAccommodationDeviation'] is False
     run(fresh, event)
     assert_deviation(False)
+
+def test_open_accommodation_imports_person_and_preserves_source_until_resolved(events):
+    event = events[0]
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    session_id = draft['session']['id']
+    command = {'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+               'accommodationRequirement': 'UNRESOLVED'}
+    client = app.test_client()
+    result = client.patch(f'/api/import/sessions/{session_id}/accommodation-requirements/9300953', json=command)
+    assert result.status_code == 200, result.json
+    preview = result.json['preview']
+    assert not preview['errors']
+    assert any(w['code'] == 'ACCOMMODATION_DEFERRED' for w in preview['warnings'])
+    assert preview['rooms'][0]['roomType'].lower() == 'no room'
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/9300953'
+    undone = client.patch(endpoint, json={**command, 'planDigest': preview['changePlan']['digest'],
+                                          'accommodationRequirement': None})
+    assert undone.status_code == 200, undone.json
+    restored = undone.json['preview']
+    assert any(e['code'] == 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT' for e in restored['errors'])
+    assert next(p for p in restored['people'] if p['matchKey'] == '9300953')['roomType'] == 'Double shared'
+    reapplied = client.patch(endpoint, json={**command, 'planDigest': restored['changePlan']['digest']})
+    assert reapplied.status_code == 200, reapplied.json
+    assert run(draft, event)['summary']['peopleCreated'] == 2
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    assert not person.room_booking_memberships
+    assert client.get(f'/api/athletes/{person.id}').json['reportedAccommodationRequests']
+    from app import _build_room_booking_units
+    open_accommodation = []
+    units, _ = _build_room_booking_units(open_accommodation=open_accommodation)
+    assert [p['personId'] for p in open_accommodation] == [str(person.id)]
+    assert all(occupant['athleteId'] != str(person.id) for unit in units for occupant in unit['occupants'])
+    repeated = upload(event, room_data=[room])
+    assert run(repeated, event)['summary']['peopleCreated'] == 0
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    resolved = client.patch(f'/api/athletes/{person.id}', json={'accommodationRequirement': 'NO_ROOM'})
+    assert resolved.status_code == 200, resolved.json
+    assert resolved.json['accommodationRequirement'] == 'NO_ROOM'
+
+
+def test_open_accommodation_command_rejects_an_existing_booked_person(events):
+    event = events[0]
+    initial = upload(event)
+    run(initial, event)
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    reservation = booking([person])
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    session_id = draft['session']['id']
+    result = app.test_client().patch(f'/api/import/sessions/{session_id}/accommodation-requirements/9300953', json={
+        'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+        'accommodationRequirement': 'UNRESOLVED',
+    })
+    assert result.status_code == 409 and result.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
+    assert person.accommodation_requirement == 'REQUIRED'
+    assert person.room_booking_memberships[0].room_booking_id == reservation.id

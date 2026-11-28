@@ -398,7 +398,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  const chooseRequirement = async (editor: ReturnType<typeof page.getByRole>, label: string) => {
   await editor.getByRole('combobox',{name:'Unterkunftsbedarf'}).click();
   await page.getByRole('option',{name:label,exact:true}).click();
-  await editor.getByLabel('Begründung').fill('Unterkunft mit der Nation geklärt');
+  await editor.getByLabel('Bemerkung (optional)').fill('Unterkunft mit der Nation geklärt');
  };
  let importDetail=await openImportPerson('Athlete2 Synthetic');
  await chooseRequirement(importDetail,'Nicht einplanen');

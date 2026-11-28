@@ -87,8 +87,12 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const blocked = blockers.length > 0;
   const stayBlocked = blockers.some(issue => issue.category === 'stay');
   const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT');
-  const needsReason = correction !== null && correction.value !== null;
-  const canSave = canWrite && !busy && correction !== null && (!needsReason || Boolean(reason.trim()));
+  const stagedOpen = !person.existingAthleteId && person.accommodationRequirement === 'UNRESOLVED'
+    && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
+  const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
+    && blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT', 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS',
+      'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code));
+  const canSave = canWrite && !busy && correction !== null;
   const requirement = correction?.field === 'requirement' && correction.value
     ? {...person, accommodationRequirement: correction.value} : person;
   const choose = (next: ImportPersonCorrection | null) => {
@@ -101,7 +105,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     if (!canSave || !correction) return;
     setError('');
     try {
-      if (await onSave(correction, needsReason ? reason.trim() : '', advance)) {
+      if (await onSave(correction, reason.trim(), advance)) {
         setCorrection(null);
         setReason('');
         setSaved(true);
@@ -128,6 +132,12 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
+        {stagedOpen && <OpsButton disabled={!canWrite} onClick={() => choose({field: 'requirement', value: null})}>
+          Offene Übernahme zurücknehmen
+        </OpsButton>}
+        {canDefer && <OpsButton disabled={!canWrite || correction?.field === 'rate'}
+          onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>Unterkunft offen übernehmen</OpsButton>}
+        {correction?.field === 'requirement' && correction.value === 'UNRESOLVED' && <p className="text-sm text-[var(--ops-warning)]">Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.</p>}
         {correction?.field === 'requirement' && correction.value === null && <p className="text-sm">Beim Speichern wird der Quellwert erneut geprüft.</p>}
         {error && correction?.field === 'requirement' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}
@@ -137,7 +147,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onChange={value => choose(value === (person.accommodationRateCategory ?? 'STANDARD') ? null : {field: 'rate', value})}/>
         {error && correction?.field === 'rate' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}/>
-    {needsReason && <TextField sx={{mt: 2}} fullWidth size="small" required label="Begründung" value={reason}
+    {correction && correction.value !== null && <TextField sx={{mt: 2}} fullWidth size="small" label="Bemerkung (optional)" value={reason}
       disabled={busy} slotProps={{htmlInput: {maxLength: 500}}} onChange={event => setReason(event.target.value)}/>}
     {saved && <p role="status" className="mt-2 text-sm">
       {blocked ? 'Gespeichert. Für diese Person ist noch eine Klärung nötig.' : 'Gespeichert und erneut geprüft.'}
