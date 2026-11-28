@@ -18,7 +18,7 @@ import { AssignmentComment } from './assignment/AssignmentComment';
 import { contingentComments, contingentPeriodLabel, visibleAssignmentComment } from '../services/assignmentComments';
 import type { SingleRoomQuotaExemptReason, SingleRoomStatus } from '../types';
 import { Profiler, type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
+import { Link, useLocation, useNavigate } from 'react-router';
 import { Dialog, DialogContent } from '@mui/material';
 import {
   AlertCircle,
@@ -754,6 +754,12 @@ export function Assignments() {
       validations:validationByUnit[focusedNeed ? getValidationKey(focusedNeed.unitId,focusedNeed.athleteIds) : ''],
       interval:focusedNeed ? (unitById.get(focusedNeed.unitId) as DispositionItem|undefined)?.openPeriod : undefined,
       occupantCount:focusedNeed?.athleteIds.length}}><div className="relative" aria-busy={saving}>
+      {Boolean(planning?.openAccommodation?.length) && <details className="mb-2 px-3 py-1 text-sm">
+        <summary className="cursor-pointer font-semibold text-[var(--ops-warning)]">Unterkunft klären ({planning?.openAccommodation?.length})</summary>
+        <ul className="mt-1 space-y-1">{planning?.openAccommodation?.map(person => <li key={person.personId}>
+          <Link className="underline" to={`/athletes?athleteId=${person.personId}`}>{person.name} · {person.nationCode}</Link>
+        </li>)}</ul>
+      </details>}
       {saving && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-50" role="status" aria-live="polite">
           <div className="h-1 overflow-hidden bg-blue-950"><div className="h-full w-1/2 animate-pulse bg-blue-400" /></div>

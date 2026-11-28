@@ -459,6 +459,7 @@ export interface AssignmentGridHotel {
 
 export interface OperativeAthletePlanning {provisionalPersonIds?:string[];replacedPersonIds:string[];groups:ArrivalPlanningRow[];zeroGroups?:ArrivalPlanningRow[];controlledAreas:number;zeroAreas:number;virtualPlaces:number;conflicts:number}
 export interface AssignmentPlanningView {
+  openAccommodation?: Array<{personId: string; name: string; nationCode: string}>;
   athletePlanning?:OperativeAthletePlanning;
   timeline: {
     startDate?: string | null;
@@ -538,6 +539,7 @@ export interface ImportControl {
 }
 
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
+  fisCode?: string | null;
   unresolvedSourceAccommodation?: boolean;
   entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
