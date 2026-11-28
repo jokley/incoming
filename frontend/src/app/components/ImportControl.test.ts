@@ -20,7 +20,7 @@ test('hierarchy counts unique athletes per group and competition, combining gend
 });
 test('compact person dialog has one closed source section and no note workflow',()=>{
  const html=renderToStaticMarkup(createElement(PersonControlDetails,{person,preview,control}));
- for(const label of ['Funktion','Geschlecht','Halfpipe Men','Zimmerpartner','Source partner','Partner nicht zugeordnet','Room List','Zeile 5','EZ-Status','Weltmeister-EZ-Ausnahme'])assert.ok(html.includes(label),label);
+ for(const label of ['NSA Coach','Halfpipe Men','Zimmerpartner','Source partner','Partner nicht zugeordnet','Room List','Zeile 5','EZ-Status','Weltmeister-EZ-Ausnahme'])assert.ok(html.includes(label),label);
  assert.equal((html.match(/<details/g)||[]).length,1);
  assert.ok(!html.includes(' open=""'));
  for(const label of ['textarea','Notiz speichern','Versionshistorie','Existing historical note','Kein Nachweis eines sportlichen Startrechts'])assert.ok(!html.includes(label),label);

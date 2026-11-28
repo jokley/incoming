@@ -539,7 +539,7 @@ export interface ImportControl {
 
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
   unresolvedSourceAccommodation?: boolean;
-  entryAccommodationSource?: { roomType?: string | null };
+  entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;
   sourceRows?:Array<{versionId:number;version:number;row?:number}>;

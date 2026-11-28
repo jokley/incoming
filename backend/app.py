@@ -2538,7 +2538,7 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             else:preview['changePlan']=None
             saved=json.loads(session.current_version.preview_json or '{}')
             preview['planStale']=False
-            if plan and session.status!='IMPORTED':
+            if plan and session.status!='IMPORTED' and not freshly_planned:
                 # Older upload responses omitted revision 1. Compare using their
                 # original representation, without changing saved review evidence.
                 compared = preview
@@ -2591,6 +2591,22 @@ def get_import_session(session_id):
                                             include_history=view != 'workspace'))
 
 
+def check_import_correction(session, preview, data, *, require_reason):
+    """Check the reviewed draft and capture optional legacy correction metadata."""
+    reason = data.get('reason', '')
+    if not isinstance(reason, str) or len(reason.strip()) > 500:
+        raise ImportValidationError('INVALID_CORRECTION_REASON', 'Die Begründung darf höchstens 500 Zeichen enthalten.')
+    if 'versionId' in data or 'planDigest' in data:
+        if require_reason and not reason.strip():
+            raise ImportValidationError('CORRECTION_REASON_REQUIRED', 'Bitte die operative Änderung kurz begründen.')
+        plan = (preview.get('_workflow') or {}).get('plan') or {}
+        if (str(data.get('versionId')) != str(session.current_version_id)
+                or not plan.get('digest') or data.get('planDigest') != plan['digest']):
+            raise ImportValidationError('STALE_PREVIEW', 'Der Importentwurf wurde geändert. Bitte erneut öffnen und prüfen.')
+        verify_plan(preview, plan)
+    return reason.strip()
+
+
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key):
     from copy import deepcopy
@@ -2598,6 +2614,8 @@ def stage_accommodation_requirement(session_id, person_key):
     from imports.read_context import ImportReadContext
     from imports.workflow import review_approvals
     lock_accommodation_writes()
+    # Request validation may have loaded the draft before another writer committed.
+    db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify(error='The current import version is no longer editable'), 409
@@ -2612,6 +2630,10 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(error='Person is not part of the current import version'), 404
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
+    try:
+        reason = check_import_correction(session, preview, data, require_reason=data['accommodationRequirement'] is not None)
+    except ImportValidationError as exc:
+        return jsonify(exc.to_dict()), 409
     old = {key: target.get(key) for key in ('accommodationRequirement', 'accommodationRequirementSource')}
     overrides = preview.setdefault('accommodationRequirementOverrides', {})
     previous = overrides.get(person_key, {})
@@ -2640,7 +2662,8 @@ def stage_accommodation_requirement(session_id, person_key):
     new = {key: target.get(key) for key in old}
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='ACCOMMODATION_REQUIREMENT_MANUAL', title='Unterkunftsbedarf manuell geändert',
-        description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': data['accommodationRequirement'] is None}, ensure_ascii=False), username=current_user().username))
+        description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': data['accommodationRequirement'] is None,
+                                 'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id, 'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False), username=current_user().username))
     for approval in list(session.current_approvals):
         details = json.loads(approval.quota_details_json or '{}')
         if approval.decision == 'PENDING' and (details.get('singleRoomCandidates') or 'Single Rooms' in approval.description):
@@ -2674,11 +2697,15 @@ def stage_accommodation_requirement(session_id, person_key):
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-rates/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_rate(session_id, person_key):
+    lock_accommodation_writes()
+    # Request validation may have loaded the draft before another writer committed.
+    db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify({'error': 'The current import version is no longer editable'}), 409
+    data = request.get_json(silent=True) or {}
     try:
-        category = validate_category((request.get_json(silent=True) or {}).get('accommodationRateCategory'))
+        category = validate_category(data.get('accommodationRateCategory'))
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     preview = json.loads(session.current_version.preview_json or '{}')
@@ -2687,21 +2714,39 @@ def stage_accommodation_rate(session_id, person_key):
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify({'error': 'Person is not part of the current import version'}), 404
-    from imports.identity import _build_existing_athlete_maps, _find_existing_athlete
-    existing = _find_existing_athlete(target, _build_existing_athlete_maps(event_id=session.event_id))
+    from imports.identity import _find_existing_athlete
+    from imports.read_context import ImportReadContext
+    read_context = ImportReadContext(session.event_id)
+    existing = _find_existing_athlete(target, read_context.athlete_maps)
+    try:
+        reason = check_import_correction(session, preview, data, require_reason=True)
+        if 'versionId' in data and (
+                target.get('accommodationRequirement') in NO_BOOKABLE_DEMAND
+                or target.get('accommodationRateSource') == 'APPROVAL'
+                or target.get('accommodationRateApprovalIds')
+                or (existing and (existing.room_booking_memberships or existing.accommodation_rate_approval_id))):
+            raise ImportValidationError('ACCOMMODATION_RATE_PROTECTED',
+                'Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.')
+    except ImportValidationError as exc:
+        return jsonify(exc.to_dict()), 409
     old_category = target.get('accommodationRateCategory', 'STANDARD')
     override = {'category': category, 'base': rate_projection(existing)}
     preview.setdefault('accommodationRateOverrides', {})[person_key] = override
     try:
-        apply_preview_rates([target], {person_key: override})
+        apply_preview_rates([target], {person_key: override}, read_context=read_context)
     except ImportValidationError as exc:
         db.session.rollback()
         return jsonify(exc.to_dict()), 409
     session.current_version.preview_json = json.dumps(preview, ensure_ascii=False)
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='ACCOMMODATION_RATE_MANUAL', title='Unterkunftstarif manuell geändert',
-        description=f"{person_key}: {old_category} → {category}", username=current_user().username))
-    refresh_plan(session)
+        description=json.dumps({'personKey': person_key, 'old': old_category, 'new': category,
+            'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id,
+                'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False), username=current_user().username))
+    refresh_plan(session, preview, read_context=read_context)
+    payload = _current_session_payload(session, include_preview=True, read_context=read_context,
+                                       share_detail_context=True, freshly_planned=True,
+                                       include_history=request.args.get('view') != 'workspace')
     db.session.commit()
     raw = _import_session_raw_preview(session)
     if raw is not None:
@@ -2709,7 +2754,7 @@ def stage_accommodation_rate(session_id, person_key):
         raw_target = next((p for p in raw['people'] if p.get('matchKey') == person_key), None)
         if raw_target is not None:
             raw_target.update({k: target[k] for k in ('accommodationRateCategory', 'accommodationRateSource')})
-    return jsonify(_current_session_payload(session, include_preview=True))
+    return jsonify(payload)
 
 
 @app.route('/api/import/sessions/<int:session_id>/single-room-exemptions/<path:person_key>', methods=['PATCH'])
