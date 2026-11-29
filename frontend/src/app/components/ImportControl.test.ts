@@ -20,7 +20,7 @@ test('hierarchy counts unique athletes per group and competition, combining gend
 });
 test('compact person dialog has one closed source section and no note workflow',()=>{
  const html=renderToStaticMarkup(createElement(PersonControlDetails,{person,preview,control}));
- for(const label of ['Funktion','Geschlecht','Halfpipe Men','Zimmerpartner','Source partner','Partner nicht zugeordnet','Room List','Zeile 5','EZ-Status','Weltmeister-EZ-Ausnahme'])assert.ok(html.includes(label),label);
+ for(const label of ['NSA Coach','Halfpipe Men','Zimmerpartner','Source partner','Partner nicht zugeordnet','Room List','Zeile 5','EZ-Status','Weltmeister-EZ-Ausnahme'])assert.ok(html.includes(label),label);
  assert.equal((html.match(/<details/g)||[]).length,1);
  assert.ok(!html.includes(' open=""'));
  for(const label of ['textarea','Notiz speichern','Versionshistorie','Existing historical note','Kein Nachweis eines sportlichen Startrechts'])assert.ok(!html.includes(label),label);
@@ -146,4 +146,23 @@ test('competition limits use only sporting evidence and hide housing totals',()=
  Object.assign(entry,{reported:5,aboveRegular:1,sharedPoolUnverifiedAdditional:0,status:'TITLE_COVERED',championStarters:1,champions:[{personKey:'a',source:'verified'}]});
  const champion=render();assert.ok(champion.includes('Verifiziertes Weltmeisterrecht berücksichtigt.'));
  assert.ok(champion.includes('4 regulär + 1 WM')&&!champion.includes('Sportliche Übermeldung prüfen.'));
+});
+
+test('documented deviations belong to the affected field only',()=>{
+ const render = (changes: object) => renderToStaticMarkup(createElement(PersonControlDetails,{person:{...person,...changes},preview,control}));
+ const icons = (html:string) => [...html.matchAll(/role="img"[^>]*aria-label="([^"]+)"/g)].map(match=>match[1]);
+ assert.deepEqual(icons(render({})), []);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'DEFAULT'})), []);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'MANUAL'})), [
+   'Systemstandard: Regulärer Tarif · Operativ: Sondertarif · Manuell festgelegt',
+ ]);
+ assert.deepEqual(icons(render({accommodationRateCategory:'SPECIAL',accommodationRateSource:'APPROVAL',accommodationRateApprovalId:9})), [
+   'Systemstandard: Regulärer Tarif · Operativ: Sondertarif · Genehmigter Tarif',
+ ]);
+ const need = {accommodationRequirement:'NO_ROOM',hasFisAccommodationDeviation:true,
+   fisAccommodationDeviationReasons:['Unterkunftsbedarf'],fisAccommodationRequirementSources:['REQUIRED']};
+ const html = render(need);
+ assert.deepEqual(icons(html), ['FIS: Unterkunft benötigt · Operativ: Kein Zimmer benötigt']);
+ assert.match(html,/role="img" tabindex="0"/);
+ assert.deepEqual(icons(render({...need,accommodationRequirement:'UNRESOLVED'})), []);
 });

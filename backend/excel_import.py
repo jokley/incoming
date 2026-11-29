@@ -1092,10 +1092,18 @@ def build_quota_warnings(people, rooms, quota_checks=None, *, read_context=None)
 
 
 def apply_single_room_quota_exemptions(people, overrides=None, event_id=None, carried_keys=(), override_revisions=None, *, read_context=None):
-    from world_champions import recognize
+    from world_champions import applicable_title_references, recognize
     athlete_maps = read_context.athlete_maps if read_context is not None else _build_existing_athlete_maps(event_id=event_id)
+    title_references = None
+    if read_context is not None:
+        title_references = {}
+        fis_codes = [canonical_fis_code(person.get('fisCode')) for person in people
+                     if person.get('fisCode')]
+        for title in applicable_title_references(read_context.event, fis_codes):
+            title_references.setdefault(canonical_fis_code(title.fis_code), []).append(title)
     for person in people:
-        recognize(person, _find_existing_athlete(person, athlete_maps), overrides or {}, event_id, carried_keys, override_revisions)
+        recognize(person, _find_existing_athlete(person, athlete_maps), overrides or {}, event_id,
+                  carried_keys, override_revisions, title_references=title_references)
     return people
 
 
@@ -2016,6 +2024,10 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         if person.get('eventId') is not None and import_event_id(person['eventId']) != read_context.event_id:
             raise ImportValidationError('IMPORT_EVENT_MISMATCH', 'Person und Preview gehören zu verschiedenen Events.')
         person['eventId'] = read_context.event_id
+        person.update(person.pop('_operativeAccommodationOriginal', {}))
+        person.pop('operativeAccommodationDeviations', None)
+        person.pop('operativeAccommodationFields', None)
+        person.pop('operativeStayReviewed', None)
         person['fisCode'] = canonical_fis_code(person.get('fisCode')) or None
     people, rooms = preview.get('people', []), preview.get('rooms', [])
     validate_people_identities(people, read_context.athlete_maps)
@@ -2031,7 +2043,55 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         _, mapping = revalidate_confirmation_event(preview.get('eventId'), people, validate_codes=False)
     for person in people:
         resolve_saved_quota_memberships(person, mapping, read_context=read_context)
-    requirement_issues = apply_preview_requirements(people, rooms, preview.get('accommodationRequirementOverrides'), read_context=read_context)
+    from accommodation_requirements import (can_defer_imported_requirement, requirement_projection,
+                                            shared_deferral_participants)
+    commands = preview.get('accommodationRequirementOverrides', {})
+    shared_keys = {key for key, command in commands.items()
+                   if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
+    effective_commands = commands
+    affected = set()
+    if shared_keys:
+        people_by_key = {p['matchKey']: p for p in people}
+        effective_commands = dict(commands)
+        for owner in sorted(shared_keys):
+            for key in sorted(shared_deferral_participants(rooms, owner)):
+                person = people_by_key.get(key)
+                existing = _find_existing_athlete(person, read_context.athlete_maps) if person else None
+                replay = (commands[owner].get('sharedDeferralReplay') and existing is not None
+                          and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing)
+                          and (existing.arrival_date, existing.departure_date) ==
+                          (tuple(parse_date(read_context.operative_accommodation.get(existing.id, {}).get(field, {}).get('new'))
+                                 for field in ('arrivalDate', 'departureDate')) if key in shared_keys
+                           else (parse_date(person.get('arrivalDate')), parse_date(person.get('departureDate')))))
+                if (person is None or not (person.get('fisCode') or person.get('competitorId'))
+                        or (existing is not None and not replay)
+                        or (key not in shared_keys and key in commands and commands[key].get('requirement') is not None)):
+                    raise ImportValidationError('ACCOMMODATION_DEFERRAL_UNSAFE',
+                        'Mindestens eine betroffene Person oder Partnerzuordnung benötigt eine getrennte Prüfung.')
+                if key not in shared_keys:
+                    affected.add(key)
+                    effective_commands[key] = {'requirement': 'UNRESOLVED', 'base': requirement_projection(existing),
+                                               'sharedDeferralReplay': bool(replay)}
+    if shared_keys or preview.get('hasSharedDeferralPartners'):
+        for person in people:
+            if person['matchKey'] in affected:
+                person.setdefault('sharedDeferralRoomWish', {k: person.get(k) for k in ('roomType', 'sharedWithName')})
+            else:
+                person.update(person.pop('sharedDeferralRoomWish', {}))
+        preview['hasSharedDeferralPartners'] = bool(affected)
+    requirement_issues = apply_preview_requirements(people, rooms, effective_commands, read_context=read_context)
+    from accommodation_requirements import apply_operative_accommodation
+    source_rooms = rooms
+    rooms, operative_issues = apply_operative_accommodation(preview, people, rooms, read_context)
+    if rooms is source_rooms:
+        preview.pop('operativeRooms', None)
+    else:
+        preview['operativeRooms'] = rooms
+    reviewed_stays = {person['matchKey'] for person in people if person.get('operativeStayReviewed')}
+    if reviewed_stays:
+        requirement_issues = [issue for issue in requirement_issues if not (
+            issue['code'] == 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS'
+            and issue['details']['personKey'] in reviewed_stays)]
     apply_preview_rates(people, preview.get('accommodationRateOverrides'), read_context=read_context)
     apply_single_room_quota_exemptions(
         people, preview.get('singleRoomQuotaExemptOverrides', {}), preview.get('eventId'),
@@ -2069,9 +2129,28 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
     preview['quotaChecks'] = quota_checks
     preview['athleteQuotaChecks'] = evaluate_athlete_quota_usage(people,rules_for_event(read_context.event_id))
     preview['errors'] = ([e for e in preview.get('errors', [])
-        if not e.get('code', '').startswith(('ENTRY_QUOTA_GENDER_', 'ENTRY_WSC_MEMBERSHIP', 'ENTRY_WSC_SOURCE_', 'ENTRY_SINGLE_ROOM_CONTEXT_', 'ACCOMMODATION_REQUIREMENT_'))]
+        if not e.get('code', '').startswith(('ENTRY_QUOTA_GENDER_', 'ENTRY_WSC_MEMBERSHIP', 'ENTRY_WSC_SOURCE_', 'ENTRY_SINGLE_ROOM_CONTEXT_', 'ACCOMMODATION_REQUIREMENT_', 'OPERATIVE_ACCOMMODATION_'))]
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
-        + missing_evidence + requirement_issues + single_room_context_errors(people, rooms))
+        + missing_evidence + requirement_issues + operative_issues + single_room_context_errors(people, rooms))
+    if 'sharedAccommodationIssues' in preview:
+        from imports.shared_accommodation import is_shared_requirement_conflict
+        shared_issues = preview['sharedAccommodationIssues']
+        preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
+        for issue in shared_issues:
+            key = (issue.get('details') or {}).get('personKey')
+            if key in shared_keys:
+                continue
+            command = commands.get(key, {})
+            if command.get('sharedRequirementDecision') and is_shared_requirement_conflict(issue):
+                continue
+            preview['errors'].append(issue)
+    preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
+    shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
+                        if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}
+    deferred_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'} - shared_open_keys
+    preview['warnings'].extend(
+        {'code': 'ACCOMMODATION_DEFERRED', 'message': 'Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.',
+         'details': {'personKey': key}} for key in sorted(deferred_keys))
     membership_warnings = [
         {'code': 'ENTRY_QUOTA_MEMBERSHIP_UNRESOLVED',
          'message': 'Keine exakte Competition-Membership für die Quotenprüfung vorhanden',
@@ -2139,8 +2218,8 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
     athlete.departure_airport_name = person.get('departureAirportName')
     athlete.departure_flight_no = person.get('departureFlightno')
     athlete.departure_need_transportation = person.get('departureNeedTransportation', False)
-    if athlete.accommodation_requirement_source != 'MANUAL':
-        if not preserve_missing_roomlist or person.get('roomType'):
+    if 'roomType' in person.get('operativeAccommodationFields', ()) or athlete.accommodation_requirement_source != 'MANUAL':
+        if not preserve_missing_roomlist or person.get('roomType') or 'roomType' in person.get('operativeAccommodationFields', ()):
             athlete.room_type = person.get('roomType')
         if not person.get('sourceOnlyPartner') and (not preserve_missing_roomlist or person.get('sharedWithName')):
             athlete.shared_with_name = person.get('sharedWithName')
@@ -2285,7 +2364,7 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
     # Mapping person key -> ImportApproval id. Iterables remain accepted for
     # backwards compatibility with internal callers from earlier releases.
     preserved = preserved_single_room_approvals(
-        preview.get('evaluationPeople',preview.get('people', [])), preview.get('rooms', []), read_context=read_context)
+        preview.get('evaluationPeople',preview.get('people', [])), preview.get('operativeRooms', preview.get('rooms', [])), read_context=read_context)
     if approved_extra_single_room_decisions is None:
         approved_extra_single_room_decisions = {}
     elif not hasattr(approved_extra_single_room_decisions, 'get'):
@@ -2324,7 +2403,7 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
     approved_extra_single_room_decisions = resolved_decisions
     exemption_overrides = preview.get('singleRoomQuotaExemptOverrides', {})
     room_by_person = {}
-    for room in preview.get('rooms', []):
+    for room in preview.get('operativeRooms', preview.get('rooms', [])):
         room_by_person[room.get('person1Key')] = room
         if room.get('person2Key'):
             room_by_person[room.get('person2Key')] = room
@@ -2405,6 +2484,10 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             missing_roomlist = bool(person.get('roomListHasNoData',preview.get('roomListHasNoData')) and existing_before is not None)
             _apply_person_record(athlete, person, now, rate_override=rate_override,
                                  preserve_missing_roomlist=missing_roomlist)
+            operative = preview.get('operativeAccommodationOverrides', {}).get(person['matchKey'])
+            if operative:
+                from accommodation_requirements import record_operative_accommodation
+                record_operative_accommodation(athlete, operative, confirmer, revision=version.id if version else None, reason=next(iter(operative.values())).get('reason', ''))
             new_rate = (athlete.accommodation_rate_category, athlete.accommodation_rate_source, athlete.accommodation_rate_approval_id)
             if version and old_rate != new_rate and athlete.accommodation_rate_source == 'APPROVAL':
                 db.session.add(ImportSessionEvent(session_id=version.session_id, version_id=version.id,

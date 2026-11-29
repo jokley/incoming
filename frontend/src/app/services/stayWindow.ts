@@ -1,7 +1,7 @@
 import type {StayWindow} from '../types.ts';
 export function stayWindowText(value?:StayWindow):string {
  if(!value||value.reason==='NO_ROOM')return '';
- if(value.outsideNights===null)return value.reason==='STAY_DATES_UNCLEAR'?'Aufenthaltsdaten unklar':'Eventtermine nicht zuordenbar';
+ if(value.outsideNights===null)return value.reason==='STAY_DATES_UNCLEAR'?'Aufenthaltsdaten unklar':value.reason==='EVENT_DATES_UNCLEAR'?'Eventtermine nicht zuordenbar':'';
  return value.outsideNights?`${value.outsideNights} ${value.outsideNights===1?'Nacht':'Nächte'} außerhalb des Eventfensters`:'';
 }
 export function stayWindowDetails(value?:StayWindow):string {

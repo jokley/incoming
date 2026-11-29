@@ -38,3 +38,20 @@ def issue(target,incoming,fields,left,right):
         message='Getrennte Aufenthaltsabschnitte: personenbezogene Bedarfsdaten enthalten nur ein Zeitfenster. Abschnitte gesondert klären; kein künstlicher durchgehender Aufenthalt.' if disjoint else 'Widersprüchliche explizite Unterkunftsangaben für dieselbe Person; mit Nation klären.',
         details=dict(personKey=target['matchKey'],fields=fields,requirements=[left,right],periods=periods,
             sourceRows=target.get('sourceRows',[])+incoming.get('sourceRows',[])))
+
+def is_shared_requirement_conflict(finding):
+    """Only a binary need decision for the same complete stay can be confirmed."""
+    from .normalization import parse_date
+
+    details = finding.get('details') or {}
+    fields = set(details.get('fields', ()))
+    periods = details.get('periods', ())
+    if (finding.get('code') != 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+            or 'accommodationRequirement' not in fields
+            or not fields <= {'accommodationRequirement', 'roomType'}
+            or set(details.get('requirements', ())) != {'REQUIRED', 'NO_ROOM'}
+            or len(periods) != 2):
+        return False
+    dates = [(parse_date(p.get('arrivalDate')), parse_date(p.get('departureDate'))) for p in periods]
+    start, end = dates[0]
+    return bool(start and end and start < end and dates[0] == dates[1])

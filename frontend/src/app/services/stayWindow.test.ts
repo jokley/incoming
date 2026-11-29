@@ -30,6 +30,7 @@ test('unknown dates remain explicit, never a false OK or a new price decision',(
  assert.equal(stayWindowText({...assessment,outsideNights:0}), '');
  assert.equal(stayWindowText({...assessment,outsideNights:null,reason:'EVENT_DATES_UNCLEAR'}),'Eventtermine nicht zuordenbar');
  assert.equal(stayWindowText({...assessment,outsideNights:null,reason:'NO_ROOM'}),'');
+ assert.equal(stayWindowText({...assessment,outsideNights:null,reason:null}),'');
  assert.equal(stayWindowText(undefined),'');
 });
 

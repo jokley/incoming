@@ -1,5 +1,5 @@
 export type AccommodationRequirement = 'REQUIRED' | 'NO_ROOM' | 'NO_DISPO' | 'UNRESOLVED';
-export interface AccommodationRequirementFields { hasFisAccommodationDeviation?: boolean; fisAccommodationDeviationReasons?: string[]; accommodationRequirement?: AccommodationRequirement; accommodationRequirementSource?: 'DEFAULT' | 'IMPORT' | 'MANUAL'; }
+export interface AccommodationRequirementFields { hasFisAccommodationDeviation?: boolean; fisAccommodationRequirementSources?: AccommodationRequirement[]; fisAccommodationDeviationReasons?: string[]; accommodationRequirement?: AccommodationRequirement; accommodationRequirementSource?: 'DEFAULT' | 'IMPORT' | 'MANUAL'; }
 export type AccommodationRateCategory = 'STANDARD' | 'SPECIAL';
 export interface AccommodationRateFields { accommodationRateCategory?: AccommodationRateCategory; accommodationRateSource?: 'DEFAULT' | 'MANUAL' | 'APPROVAL'; accommodationRateApprovalId?: number; accommodationRateApprovalIds?: number[]; accommodationRateExplanation?: string; }
 export type ApartmentLayout = { bedrooms: number[]; showers: number };
@@ -177,10 +177,22 @@ export interface StayWindow {
  intervals?: Array<{checkInDate:string;checkOutDate:string}>;
 }
 
+export interface FisAccommodationRequest {
+  family?: string | null;
+  version: number;
+  entryRow?: number | null;
+  roomType?: string | null;
+  partner?: string | null;
+  arrivalDate?: string | null;
+  departureDate?: string | null;
+  roomRows: number[];
+  matchesDecision?: boolean;
+}
+
 export interface Athlete extends AccommodationRateFields, AccommodationRequirementFields {
+  operativeAccommodationDeviations?: OperativeAccommodationDeviations;
   accommodationDecisionLabel?: string;
-  reportedAccommodationRequests?: Array<{family?: string; version: number; entryRow?: number;
-    roomType?: string; partner?: string; arrivalDate?: string; departureDate?: string; roomRows: number[]; matchesDecision?: boolean}>;
+  reportedAccommodationRequests?: FisAccommodationRequest[];
   stayWindow?:StayWindow;
   accommodationCoverage?: AccommodationCoverage;
   id: string;
@@ -459,6 +471,7 @@ export interface AssignmentGridHotel {
 
 export interface OperativeAthletePlanning {provisionalPersonIds?:string[];replacedPersonIds:string[];groups:ArrivalPlanningRow[];zeroGroups?:ArrivalPlanningRow[];controlledAreas:number;zeroAreas:number;virtualPlaces:number;conflicts:number}
 export interface AssignmentPlanningView {
+  openAccommodation?: Array<{personId: string; name: string; nationCode: string}>;
   athletePlanning?:OperativeAthletePlanning;
   timeline: {
     startDate?: string | null;
@@ -537,9 +550,20 @@ export interface ImportControl {
   competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null;people:number;athletes:number;sportEntries?:Array<{nation:string;reported:number;regularMax:number|null;status?:'NUMERIC_OK'|'TITLE_COVERED'|'REVIEW_REQUIRED'|'INCOMPLETE'|'TEAM_RULE';reason?:string;sharedPoolRegularMax?:number;sharedPoolChampionStarters?:number;sharedPoolUnverifiedAdditional?:number;poolPersonKeys?:string[];aboveRegular:number;championStarters:number;unverifiedAdditional:number;personKeys:string[];champions:Array<{personKey:string;source:string}>;sharedPoolReported:number|null;allocationConfirmed:false}>}>;
 }
 
+export type OperativeAccommodationField = 'arrivalDate' | 'departureDate' | 'roomType';
+export type OperativeAccommodationChanges = Partial<Record<OperativeAccommodationField, string>>;
+export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommodationField, {
+  source?: string | null;
+  reviewRequired: boolean;
+}>>;
+
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
+  reportedAccommodationRequests?: FisAccommodationRequest[];
+  fisCode?: string | null;
   unresolvedSourceAccommodation?: boolean;
-  entryAccommodationSource?: { roomType?: string | null };
+  operativeAccommodationDeviations?: OperativeAccommodationDeviations;
+  operativeAccommodationSource?: Partial<Record<OperativeAccommodationField, string | null>>;
+  entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;
   sourceRows?:Array<{versionId:number;version:number;row?:number}>;

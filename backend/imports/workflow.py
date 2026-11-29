@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 from datetime import date, datetime
 from models import db, ImportSessionVersion
-from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement
+from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement, requirement_projection
 from .event_context import ImportValidationError, validate_session_event
 from .read_context import ImportReadContext
 from .change_plan import build_plan, verify_plan, encoded
@@ -152,11 +152,16 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     from .change_plan import digest
     if not versions:
         raise ImportValidationError('IMPORT_REVIEW_REQUIRED', 'Mindestens eine aktuelle Teilmeldung auswählen.')
-    sources = [(v, load_version_preview(v)) for v in sorted(versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
-    from excel_import import apply_preview_rates, apply_preview_requirements, apply_single_room_quota_exemptions, _match_room_partner
     context=read_context or ImportReadContext(versions[0].session.event_id)
     if context.event_id!=versions[0].session.event_id:
         raise ImportValidationError('IMPORT_EVENT_MISMATCH','Fremder Kontext für die Teilmeldungen.')
+    cache_key = (tuple(sorted((v.id, v.preview_json) for v in versions)), consistency_only,
+                 read_only, allow_unresolved)
+    if cache_key in context.merged_previews:
+        return deepcopy(context.merged_previews[cache_key])
+    sources = [(v, load_version_preview(v, read_context=context)) for v in sorted(
+        versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
+    from excel_import import apply_preview_rates, apply_preview_requirements, apply_single_room_quota_exemptions, _match_room_partner
     from .official_links import source_view, proposals, issue_proposal
     for version,source in sources:
         candidates=proposals(source.get('people',[]),(source.get('replacementScope') or {}).get('family'),version.session,context)
@@ -171,6 +176,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     allow_unresolved = not consistency_only if allow_unresolved is None else allow_unresolved
     imported=imported_submission_ids(versions[0].session)
     prior_unresolved_keys = None
+    prior_deferred_commands = {}
+    prior_requirement_decisions = {}
 
     def unchanged_unresolved_keys():
         # Only a previously imported joint snapshot can establish that these
@@ -188,8 +195,12 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             if (len(source_ids) != len(sources) or any(i not in by_id for i in source_ids)
                     or {by_id[i].source_hash for i in source_ids} != current_hashes):
                 break
+            prior_deferred_commands.update({key: command for key, command in facts.get('accommodationRequirementOverrides', {}).items()
+                                            if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'})
+            prior_requirement_decisions.update({key: command for key, command in facts.get('accommodationRequirementOverrides', {}).items()
+                                                if command.get('sharedRequirementDecision')})
             keys.update(p['matchKey'] for p in facts.get('people', []) if p.get('unresolvedSourceAccommodation'))
-            if keys:
+            if keys or prior_deferred_commands or prior_requirement_decisions:
                 break
         return keys
 
@@ -246,7 +257,10 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         return True
 
     def project_source(people,version,source):
+        for person in people:
+            person.update(person.pop('_operativeAccommodationOriginal', {}))
         if version.id in imported:
+            source.pop('operativeAccommodationOverrides', None)
             source.pop('accommodationRateOverrides',None)
             source.pop('accommodationRequirementOverrides',None)
         imported_source=version.id in imported
@@ -405,7 +419,10 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 if item['keys']!=keys or normalize_string(item['room']['roomType'])!=normalize_string(room['roomType']) or (item['room']['person1Key']==room['person1Key'] and item['signature']!=signature):
                     linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
                     if set(keys) & linked_keys:
-                        shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber')}))
+                        linked_intersection = set(keys) & set(item['keys']) & linked_keys
+                        owner_key = next(iter(linked_intersection)) if len(linked_intersection) == 1 else None
+                        shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber'),
+                                'personKey': owner_key}))
                     else:
                         raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche Zimmerzuordnungen in den Teilmeldungen.',details={'sourceVersionId':version.id,'row':room.get('rowNumber')})
             source_rows = [
@@ -441,11 +458,12 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     for field in ('errors','warnings'):
         result[field]=[{**item,'sourceVersionId':v.id} for v,s in sources for item in s.get(field,[]) if not (field=='errors' and len(sources)>1 and (item.get('details') or {}).get('singleScopeReview'))]
     result['warnings'] += unresolved_warnings
+    result['sharedAccommodationIssues'] = shared_issues
     result['errors'] += shared_issues
     if shared_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
-    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
+    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','operativeAccommodationOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
         commands={}
         for version,source in sources:
             for key,value in source.get(field,{}).items():
@@ -455,12 +473,36 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche geprüfte Vorgaben in den Teilmeldungen.')
                 commands[canonical]=deepcopy(value)
         result[field]=commands
+    if allow_unresolved and shared_issues:
+        # Reuse the explicit decision only when the exact source files recur.
+        if prior_unresolved_keys is None:
+            unchanged_unresolved_keys()
+        commands = result['accommodationRequirementOverrides']
+        for person in people:
+            key = person['matchKey']
+            if key in prior_deferred_commands and key not in commands:
+                existing = _find_existing_athlete(person, context.athlete_maps)
+                if existing and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing):
+                    commands[key] = {**prior_deferred_commands[key], 'base': requirement_projection(existing),
+                                     'sharedDeferralReplay': True}
+        from .shared_accommodation import is_shared_requirement_conflict
+        reviewed_keys = {issue['details']['personKey'] for issue in shared_issues if is_shared_requirement_conflict(issue)}
+        for person in people:
+            key = person['matchKey']
+            if key not in reviewed_keys or key in commands or key not in prior_requirement_decisions:
+                continue
+            existing = _find_existing_athlete(person, context.athlete_maps)
+            prior = prior_requirement_decisions[key]
+            if (existing and existing.accommodation_requirement_source == 'MANUAL'
+                    and existing.accommodation_requirement == prior['requirement']):
+                commands[key] = {**prior, 'base': requirement_projection(existing)}
     result['submissionSources']={(s.get('replacementScope') or {})['family']:v.id for v,s in sources}
     result['submissionSourceDigests']={str(v.id):digest(json.loads(v.preview_json)) for v,_ in sources}
     result['replacementScope']={'kind':'SPORT_FAMILY','families':sorted(result['submissionSources'])}
     result['summary']['people']['total']=len(people)
     result.pop('_workflow',None)
     result.pop('reviewSourceVersionId',None)
+    context.merged_previews[cache_key] = deepcopy(result)
     return result
 
 
@@ -477,7 +519,16 @@ def require_submission_consistency(session, preview):
     if (preview.get('replacementScope') or {}).get('kind')=='SPORT_FAMILY':
         merged=merge_submission_previews(list(submission_heads(session).values()), consistency_only=True,
             allow_unresolved=bool(preview.get('submissionSources')))
-        conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'}]
+        deferred = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
+                    if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
+        from .shared_accommodation import is_shared_requirement_conflict
+        reviewed = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
+                    if command.get('sharedRequirementDecision')}
+        conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'}
+                   and not (preview.get('submissionSources') == merged.get('submissionSources')
+                            and e in merged.get('sharedAccommodationIssues', [])
+                            and ((e.get('details') or {}).get('personKey') in deferred
+                                 or (is_shared_requirement_conflict(e) and e['details']['personKey'] in reviewed)))]
         if conflicts:raise ImportValidationError(conflicts[0]['code'],conflicts[0]['message'],details={'issues':conflicts})
 
 
@@ -525,9 +576,14 @@ def restore_preview(value):
     return preview
 
 
-def load_version_preview(version):
+def load_version_preview(version, *, read_context=None):
+    cache_key = (version.id, version.preview_json)
+    if read_context is not None and cache_key in read_context.version_previews:
+        return deepcopy(read_context.version_previews[cache_key])
     preview=restore_preview(json.loads(version.preview_json or '{}'))
     validate_session_event(version.session,preview)
+    if read_context is not None:
+        read_context.version_previews[cache_key] = deepcopy(preview)
     return preview
 
 
@@ -625,6 +681,7 @@ def fork_review_version(session, preview, username, *, source_version=None, pres
     if not preserve_overrides:
         preview.pop('accommodationRateOverrides',None)
         preview.pop('accommodationRequirementOverrides',None)
+        preview.pop('operativeAccommodationOverrides',None)
     preview['carriedSingleRoomQuotaExemptKeys']=list(preview.get('singleRoomQuotaExemptOverrides',{}))
     preview.pop('_workflow',None)
     token=uuid.uuid4().hex

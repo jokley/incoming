@@ -2,12 +2,12 @@ import { concreteRoomDemand, excelDemandRecords } from '../services/planningCalc
 import type {AccommodationRequirement, NNPlanningControls} from '../types';
 import {OfficialLinkDialog,type OfficialLinkProposal} from './OfficialLinkDialog';
 import {ImportClarifications} from './ImportClarifications';
-import {importFindings,personFamilies,sourceFamily} from '../services/importFindings';
+import {importFindings,findingField,nextImportCorrectionPerson,personFamilies,sourceFamily} from '../services/importFindings';
 import { usePermissions } from '../auth/AuthProvider';
 import { NationClarificationDialog } from './NationClarificationDialog';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import {deferredImportPersonKeys,familyImportPlacement,quotaImportPlacement,groupImportItems,personImportPlacement,roomImportPlacement,singleRoomSummary,sportClarifications,importListFilters,personMatchesImportFilter,roomMatchesImportFilter,roomNeedsPartner,personMatchesQuotaFilter,type QuotaPeopleFilter,type ImportListFilter} from '../services/importHints';
-import {ImportPersonDialog,visibleControlIssues} from './ImportControl';
+import {ImportPersonDialog,type ImportPersonCorrection} from './ImportControl';
 import type {ImportControl} from '../types';
 import { useActiveEvent, useActiveEventBlocker } from '../events/ActiveEventProvider';
 import { AccommodationRateProvenance } from './AthleteTariffSelection';
@@ -15,8 +15,8 @@ import { QuotaOverviewDialog, AthleteQuotaPreviewStatus } from './QuotaOverviewD
 import {stayWindowRowText,stayWindowNights} from '../services/stayWindow';
 import { ImportChangePlan } from './ImportChangePlan';
 import { canConfirmReview, importReviewRequest } from '../services/importReview';
-import { AccommodationRequirementField, FisDeviationBadge } from './AccommodationRequirementField';
-import { AccommodationRateField } from './AccommodationRate';
+import { FisDeviationBadge } from './AccommodationRequirementField';
+import { requirementLabel } from '../services/accommodationRequirement';
 import type { SingleRoomQuotaExemptReason } from '../types';
 import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
@@ -85,6 +85,7 @@ export function DataImport() {
   const [files, setFiles] = useState<File[]>([]);
   const [fullReplacement,setFullReplacement]=useState(false);
   const [preview, setPreview] = useState<FisImportPreview | null>(null);
+  const approvalBlocked = Boolean(preview?.errors.length);
   const [loading, setLoading] = useState(false), [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null), [success, setSuccess] = useState<string | null>(null);
   const [personKey,setPersonKey]=useState<string|null>(null);
@@ -103,7 +104,6 @@ export function DataImport() {
   useEffect(()=>{setQuestion(null);},[selected?.id,selected?.currentVersionId]);
   const openQuestion=(action:'OPEN'|'REPLY'|'RESOLVE',item?:NationClarification)=>setQuestion({action,item});
   const [savingTask, setSavingTask] = useState(false);
-  const [pendingRequirement,setPendingRequirement]=useState<{key:string; value:AccommodationRequirement|null}|null>(null);
   const [destructiveConfirmed,setDestructiveConfirmed]=useState(false);
   useEffect(()=>{setDestructiveConfirmed(false);},[preview?.changePlan?.digest]);
   const { eventId, selectedEvent } = useActiveEvent();
@@ -139,7 +139,7 @@ export function DataImport() {
   const selectSession = async (session: Pick<ImportQueueSession, 'id'>) => {
     setLoading(true);
     try {
-      const full = await api.getImportSession(session.id);
+      const full = await api.getImportSession(session.id, 'workspace');
       if (full.preview?.eventId && String(full.preview.eventId) !== eventId) throw new Error('Importsession gehört zu einem anderen Event.');
       setSelected(full); setPreview(closedImportStatuses.has(full.status)?null:full.preview ?? null);
       setFiles([]); setSuccess(null); setError(null);
@@ -162,7 +162,7 @@ export function DataImport() {
         return;
       }
       const selection = !fullReplacement && (uploaded.submissions?.length??0)>1 ? nationReviewSelection(uploaded) : undefined;
-      const draft = selection ? await api.recheckImportSession(uploaded.id, selection) : await api.getImportSession(uploaded.id);
+      const draft = selection ? await api.recheckImportSession(uploaded.id, selection) : await api.getImportSession(uploaded.id, 'workspace');
       setSelected(draft); setPreview(draft.preview ?? null); updateQueue(draft); } } catch (e) { reportImportError(e,'Preview fehlgeschlagen'); } finally { setLoading(false); } };
   const closeSession = async () => {
     if(!closingSession)return;setConfirming(true);setCloseError(null);
@@ -177,13 +177,13 @@ export function DataImport() {
   const abortSession = async () => { if (!selected) return; setConfirming(true); setError(null); try { const restored=await api.cancelImportSession(selected.id,selected.currentVersionId); const keep=restored.status!=='CANCELLED'||Boolean(restored.submissions?.length);setSelected(keep?restored:null); setPreview(null);
       if(keep)setPreview(restored.preview??null);updateQueue(restored); setFiles([]); setSuccess('Aktuelle Prüfversion abgebrochen. Frühere Imports, Personen und Genehmigungen bleiben erhalten.'); } catch(e) { setError(e instanceof Error ? e.message : 'Importsession konnte nicht abgebrochen werden'); } finally { setConfirming(false); } };
   const approve = async () => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale)})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) updateQueue(updated.selected); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); setError(e instanceof Error ? e.message : 'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
-  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); setError(e instanceof Error ? e.message : 'Import fehlgeschlagen'); } finally { setConfirming(false); } };
+  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); setError(e instanceof Error ? e.message : 'Import fehlgeschlagen'); } finally { setConfirming(false); } };
   const recheck = async () => {
     if(!selected)return;
     setConfirming(true);setError(null);
     try {
       // Another browser may have uploaded a correction since this view was opened.
-      const current=await api.getImportSession(selected.id);
+      const current=await api.getImportSession(selected.id, 'workspace');
       const selection=nationReviewSelection(current,true);
       const updated=await api.recheckImportSession(selected.id,selection);
       setSelected(updated);setPreview(updated.preview??null);updateQueue(updated);
@@ -192,7 +192,7 @@ export function DataImport() {
   };
 
   const saveTask = async (payload: {decision:'APPROVED'|'NEW_LIST_ANNOUNCED'; comment:string; approvalType?:'NATION_APPROVED'|'ORGANIZER_APPROVED'; approvalMethod:'EMAIL'|'PHONE'; approvalBy:string; approvalDate:string; contactSubject?:string; costCoverage?:string; deadlineAt?:string; approvedPersonKeys?:string[];tariffEffect?:'NONE'|'SPECIAL_SELECTED';approvedExtent?:import('../types').QuotaExtent}) => {
-    if (!selected || !activeTask) return;
+    if (!selected || !activeTask || approvalBlocked) return;
     setSavingTask(true); setError(null);
     try {
       const updated = await api.decideImportTask(selected.id, activeTask.approval.id, payload);
@@ -206,24 +206,29 @@ export function DataImport() {
     finally { setSavingTask(false); }
   };
 
-  const setPreviewRequirement = async (personKey:string, accommodationRequirement:AccommodationRequirement|null) => {
-    if(!selected||savingTask)return;
-    setSavingTask(true);setPendingRequirement({key:personKey,value:accommodationRequirement});setError(null);
+  const savePersonCorrection = async (key: string, correction: ImportPersonCorrection, reason: string, advance: boolean) => {
+    if (!selected?.currentVersionId || !preview?.changePlan?.digest || savingTask) return false;
+    const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
+    setSavingTask(true);
     try {
-      const updated = await api.stageAccommodationRequirement(selected.id, personKey, accommodationRequirement);
+      const updated = correction.field === 'requirement'
+        ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
+        : correction.field === 'rate'
+          ? await api.stageAccommodationRate(selected.id, key, correction.value, review)
+          : await api.stageOperativeAccommodation(selected.id, key, correction.value, review);
+      if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
+      setError(null);
       setSelected(updated);
-      setPreview(updated.preview ?? null);
+      setPreview(updated.preview);
       updateQueue(updated);
+      if (advance) {
+        const next = nextImportCorrectionPerson(updated.preview, updated.importControl, key);
+        if (next) showPerson(next);
+      }
+      return true;
+    } finally {
+      setSavingTask(false);
     }
-    catch(e){setError(e instanceof Error ? `Unterkunftsbedarf konnte nicht gespeichert werden. ${e.message}` : 'Unterkunftsbedarf konnte nicht gespeichert werden.');}
-    finally {setPendingRequirement(null);setSavingTask(false);}
-  };
-  const setPreviewRate = async (personKey:string, category:'STANDARD'|'SPECIAL') => {
-    if(!selected)return;
-    setSavingTask(true);setError(null);
-    try {const updated=await api.stageAccommodationRate(selected.id,personKey,category);setSelected(updated);setPreview(updated.preview??null);updateQueue(updated);}
-    catch(e){setError(e instanceof Error ? e.message : 'Tarif konnte nicht gespeichert werden.');}
-    finally {setSavingTask(false);}
   };
   const setPreviewExemption = async (personKey: string, reason: string, refreshDialog = false) => {
     if (!selected) return;
@@ -272,18 +277,6 @@ export function DataImport() {
   const sharedAccommodationBlocked=findings.some(issue=>issue.kind==='error'
     && ['IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code));
   const controlPeople=useMemo(()=>new Map(control?.people.map(person=>[person.personKey,person])),[control]);
-  const visibleIssuesByPerson=useMemo(()=>{
-    const byPerson=new Map<string,ImportControl['issues']>();
-    for (const issue of control?visibleControlIssues(control):[]) {
-      if (issue.kind==='info') continue;
-      for (const key of issue.personKeys) {
-        const issues=byPerson.get(key)??[];
-        issues.push(issue);
-        byPerson.set(key,issues);
-      }
-    }
-    return byPerson;
-  },[control]);
   const peopleByKey=useMemo(()=>new Map(preview?.people.map(person=>[person.matchKey,person])),[preview]);
   const singleRoomKeys=useMemo(()=>new Set(preview?.rooms.filter(room=>room.roomType.toLowerCase()==='single')
     .flatMap(room=>[room.person1Key,room.person2Key])),[preview]);
@@ -354,6 +347,17 @@ export function DataImport() {
   const noDispoKeys = new Set(preview?.people.filter(person => person.accommodationRequirement === 'NO_DISPO').map(person => person.matchKey));
   const deferredHint='Weiterhin vollständig FIS-gemeldet. Außerhalb der Planungsempfehlung bleibt eine Disposition bei Unterkunftsbedarf möglich. Bestehende Buchungen und Wünsche bleiben unverändert.';
   const planningLabel=(key?:string|null)=>key&&deferredKeys.has(key)?<span title={deferredHint} className="mt-1 block text-xs font-normal text-[var(--ops-text-muted)]">{noDispoKeys.has(key) ? 'Nicht disponieren' : 'Außerhalb der Planungsempfehlung'}</span>:null;
+  const blockedFields = useMemo(() => {
+    const fields = new Map<string, Set<string>>();
+    for (const finding of findings) {
+      if (finding.kind !== 'error') continue;
+      for (const key of finding.personKeys) {
+        if (!fields.has(key)) fields.set(key, new Set());
+        fields.get(key)?.add(findingField(finding));
+      }
+    }
+    return fields;
+  }, [findings]);
   const peopleRows = preview?.people.map(p => {
     const status: SingleRoomStatus = p.singleRoomEntitlement === 'APPROVED_EXTRA'
       ? 'APPROVED_EXTRA'
@@ -364,7 +368,7 @@ export function DataImport() {
     const name=`${p.firstname} ${p.lastname}`;
     const personKey=String((p as FisImportPreviewPersonWithKey).matchKey??'');
     const exemption=p.function?.toLowerCase() === 'athlete' ? <button type="button" aria-label={`Weltmeisterstatus ${name}`} aria-pressed={p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION'} disabled={!canEditPreview || p.singleRoomQuotaExemptReason === 'OTHER'} onClick={() => void setPreviewExemption(personKey,p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? '' : 'WORLD_CHAMPION',true)} className="inline-flex items-center gap-1 rounded-md border px-2 py-1"><Crown className={`h-4 w-4 ${p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'text-amber-500 fill-amber-200' : ''}`}/>{p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'Weltmeister' : '—'}</button> : p.singleRoomQuotaExemptReason === 'OTHER' ? 'Historische EZ-Ausnahme' : '—';
-    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Details →</span></button>{planningLabel(personKey)} <FisDeviationBadge person={p}/><p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{visibleIssuesByPerson.get(personKey)?.map((issue,index)=><p key={index} title={`${issue.source??''}${issue.row?` · Zeile ${issue.row}`:''}`} className="ops-table-wrap mt-1 max-w-xs text-xs text-[var(--ops-warning)]">{issue.message}</p>)}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <div className="w-[190px] max-w-full space-y-1"><AccommodationRequirementField compact sourceRoomType={p.entryAccommodationSource?.roomType || p.roomType || "Keine Angabe"} label={`Unterkunftsbedarf ${name}`} person={p} pending={pendingRequirement?.key===personKey?pendingRequirement:undefined} disabled={!canEditPreview || (p.accommodationRequirement === 'UNRESOLVED' && !p.unresolvedSourceAccommodation)} onChange={value=>void setPreviewRequirement(personKey,value)} onRelease={()=>void setPreviewRequirement(personKey,null)} onToggleNoDispo={checked=>void setPreviewRequirement(personKey,checked ? 'NO_DISPO' : 'REQUIRED')}/>{p.accommodationRequirementReviewRequired && <p className="text-xs">Unterkunftswunsch prüfen; unbekannte Werte bedeuten nicht No room.</p>}</div>, <div className="max-w-[220px] space-y-1"><AccommodationRateField dense compact label={`Unterkunftstarif ${name}`} value={p.accommodationRateCategory} disabled={!canEditPreview || p.accommodationRequirement === 'NO_DISPO' || p.accommodationRequirement === 'NO_ROOM' || p.accommodationRequirement === 'UNRESOLVED'} onChange={category=>void setPreviewRate(personKey,category)}/><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
+    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)}<p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{blockedFields.has(personKey) && <span className="block text-xs text-[var(--ops-error)]">Prüfen: {[...(blockedFields.get(personKey) ?? [])].join(', ')}</span>}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <span className="inline-flex items-center gap-1.5">{requirementLabel(p.accommodationRequirement)}<FisDeviationBadge person={p} field="requirement"/></span>, <div><span className="inline-flex items-center gap-1.5">{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<FisDeviationBadge person={p} field="rate"/></span><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
     if(noDispoKeys.has(personKey))deferredRows.add(row);
     return row;
   }) ?? [];
@@ -448,7 +452,7 @@ export function DataImport() {
               </InfoPanel>}
               {displayFamily!=='all'&&findings.some(issue=>issue.kind==='error'&&!scopedFindings.includes(issue))&&
                 <p className="text-sm text-[var(--ops-warning)]">Gesamte Nation: Weitere Importfehler im Prüfstand. In „Gesamt“ anzeigen.</p>}
-              {preview&&<ImportClarifications familyScoped={displayFamily!=='all'} preview={preview} session={selected} findings={scopedFindings} canWrite={canEditPreview&&!questionBusy} onPerson={showPerson} onPeople={showPeople} onQuestion={askAbout} onDecision={id=>{const a=selected.approvals.find(a=>a.id===id);if(a)setActiveTask(buildOperationsTask(selected,a));}} onExistingQuestion={id=>{document.getElementById(`clarification-${id}`)?.scrollIntoView({block:'center'});}}/>}
+              {preview&&<ImportClarifications visiblePeople={peopleInView} familyScoped={displayFamily!=='all'} preview={preview} session={selected} findings={scopedFindings} canWrite={canEditPreview&&!questionBusy} onPerson={showPerson} onPeople={showPeople} onQuestion={askAbout} onDecision={id=>{const a=selected.approvals.find(a=>a.id===id);if(a)setActiveTask(buildOperationsTask(selected,a));}} onExistingQuestion={id=>{document.getElementById(`clarification-${id}`)?.scrollIntoView({block:'center'});}}/>}
               <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} editable={selected.status!=='IMPORTED' && selected.status!=='APPROVED'} destructiveConfirmed={destructiveConfirmed} onDestructive={setDestructiveConfirmed} busy={confirming || loading}/>
 
               {preview&&<PreviewCard roomDemandLabel={roomDemandLabel} displayFamily={displayFamily} displayControl={<>
@@ -472,7 +476,7 @@ export function DataImport() {
 
               </>}
               {selected.status==='ARCHIVED'&&selected.nnPlanning&&<div className="flex flex-wrap gap-2"><OpsButton onClick={()=>setDetail({title:'Athleten-/Disziplinquote'})}>Athleten-/Disziplinquote prüfen</OpsButton><OpsButton onClick={()=>setDetail({title:'Officials & EZ-Quote'})}>Officials &amp; EZ-Quote prüfen</OpsButton></div>}
-              <SessionHistory session={selected} onShowDecision={setShownDecisionId}/>
+              <SessionHistory key={selected.id} session={selected} onShowDecision={setShownDecisionId}/>
               <ActivitySummaryCard entityType="import" entityId={selected.id} createdAt={selected.uploadedAt} updatedAt={selected.currentVersion?.uploadedAt}/>
             </div>
             </>}
@@ -480,8 +484,11 @@ export function DataImport() {
         </ContentCard>
       </div>
     </SplitPageLayout>
-    <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
-    {activePerson&&preview&&<ImportPersonDialog key={activePerson.matchKey} person={activePerson} pending={pendingRequirement?.key===activePerson.matchKey?pendingRequirement:undefined} requirementError={error} preview={preview} session={selected} canWrite={canEditPreview} onRequirement={value=>void setPreviewRequirement(activePerson.matchKey,value)} onClose={()=>setPersonKey(null)} />}
+    <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={activePerson ? null : currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
+    {activePerson&&preview&&<ImportPersonDialog key={`${selected?.currentVersionId}:${activePerson.matchKey}`} person={activePerson}
+      findings={findings} preview={preview} session={selected} busy={savingTask} canWrite={canEditPreview&&Boolean(preview.changePlan?.digest)&&!preview.planStale}
+      onSave={(correction,reason,advance)=>savePersonCorrection(activePerson.matchKey,correction,reason,advance)}
+      onClose={()=>setPersonKey(null)} />}
     {closingSession&&<EnterpriseDialog open title="Importsession schließen?" size="medium" onClose={()=>{if(!confirming)setClosingSession(null);}} actions={<><OpsButton disabled={confirming} onClick={()=>setClosingSession(null)}>Abbrechen</OpsButton><OpsButton disabled={confirming} onClick={()=>void closeSession()}>Importsession schließen</OpsButton></>}>
       <p className="text-sm">Der aktuelle Importworkflow und alle offenen Prüfungen dieser Nation werden beendet. Die Nationsmeldung verschwindet aus der aktiven Importwarteschlange. Bereits importierte Personen, Zimmer und Genehmigungen bleiben unverändert.</p>
       <p className="mt-3 font-bold">{closingSession.nation}</p>{closeError&&<p role="alert" className="mt-3 text-[var(--ops-error)]">{closeError}</p>}
@@ -496,7 +503,7 @@ export function DataImport() {
       const sessionId=officialProposal.sessionId;setOfficialProposal(null);
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
     }}/>}
-    <OperationsDecisionDialog canWrite={importAllowed} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
+    <OperationsDecisionDialog canWrite={importAllowed} blockedByImportErrors={approvalBlocked} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
     <ImportDecisionDialog decisionId={shownDecisionId} onClose={() => setShownDecisionId(null)} onOpenSession={async sessionId => { setShownDecisionId(null); const session = sessions.find(item => item.id === sessionId); if (session) await selectSession(session); }} />
 
   </div>;
@@ -613,7 +620,24 @@ function CompletedDecisions({session,onOpen,grouped=false}:{grouped?:boolean;ses
   if(!completed.length) return null;
   return <ContentCard surface="elevated" className="p-4"><SectionHeader title="Abgeschlossene Entscheidungen" subtitle="Bestehende Genehmigungen bleiben erledigt und können ausdrücklich geändert werden."/><div className="mt-3 space-y-2">{(grouped?groupImportItems(completed,approval=>approval.quotaDetails?.family?familyImportPlacement([approval.quotaDetails.family]):approval.quotaDetails?.discipline?quotaImportPlacement(approval.quotaDetails.discipline,session.importControl):familyImportPlacement()):[{area:'',items:completed}]).map(section=><Fragment key={section.area}>{grouped&&<h4 className="pt-2 text-sm font-bold">{section.area}</h4>}{section.items.map(approval=><OperationsTaskRow key={approval.id} task={buildOperationsTask(session,approval)} onOpen={()=>onOpen(buildOperationsTask(session,approval))}/>)}</Fragment>)}</div></ContentCard>;
 }
-function SessionHistory({session,onShowDecision}:{session:ImportSession;onShowDecision:(id:string)=>void}) { return <ContentCard surface="elevated" className="p-4"><details className="group"><summary className="flex cursor-pointer list-none items-center justify-between gap-3"><SectionHeader title="Historie" subtitle={`${session.versions?.length ?? 0} Version(en) · bei Bedarf aufklappen`}/><ChevronDown className="h-5 w-5 shrink-0 text-[var(--ops-text-subtle)] transition-transform group-open:rotate-180"/></summary><div className="mt-4 space-y-3">{session.history?.length ? [...session.history].reverse().map(event=>{const content=<><Clock3 className="mt-0.5 h-4 w-4 text-[var(--ops-text-subtle)]"/><div><div className="flex flex-wrap justify-between gap-2"><span className="font-bold">{event.title}</span><span className="font-mono text-xs text-[var(--ops-text-subtle)]">{new Date(event.timestamp).toLocaleString('de-DE')} · {event.user}{event.versionId?` · Version ${session.versions.find(v=>v.id===event.versionId)?.version??event.versionId}`:''}</span></div>{event.description&&<p className="mt-1 text-sm text-[var(--ops-text-muted)]">{event.description}</p>}</div></>;return event.decisionId?<button key={event.id} type="button" onClick={()=>onShowDecision(event.decisionId!)} className="grid w-full grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3 text-left transition hover:text-[var(--ops-primary)]">{content}</button>:<div key={event.id} className="grid grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3">{content}</div>}):<EmptyState title="Noch keine Historieneinträge" description="Versionen, Entscheidungen und Freigaben werden automatisch protokolliert."/>}</div></details></ContentCard>; }
+function SessionHistory({session,onShowDecision}:{session:ImportSession;onShowDecision:(id:string)=>void}) {
+  const [open, setOpen] = useState(false);
+  const [history, setHistory] = useState<ImportSession['history'] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setFailed(false);
+    setHistory(null);
+    api.getImportSessionHistory(session.id).then(result => {
+      if (active) setHistory(result.history);
+    }).catch(() => {
+      if (active) setFailed(true);
+    });
+    return () => { active = false; };
+  }, [open, session]);
+  return <ContentCard surface="elevated" className="p-4"><details className="group" onToggle={event => setOpen(event.currentTarget.open)}><summary className="flex cursor-pointer list-none items-center justify-between gap-3"><SectionHeader title="Historie" subtitle={`${session.versions?.length ?? 0} Version(en) · bei Bedarf aufklappen`}/><ChevronDown className="h-5 w-5 shrink-0 text-[var(--ops-text-subtle)] transition-transform group-open:rotate-180"/></summary><div className="mt-4 space-y-3">{open && (failed ? <p role="alert">Historie konnte nicht geladen werden. Zum Wiederholen schließen und erneut öffnen.</p> : !history ? <p role="status">Historie wird geladen …</p> : history.length ? [...history].reverse().map(event=>{const content=<><Clock3 className="mt-0.5 h-4 w-4 text-[var(--ops-text-subtle)]"/><div><div className="flex flex-wrap justify-between gap-2"><span className="font-bold">{event.title}</span><span className="font-mono text-xs text-[var(--ops-text-subtle)]">{new Date(event.timestamp).toLocaleString('de-DE')} · {event.user}{event.versionId?` · Version ${session.versions.find(v=>v.id===event.versionId)?.version??event.versionId}`:''}</span></div>{event.description&&<p className="mt-1 text-sm text-[var(--ops-text-muted)]">{event.description}</p>}</div></>;return event.decisionId?<button key={event.id} type="button" onClick={()=>onShowDecision(event.decisionId!)} className="grid w-full grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3 text-left transition hover:text-[var(--ops-primary)]">{content}</button>:<div key={event.id} className="grid grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3">{content}</div>}):<EmptyState title="Noch keine Historieneinträge" description="Versionen, Entscheidungen und Freigaben werden automatisch protokolliert."/>)}</div></details></ContentCard>;
+}
 function UploadCard({files,onChange}:{files:File[];onChange:(f:FileList|null)=>void}) { return <ContentCard surface="elevated" className="p-2"><div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Dateien hinzufügen oder aktualisieren"/></div><label htmlFor="fis-files-input" className="mt-2 block cursor-pointer rounded-xl border-2 border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface)] p-3 text-center hover:bg-[var(--ops-tone-primary-surface)]"><Upload className="mx-auto h-7 w-7 text-[var(--ops-primary)]"/><p className="mt-1 font-bold">{files.length ? `${files.length} Datei(en) ausgewählt` : 'Dateien auswählen oder ablegen'}</p><p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">{REQUIRED_FILE_HINTS.join(' + ')}</p></label></ContentCard>; }
 
 type FisImportPreviewPersonWithKey = FisImportPreview['people'][number] & { matchKey?: string };
@@ -731,7 +755,7 @@ function DetailDialog({quotaPreview,displayFamily,accommodationCounts,roomDemand
         </div>}
         {['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&preview&&<div className="space-y-3"><div className="flex flex-wrap gap-3"><label className="text-sm">Person suchen<input value={search} onChange={e=>onSearch(e.target.value)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2"/></label><label className="text-sm">Anzeigen<select value={personFilter} onChange={e=>onFilter(e.target.value as ImportListFilter)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2">{Object.entries(importListFilters).map(([key,label])=><option key={key} value={key}>{key==='all'&&detail?.title==='Personen der Importvorschau'?'Alle Personen':label}</option>)}</select></label></div></div>}
         {detail?.title==='Personen der Importvorschau'&&uncheckable.length>0&&<button type="button" className="my-2 text-left text-sm text-[var(--ops-warning)]" onClick={()=>{onQuotaPeople(null);onSearch('');onFilter('stayUnclear');}}>{uncheckable.length} Aufenthalte nicht prüfbar · {unavailableLabel}</button>}
-        {personFilter==='error'&&preview&&['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&<ul className="space-y-1 text-sm text-[var(--ops-error)]">{preview.errors.filter(i=>i.code.startsWith('ROOM_')===(detail?.title==='Zimmer der Importvorschau')).map((issue,index)=><li key={index}>{issue.message}</li>)}</ul>}
+        {personFilter==='error'&&preview&&detail?.title==='Zimmer der Importvorschau'&&<ul className="space-y-1 text-sm text-[var(--ops-error)]">{preview.errors.filter(i=>i.code.startsWith('ROOM_')).map((issue,index)=><li key={index}>{issue.message}</li>)}</ul>}
         {detail?.title==='Personen der Importvorschau'&&quotaPeopleFilter&&<div className="mb-2 flex flex-wrap items-center gap-2 text-sm" aria-label="Quoten-Personenfilter"><strong>{quotaPeopleFilter.role==='officials'?'Officials':quotaPeopleFilter.role==='athletes'?'Athleten':'Personen'}{quotaPeopleFilter.nation?` · ${quotaPeopleFilter.nation}`:''}{quotaPeopleFilter.group?` · ${quotaPeopleFilter.group}`:''}{quotaPeopleFilter.multipleGroups?' · Mehrere Event Groups':''}{quotaPeopleFilter.competition?` · ${quotaPeopleFilter.competition}`:''}{quotaPeopleFilter.family?` · ${quotaPeopleFilter.family}`:''}{quotaPeopleFilter.gender?` · ${quotaPeopleFilter.gender==='M'?'Männer':'Frauen'}`:''}</strong><button type="button" className="text-[var(--ops-primary)] underline" onClick={()=>onQuotaPeople(null)}>Filter aufheben</button></div>}
         <div className="space-y-6">{(['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')?[]:detail?.issues)?.map((issue,i)=><IssueRecord key={`${issue.code}-${i}`} issue={issue} isInformation={!preview?.errors.some(e=>e.code===issue.code)&&!control?.issues.some(i=>i.code===issue.code&&i.kind==='clarification')} isDecision={!preview?.errors.some(e=>e.code===issue.code)&&Boolean(control?.issues.some(i=>i.code===issue.code&&i.kind==='clarification'))}/>)}</div>
         {hasDeferredPeople&&['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">„Nicht disponieren“ kennzeichnet den ausdrücklich ausgeschlossenen Unterkunftsbedarf. Die Planungsempfehlung wird separat angezeigt.</p>}

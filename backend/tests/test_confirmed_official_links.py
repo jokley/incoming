@@ -7,7 +7,7 @@ from test_import_event_identity import events
 from test_partial_nation_snapshots import owner,upload,rows,compose,shared_fs
 from test_safe_reimport import run,review
 from app import app
-from models import db,Athlete,ImportSessionEvent,ImportSession,EventAccess,ImportApproval,ImportSessionVersion
+from models import db,Athlete,ImportSessionEvent,ImportSession,EventAccess,ImportApproval,ImportSessionVersion,RoomBooking
 
 pytestmark=[pytest.mark.explicit_event_ownership,pytest.mark.quota_rule_lifecycle]
 
@@ -176,7 +176,7 @@ def aut_upload(owner,files,*,reuse=False):
 
 
 @pytest.mark.parametrize('first,second',[('SB','FS'),('FS','SB')])
-def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_conflicts(owner,aut_files,first,second):
+def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_conflicts(owner,aut_files,first,second,monkeypatch):
     initial=aut_upload(owner,aut_files[first]);assert initial.status_code==200
     proposal=aut_upload(owner,aut_files[second]);assert proposal.status_code==422
     assert proposal.json['error']=='OFFICIAL_IDENTITY_REVIEW_REQUIRED'
@@ -189,14 +189,121 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     assert len(preview['people'])==95
     assert len([p for p in preview['people'] if p.get('confirmedOfficialLinkId')])==6
     assert all(len(p['sourceIdentities'])==2 for p in preview['people'] if p.get('confirmedOfficialLinkId'))
+    people = {p['lastname'].upper(): p for p in preview['people']}
+    walter = {request['family']: request for request in people['FORSTENPOINTNER']['reportedAccommodationRequests']}
+    assert {family: (request['arrivalDate'], request['departureDate']) for family, request in walter.items()} == {
+        'Freestyle': ('2027-03-09', '2027-03-15'), 'Snowboard': ('2027-03-16', '2027-03-21'),
+    }
+    assert 'RAFFETSEDER' in walter['Freestyle']['partner'].upper()
+    assert 'LONDERO' in walter['Snowboard']['partner'].upper()
+    christoph = people['WIESMAYER']['reportedAccommodationRequests']
+    assert {request['roomType'] for request in christoph} == {'No room', 'Single'}
+    andrea = people['LONDERO']['reportedAccommodationRequests']
+    assert len(andrea) == 1
+    assert andrea[0]['family'] == 'Snowboard' and 'FORSTENPOINTNER' in andrea[0]['partner'].upper()
     issues=preview['errors'];assert not preview['isValid']
     assert any(e['code']=='IMPORT_SHARED_STAY_SECTIONS' for e in issues)
     person_conflicts=[e for e in issues if 'requirements' in (e.get('details') or {})]
-    assert len(person_conflicts)==5
-    assert sum(set(e['details']['requirements'])=={'NO_ROOM','REQUIRED'} for e in person_conflicts)==4
+    assert any(set(issue['details']['requirements']) == {'NO_ROOM', 'REQUIRED'}
+               and people['WIESMAYER']['matchKey'] == issue['details']['personKey']
+               for issue in person_conflicts)
     assert review({'session':joint.json},owner).status_code==409
     assert Athlete.query.count()==0
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
+    christoph_person = people['WIESMAYER']
+    requirement = 'REQUIRED' if first == 'FS' else 'NO_ROOM'
+    chosen = next(request for request in christoph if request['roomType'] == ('Single' if requirement == 'REQUIRED' else 'No room'))
+    staged = app.test_client().patch(
+        f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{christoph_person['matchKey']}?view=workspace",
+        json={'versionId': joint.json['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+              'accommodationRequirement': requirement},
+    )
+    assert staged.status_code == 200, staged.json
+    refreshed = staged.json['preview']
+    corrected = next(person for person in refreshed['people'] if person['matchKey'] == christoph_person['matchKey'])
+    assert corrected['accommodationRequirement'] == requirement
+    assert any(request['family'] == chosen['family'] and request['roomType'] == chosen['roomType']
+               for request in corrected['reportedAccommodationRequests'])
+    assert any(issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for issue in refreshed['errors'])
+    assert corrected['accommodationRequirementSource'] == 'MANUAL'
+    assert not any(issue.get('details', {}).get('personKey') == christoph_person['matchKey']
+                   and issue['code'] == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT' for issue in refreshed['errors'])
+    session_url = f"/api/import/sessions/{joint.json['id']}"
+    client = app.test_client()
+    revalidated = client.get(f'{session_url}?view=workspace')
+    assert revalidated.status_code == 200
+    current = revalidated.json
+    assert current['preview']['errors'] == refreshed['errors']
+    assert current['preview']['changePlan']['digest'] == refreshed['changePlan']['digest']
+    quota = next(approval for approval in current['approvals'] if approval['decision'] == 'PENDING')
+    blocked = client.patch(f"{session_url}/approvals/{quota['id']}", json={})
+    assert blocked.status_code == 409
+    assert blocked.json['error'] == 'Blockierende Fehler müssen zuerst behoben werden.'
+    assert blocked.json['validationErrors'] == refreshed['errors']
+    assert review({'session': current}, owner).status_code == 409
+    assert client.post(f'{session_url}/import', json={'versionId': current['currentVersionId']}).status_code == 409
+    decision = ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
+    assert json.loads(decision.description)['new']['accommodationRequirement'] == requirement
+    if requirement == christoph_person['accommodationRequirement']:
+        assert decision.title == 'Unterkunftsbedarf ausdrücklich bestätigt'
+    assert RoomBooking.query.count() == 0
+    required_keys = {p['matchKey'] for p in refreshed['people'] if p['accommodationRequirement'] == 'REQUIRED'}
+    solo = next(room['person1Key'] for room in refreshed['rooms']
+                if room['person1Key'] in required_keys and room['roomType'] == 'Single'
+                and not room.get('person2Key') and not room.get('sharedWithRawName'))
+    corrected_stay = client.patch(
+        f'{session_url}/accommodation-requirements/{solo}?view=workspace',
+        json={'versionId': current['currentVersionId'], 'planDigest': refreshed['changePlan']['digest'],
+              'operativeAccommodation': {'roomType': 'Double'}},
+    )
+    assert corrected_stay.status_code == 200, corrected_stay.json
+    refreshed = corrected_stay.json['preview']
+    # Reproduce a legacy draft through the regular PATCH, with the old single-person
+    # command semantics for that one save. An unkeyed issue has no verified owner.
+    import sys
+    routes = sys.modules['app']
+    recalculate = routes.recalculate_fis_import_preview
+    walter_key = people['FORSTENPOINTNER']['matchKey']
+    andrea_key = people['LONDERO']['matchKey']
+    unkeyed = {'code': 'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+               'message': 'Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',
+               'details': {'personKey': None}}
+
+    def legacy_recalculate(draft, **kwargs):
+        draft['accommodationRequirementOverrides'][walter_key].pop('sharedDeferral', None)
+        if unkeyed not in draft['sharedAccommodationIssues']:
+            draft['sharedAccommodationIssues'].append(unkeyed)
+        return recalculate(draft, **kwargs)
+
+    endpoint = f'{session_url}/accommodation-requirements/{walter_key}?view=workspace'
+    command = {'versionId': current['currentVersionId'], 'accommodationRequirement': 'UNRESOLVED'}
+    with monkeypatch.context() as legacy:
+        legacy.setattr(routes, 'recalculate_fis_import_preview', legacy_recalculate)
+        opened = client.patch(endpoint, json={**command, 'planDigest': refreshed['changePlan']['digest']})
+    assert opened.status_code == 200, opened.json
+    opened_preview = opened.json['preview']
+    prior = opened_preview['accommodationRequirementOverrides'][walter_key]
+    assert prior['requirement'] == 'UNRESOLVED' and not prior.get('sharedDeferral')
+    assert any(issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for issue in opened_preview['errors'])
+
+    upgraded = client.patch(endpoint, json={**command, 'planDigest': opened_preview['changePlan']['digest']})
+    assert upgraded.status_code == 200, upgraded.json
+    reviewed = upgraded.json['preview']
+    overrides = reviewed['accommodationRequirementOverrides']
+    assert overrides[walter_key]['sharedDeferral'] is True
+    assert overrides[walter_key]['roomWish'] == prior['roomWish']
+    assert overrides[christoph_person['matchKey']] == opened_preview['accommodationRequirementOverrides'][christoph_person['matchKey']]
+    assert reviewed['operativeAccommodationOverrides'] == opened_preview['operativeAccommodationOverrides']
+    assert reviewed['submissionSources'] == opened_preview['submissionSources']
+    assert reviewed['submissionSourceDigests'] == opened_preview['submissionSourceDigests']
+    assert reviewed['errors'] == [unkeyed]
+    people_by_key = {p['matchKey']: p for p in reviewed['people']}
+    assert people_by_key[walter_key]['arrivalDate'] is None
+    assert people_by_key[walter_key]['departureDate'] is None
+    assert people_by_key[andrea_key]['accommodationRequirement'] == 'UNRESOLVED'
+    assert people_by_key[andrea_key]['sharedWithName'] is None
+    assert RoomBooking.query.count() == 0
+
     # Re-upload reuses consent even when the original byte hash is already known.
     again=aut_upload(owner,aut_files[second]);assert again.status_code==200
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
@@ -852,3 +959,36 @@ def test_joint_import_blocks_changed_protected_stay(owner):
     assert response.status_code == 409
     assert protected_housing_snapshot(person_id) == before
     assert len(db.session.get(Athlete, person_id).competitions) == 1
+
+
+def test_explicit_shared_stay_deferral_imports_one_person_without_fabricating_dates(owner):
+    _, b, _ = paired(owner, left=staff('SB', arrival='16.03.2027', departure='21.03.2027'),
+                     right=staff('FS', arrival='09.03.2027', departure='15.03.2027'))
+    joint = compose(b, owner)
+    assert joint.status_code == 200
+    session = joint.json
+    preview = session['preview']
+    key = preview['people'][0]['matchKey']
+    api = app.test_client()
+    endpoint = f"/api/import/sessions/{session['id']}/accommodation-requirements/{key}"
+    command = {'versionId': session['currentVersionId'], 'accommodationRequirement': 'UNRESOLVED'}
+    saved = api.patch(endpoint, json={**command, 'planDigest': preview['changePlan']['digest']})
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    assert saved.json['preview']['people'][0]['arrivalDate'] is None
+    reset = api.patch(endpoint, json={**command, 'accommodationRequirement': None,
+                                      'planDigest': saved.json['preview']['changePlan']['digest']})
+    assert reset.status_code == 200, reset.json
+    assert any(i['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for i in reset.json['preview']['errors'])
+    saved = api.patch(endpoint, json={**command, 'planDigest': reset.json['preview']['changePlan']['digest']})
+    assert saved.status_code == 200, saved.json
+    run({'session': saved.json}, owner)
+    person = Athlete.query.one()
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    assert person.arrival_date is None and person.departure_date is None
+    assert person.shared_with_name is None and not person.room_booking_memberships
+    repeated = compose({'session': saved.json}, owner)
+    assert repeated.status_code == 200, repeated.json
+    assert not repeated.json['preview']['errors']
+    run({'session': repeated.json}, owner)
+    assert Athlete.query.count() == 1

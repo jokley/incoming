@@ -1,5 +1,6 @@
-import { FisDeviationBadge } from './AccommodationRequirementField';
-import { requiresAccommodation } from '../services/accommodationRequirement.ts';
+import {FisAccommodationRequests} from './FisAccommodationRequests';
+import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
+import { requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import type { AccommodationRequirement } from '../types';
 import { AccommodationRateChip, AccommodationRateField } from './AccommodationRate';
@@ -148,14 +149,21 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     setSaveError(null);
   }, [athlete]);
 
+  const [fieldError, setFieldError] = useState<{field: string; message: string}>();
+  const [deviations, setDeviations] = useState<Athlete['operativeAccommodationDeviations']>();
   const [reportedRequests, setReportedRequests] = useState<Athlete['reportedAccommodationRequests']>();
   const athleteId = athlete?.id;
   useEffect(() => {
     setReportedRequests(undefined);
     if (!open || !athleteId) return;
     let active = true;
+    setDeviations(undefined);
+    setFieldError(undefined);
     void api.getAthlete(athleteId).then(person => {
-      if (active) setReportedRequests(person.reportedAccommodationRequests);
+      if (active) {
+        setReportedRequests(person.reportedAccommodationRequests);
+        setDeviations(person.operativeAccommodationDeviations);
+      }
     }).catch(() => { if (active) setReportedRequests(undefined); });
     return () => { active = false; };
   }, [open, athleteId]);
@@ -164,9 +172,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const roomTypeOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', stay.roomType].filter(Boolean))];
   const editableWish = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED' && !stay.releaseRequirement;
   const shared = /shared/i.test(stay.roomType);
+  const datesChanged = stay.arrivalDate !== (athlete?.arrivalDate || '') || stay.departureDate !== (athlete?.departureDate || '');
+  const invalidStay = datesChanged && !!stay.arrivalDate && !!stay.departureDate && stay.departureDate <= stay.arrivalDate;
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
-  const dirty = stay.requirementTouched || roomChanged || stay.arrivalDate !== (athlete?.arrivalDate || '')
-    || stay.departureDate !== (athlete?.departureDate || '') || stay.note !== (athlete?.internalNote || '')
+  const dirty = stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
     || stay.rate !== (athlete?.accommodationRateCategory || 'STANDARD');
   const close = () => { if (!saving && (!dirty || window.confirm('Ungespeicherte Änderungen verwerfen?'))) onClose(); };
   const wishKey = (request: NonNullable<Athlete['reportedAccommodationRequests']>[number]) =>
@@ -178,9 +187,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     && [personName(p.firstname + ' ' + p.lastname), personName(p.lastname + ' ' + p.firstname)].includes(personName(stay.partner)));
   const partnerOpen = partnerCandidates.length === 1 && partnerCandidates[0].accommodationRequirement === 'UNRESOLVED';
   const save = async (advance = false) => {
-    if (!athlete || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
+    if (!athlete || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
     setSaving(true);
     setSaveError(null);
+    setFieldError(undefined);
     try {
       const updated = await api.updateAthlete(athlete.id, {
         ...(stay.arrivalDate !== (athlete.arrivalDate || '') ? {arrivalDate: stay.arrivalDate || null} : {}),
@@ -194,7 +204,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
       if (advance) onNext(updated);
       else onClose();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
+      if (error instanceof Error && 'field' in error && typeof error.field === 'string')
+        setFieldError({field: error.field, message: error.message});
+      else setSaveError(error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
     } finally {
       setSaving(false);
     }
@@ -227,40 +239,37 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogContent dividers sx={{ p: { xs: 2, sm: 3 }, bgcolor: 'background.default' }}>
       <Stack spacing={2.5}>
         <DialogSection icon={<Building2 size={18} />} title="Unterkunft" subtitle="Zimmerzuweisungen werden in der Disposition bearbeitet.">
-          {reportedRequests?.length ? <Box sx={{ mb: 2 }}>
-            <Typography variant="subtitle2">FIS-Unterkunftsmeldungen</Typography>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, mt: 1 }}>
-              {reportedRequests.map(request => {
-                const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
-                return <Box key={`${request.version}-${request.entryRow}`} sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
-                  <Typography variant="subtitle2">{request.family === 'Freestyle' ? 'Freestyle / Freeski' : request.family === 'Snowboard' ? 'Snowboard' : 'Meldung'}</Typography>
-                  <Typography variant="body2">{request.roomType || 'Kein Zimmerwunsch gemeldet'}{request.partner && ` · ${request.partner}`}</Typography>
-                  <Typography variant="body2" color="text.secondary">{date(request.arrivalDate)} – {date(request.departureDate)}</Typography>
-                  {request.matchesDecision !== undefined && <Typography variant="caption" color={request.matchesDecision ? 'text.secondary' : 'warning.main'} display="block">
-                    {request.matchesDecision ? 'Entspricht der gespeicherten Entscheidung' : 'Weicht von der gespeicherten Entscheidung ab'}
-                  </Typography>}
-                  <Typography variant="caption" color="text.secondary" display="block">
-                    Version {request.version}, Entry List Zeile {request.entryRow ?? '—'}
-                    {request.roomRows.length > 0 && ` · Room List Zeile ${request.roomRows.join(', ')}`}
-                  </Typography>
-                  {permissions.canEdit && <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={saving || booked || !request.roomType}
-                    onClick={() => setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
-                      roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
-                      requirementTouched: true, releaseRequirement: false}))}>Zimmerwunsch übernehmen</Button>}
-                </Box>;
-              })}
-            </Box>
-          </Box> : null}
+          <FisAccommodationRequests requests={reportedRequests} actionLabel="Zimmerwunsch übernehmen"
+            disabled={request => saving || booked || !request.roomType}
+            onSelect={permissions.canEdit ? request => {
+              const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
+              setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
+                roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
+                requirementTouched: true, releaseRequirement: false}));
+            } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
-          {athlete?.accommodationDecisionLabel && <StatusChip tone={athlete.accommodationDecisionLabel === 'Abweichung FIS' || athlete.accommodationRequirement === 'UNRESOLVED' ? 'warning' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
-          {athlete && <FisDeviationBadge person={athlete} expanded/>}
+          {athlete?.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && <StatusChip tone={athlete.accommodationRequirement === 'UNRESOLVED' ? 'error' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
           {stay.requirement === 'UNRESOLVED' && <Alert severity="warning" sx={{ my: 1 }}>Unterkunftsbedarf offen. Bitte eine Entscheidung treffen. Bis dahin bleibt die Person von der Disposition ausgeschlossen.</Alert>}
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
             onChange={event => setStay(current => ({...current, requirementTouched: true, releaseRequirement: false,
               requirement: event.target.checked ? 'NO_DISPO' : 'REQUIRED'}))} />} />
           {stay.requirement === 'NO_DISPO' && booked && <Typography variant="body2" color="warning.main">Bestehende Buchung bleibt erhalten.</Typography>}
           <FieldGrid>
-            <TextField id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
+            <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Anreise" value={stay.arrivalDate}
+              onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, arrivalDate: event.target.value }));}}
+              disabled={!permissions.canEdit || saving || booked}
+              error={fieldError?.field === 'arrivalDate'} helperText={fieldError?.field === 'arrivalDate' ? fieldError.message : booked ? 'Für diese Person besteht bereits eine Buchung.' : undefined}
+              slotProps={{ inputLabel: { shrink: true } }} />
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="arrivalDate"/>
+            </div>
+            <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Abreise" value={stay.departureDate}
+              onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, departureDate: event.target.value }));}}
+              disabled={!permissions.canEdit || saving || booked} error={invalidStay || fieldError?.field === 'departureDate'}
+              helperText={invalidStay ? 'Die Abreise muss nach der Anreise liegen.' : fieldError?.field === 'departureDate' ? fieldError.message : undefined}
+              slotProps={{ inputLabel: { shrink: true } }} />
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="departureDate"/>
+            </div>
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
               disabled={!permissions.canEdit || saving || stay.requirement === 'NO_DISPO' || stay.releaseRequirement}
               onChange={event => setStay(current => ({...current, requirement: event.target.value as AccommodationRequirement, requirementTouched: true, releaseRequirement: false}))}>
               <MenuItem value="UNRESOLVED" disabled>Unterkunftsbedarf offen</MenuItem>
@@ -268,17 +277,22 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               <MenuItem value="REQUIRED">Unterkunft benötigt</MenuItem>
               <MenuItem value="NO_ROOM" disabled={booked}>Kein Zimmer benötigt</MenuItem>
             </TextField>
-            <TextField id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+              {athlete && stay.requirement === athlete.accommodationRequirement && !stay.releaseRequirement && <FisDeviationBadge person={athlete} field="requirement"/>}
+            </div>
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+              error={fieldError?.field === 'roomType'} helperText={fieldError?.field === 'roomType' ? fieldError.message : undefined}
               onChange={event => setStay(current => ({...current, roomType: event.target.value,
                 partner: /shared/i.test(event.target.value) ? current.partner : '', requirementTouched: true}))}>
               <MenuItem value="">Keine Angabe</MenuItem>
               {roomTypeOptions.map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
             </TextField>
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="roomType"/>
+            </div>
             <TextField size="small" label="Gewünschter Zimmerpartner" value={stay.requirement === 'REQUIRED' && shared ? stay.partner : ''} disabled={!editableWish || !shared}
               onChange={event => setStay(current => ({...current, partner: event.target.value, requirementTouched: true}))}
               helperText={stay.requirement === 'REQUIRED' && shared && partnerOpen ? 'Unterkunftsbedarf dieser Person ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.' : undefined}
               slotProps={{htmlInput: {maxLength: 200}}} />
-            {stay.requirement === 'REQUIRED' && <AccommodationRateField compact value={stay.rate} disabled={!permissions.canEdit || saving}
+            {stay.requirement === 'REQUIRED' && <AccommodationRateField compact decision={athlete ?? undefined} value={stay.rate} disabled={!permissions.canEdit || saving}
               onChange={rate=>setStay(current=>({...current,rate}))}/>}
           </FieldGrid>
           {permissions.canEdit && athlete?.accommodationRequirementSource === 'MANUAL' && canReturnToFis &&
@@ -335,10 +349,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
           </FieldGrid>
         </DialogSection>
 
-        <DialogSection icon={<CalendarDays size={18} />} title="Aufenthalt" subtitle={permissions.canEdit ? 'Operative Aufenthaltsdaten können bearbeitet werden.' : 'Für Ihre Rolle nur zur Ansicht verfügbar.'} emphasis>
+        <DialogSection icon={<CalendarDays size={18} />} title="Interne Hinweise" subtitle="Für das Unterkunftsteam.">
           <FieldGrid>
-            <TextField fullWidth type="date" label="Anreise" value={stay.arrivalDate} onChange={event => setStay(current => ({ ...current, arrivalDate: event.target.value }))} disabled={!permissions.canEdit} slotProps={{ inputLabel: { shrink: true } }} />
-            <TextField fullWidth type="date" label="Abreise" value={stay.departureDate} onChange={event => setStay(current => ({ ...current, departureDate: event.target.value }))} disabled={!permissions.canEdit} slotProps={{ inputLabel: { shrink: true } }} />
             <TextField fullWidth multiline minRows={3} label="Bemerkung Intern" value={stay.note} onChange={event => setStay(current => ({ ...current, note: event.target.value }))} disabled={!permissions.canEdit} placeholder={permissions.canEdit ? 'Interne Hinweise für das Unterkunftsteam' : undefined} sx={{ gridColumn: '1 / -1' }} />
           </FieldGrid>
         </DialogSection>
@@ -360,9 +372,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, flexWrap: 'wrap' }}>
       <Button onClick={close} disabled={saving}>Abbrechen</Button>
       {permissions.canEdit && <Button variant={position ? 'outlined' : 'contained'} onClick={() => void save()}
-        disabled={saving || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
+        disabled={saving || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
       {permissions.canEdit && position && <Button variant="contained" onClick={() => void save(true)}
-        disabled={saving || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
+        disabled={saving || invalidStay || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
     </DialogActions>
   </Dialog>;
 }
@@ -527,7 +539,7 @@ export function Athletes() {
             </thead>
             <tbody>
               {filtered.map(athlete => <tr key={athlete.id} tabIndex={0} onClick={() => openPerson(athlete)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') openPerson(athlete); }} className={`group cursor-pointer outline-none transition hover:bg-[var(--ops-surface-elevated)] focus:bg-[var(--ops-tone-primary-surface)] ${athlete.accommodationRequirement === 'NO_DISPO' ? 'bg-[var(--ops-surface-overlay)]' : ''}`}>
-                <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
+                <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory} decision={athlete}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
                 <Cell><b>{athlete.nationCode}</b></Cell><Cell>{genderLabel(athlete.gender)}</Cell>
                 <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
                 <Cell>{date(athlete.arrivalDate)}</Cell><Cell>{date(athlete.departureDate)}</Cell>
@@ -535,7 +547,7 @@ export function Athletes() {
                 <Cell><span title={personAccommodation(athlete).details}><InlineActionLink className="ops-table-wrap text-xs" onClick={event=>{event.stopPropagation();navigate(assignmentWorkspaceHref({personId:athlete.id}));}}>{roomTypeLabel(athlete)}</InlineActionLink></span></Cell>
                 <Cell><div className="flex flex-col items-start gap-1"><span className="ops-table-wrap text-xs text-[var(--ops-warning)]" title={stayWindowDetails(athlete.stayWindow)}>{stayWindowText(athlete.stayWindow)}</span><AthleteNoteBadge label="Intern" note={athlete.internalNote} athlete={athlete} onOpen={openPerson}/><AthleteNoteBadge label="Extern" note={athlete.additionalItems} athlete={athlete} onOpen={openPerson}/></div></Cell>
                 <Cell><span className="ops-table-wrap"><StatusChip tone={personAccommodation(athlete).tone}>{assignmentLabel(athlete)}</StatusChip></span>
-                  <FisDeviationBadge person={athlete}/>{athlete.accommodationDecisionLabel && (athlete.accommodationRequirement !== 'NO_DISPO' || athlete.accommodationDecisionLabel !== assignmentLabel(athlete)) &&
+                  {fisDeviationLabel(athlete, "requirement") && <span className="inline-flex items-center gap-1.5 text-xs">{athlete.accommodationRequirement === 'NO_DISPO' ? 'Nicht disponieren' : requirementLabel(athlete.accommodationRequirement)}<FisDeviationBadge person={athlete} field="requirement"/></span>}{athlete.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && !fisDeviationLabel(athlete, "requirement") && (athlete.accommodationRequirement !== 'NO_DISPO' || athlete.accommodationDecisionLabel !== assignmentLabel(athlete)) &&
                     <span className="mt-1 block text-xs">{athlete.accommodationDecisionLabel}</span>}{athlete.accommodationRequirement === 'NO_DISPO' && Boolean(athlete.accommodationCoverage?.segments.length || athlete.assignment?.hasAssignment) &&
                   <span className="mt-1 block text-xs text-[var(--ops-warning)]">Bestehende Buchung bleibt erhalten.</span>}</Cell>
                 <Cell>{athleteWorkCategory(athlete) === 'review' ? <button type="button" className="text-left" onClick={event => { event.stopPropagation(); navigate(`${assignmentWorkspaceHref({ bookingId: athlete.assignment?.bookingId, hotelId: athlete.assignment?.hotelId, personId: athlete.id })}&workflow=review`); }}><StatusChip tone="warning">Disposition prüfen</StatusChip>{reviewHint(athlete) && <span className="mt-1 block whitespace-nowrap text-[10px] font-medium text-[var(--ops-text-subtle)]">{reviewHint(athlete)}</span>}</button> : <StatusChip tone={athleteWorkCategory(athlete) === 'conflict' ? 'warning' : athleteWorkCategory(athlete) === 'new' ? 'primary' : 'neutral'}>{importLabel(athlete)}</StatusChip>}</Cell>

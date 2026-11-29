@@ -6,6 +6,19 @@ export interface ImportFinding {
  category:'technical'|'accommodation'|'stay';details?:Record<string,unknown>;source?:string;row?:number;
 }
 const category=(code:string):ImportFinding['category']=>/STAY|ARRIVAL|DEPARTURE/.test(code)?'stay':/ROOM|ACCOMMODATION|PARTNER/.test(code)?'accommodation':'technical';
+export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 'details'>) {
+ if (finding.category === 'stay') return 'Aufenthalt';
+ if (finding.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT') {
+  const fields = finding.details?.fields;
+  if (Array.isArray(fields) && fields.includes('accommodationRequirement')) return 'Unterkunftsbedarf';
+  if (Array.isArray(fields) && fields.includes('roomType')) return 'Zimmertyp';
+  return 'Zimmerpartner';
+ }
+ if (finding.code.startsWith('ACCOMMODATION_REQUIREMENT_')) return 'Unterkunftsbedarf';
+ if (finding.code.includes('PARTNER')) return 'Zimmerpartner';
+ return finding.category === 'accommodation' ? 'Unterkunft' : 'Meldedaten';
+}
+
 const stable=(value:unknown):string=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
 const versionOf=(details?:Record<string,unknown>)=>details?.sourceVersionId==null?null:String(details.sourceVersionId);
 
@@ -60,6 +73,7 @@ export function findingFamilies(finding:ImportFinding,preview:FisImportPreview,s
  return [...new Set(ids.map(id=>sourceFamily(preview,id,session)))].map(familyLabel);
 }
 export const findingNextStep=(finding:ImportFinding)=>finding.kind==='info'?'Hinweis prüfen; keine zusätzliche Importsperre.':
+ finding.code==='ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'?'Person öffnen, Unterkunftsbedarf festlegen und begründen.':
  finding.kind==='error'?'Angaben mit der Nation klären und korrigierte Excel-Meldung hochladen. Danach erneut prüfen.':
  'Quelldaten und Personendetails prüfen; bei Bedarf eine Rückfrage an die Nation dokumentieren.';
 
@@ -71,7 +85,18 @@ export function sourceComparison(finding:ImportFinding,preview:FisImportPreview,
  if(!rows||(!requirements&&!periods))return [];
  return rows.slice(0,Math.max(requirements?.length??0,periods?.length??0)).map((r,index)=>({
   family:familyLabel(sourceFamily(preview,r.versionId,session)),row:r.row,
-  requirement:requirements?.[index]==='NO_ROOM'?'Ausdrücklich kein Zimmer (NO_ROOM)':requirements?.[index]==='REQUIRED'?'Unterkunft benötigt':requirements?.[index]?'Unterkunftsangabe ungeklärt':'Keine Unterkunftsinformation',
+  requirement:requirements?.[index]==='NO_ROOM'?'Ausdrücklich kein Zimmer':requirements?.[index]==='REQUIRED'?'Unterkunft benötigt':requirements?.[index]?'Unterkunftsangabe ungeklärt':'Keine Unterkunftsinformation',
   arrival:periods?.[index]?.arrivalDate??'Nicht angegeben',departure:periods?.[index]?.departureDate??'Nicht angegeben',
  }));
+}
+
+/** Navigation follows the refreshed server findings in preview order. */
+export function nextImportCorrectionPerson(preview: FisImportPreview, control: ImportControl | undefined, current: string) {
+  const open = new Set(importFindings(preview, control)
+    .filter(finding => finding.kind === 'error')
+    .flatMap(finding => finding.personKeys));
+  if (open.has(current)) return undefined;
+  const index = preview.people.findIndex(person => person.matchKey === current);
+  return [...preview.people.slice(index + 1), ...preview.people.slice(0, index)]
+    .find(person => open.has(person.matchKey))?.matchKey;
 }

@@ -997,12 +997,22 @@ class ApiService {
     if (decisionId) query.set('decisionId', decisionId);
     return this.request(`/import/sessions?${query}`);
   }
-  async getImportSession(id: string): Promise<ImportSession> { return this.request(`/import/sessions/${id}`); }
-  async stageAccommodationRequirement(sessionId: string, personKey: string, accommodationRequirement: AccommodationRequirement | null): Promise<ImportSession> {
-    return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}`, {method:'PATCH',body:JSON.stringify({accommodationRequirement})});
+  async getImportSession(id: string, view?: 'workspace'): Promise<ImportSession> {
+    return this.request(`/import/sessions/${id}${view ? '?view=' + view : ''}`);
   }
-  async stageAccommodationRate(sessionId: string, personKey: string, accommodationRateCategory: 'STANDARD' | 'SPECIAL'): Promise<ImportSession> {
-    return this.request(`/import/sessions/${sessionId}/accommodation-rates/${encodeURIComponent(personKey)}`, {method:'PATCH', body:JSON.stringify({accommodationRateCategory})});
+  async getImportSessionHistory(id: string): Promise<Pick<ImportSession, 'history'>> {
+    return this.request(`/import/sessions/${id}?view=history`);
+  }
+  async stageAccommodationRequirement(sessionId: string, personKey: string, accommodationRequirement: AccommodationRequirement | null, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+    return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {method:'PATCH',body:JSON.stringify({accommodationRequirement, ...review})});
+  }
+  async stageOperativeAccommodation(sessionId: string, personKey: string, operativeAccommodation: import('../types').OperativeAccommodationChanges, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+    return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {
+      method: 'PATCH', body: JSON.stringify({operativeAccommodation, ...review}),
+    });
+  }
+  async stageAccommodationRate(sessionId: string, personKey: string, accommodationRateCategory: 'STANDARD' | 'SPECIAL', review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+    return this.request(`/import/sessions/${sessionId}/accommodation-rates/${encodeURIComponent(personKey)}?view=workspace`, {method:'PATCH', body:JSON.stringify({accommodationRateCategory, ...review})});
   }
   async stageSingleRoomQuotaExemption(sessionId: string, personKey: string, reason: SingleRoomQuotaExemptReason): Promise<ImportSession> {
     return this.request(`/import/sessions/${sessionId}/single-room-exemptions/${encodeURIComponent(personKey)}`, { method: 'PATCH', body: JSON.stringify({ reason }) });

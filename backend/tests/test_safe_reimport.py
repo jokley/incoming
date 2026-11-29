@@ -113,6 +113,8 @@ def test_configured_operational_event_blocks_foreign_import_reads_and_writes(eve
     client = app.test_client()
     for method, path, kwargs in [
         ('get', f'/api/import/sessions/{sid}?eventId={b.id}', {}),
+        ('get', f'/api/import/sessions/{sid}?eventId={b.id}&view=workspace', {}),
+        ('get', f'/api/import/sessions/{sid}?eventId={b.id}&view=history', {}),
         ('get', f'/api/import/sessions?eventId={b.id}', {}),
         ('post', f'/api/import/sessions/{sid}/approve?eventId={b.id}', {'json': {}}),
         ('post', f'/api/import/sessions/{sid}/import?eventId={b.id}', {'json': {}}),
@@ -783,6 +785,52 @@ def test_no_dispo_is_staged_persisted_and_releases_the_next_regular_place(events
     assert person.accommodation_requirement == 'NO_DISPO'
 
 
+def test_workspace_preview_and_requirement_patch_defer_history(events):
+    event = events[0]
+    first = upload(event)
+    run(first, event)
+    upload(event, session_id=first['session']['id'])
+    session = ImportSession.query.one()
+    db.session.add_all([
+        ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
+                           event_type='ACCOMMODATION_REQUIREMENT_MANUAL', title='Historical fixture',
+                           description=json.dumps({'comment': f'Review {index} ' + 'history ' * 80}),
+                           username='tester')
+        for index in range(100)
+    ])
+    db.session.commit()
+    client = app.test_client()
+    url = f'/api/import/sessions/{session.id}'
+    full = client.get(url)
+    compact = client.get(f'{url}?view=workspace')
+    assert full.status_code == compact.status_code == 200
+    expected = dict(full.json, history=[], versions=[
+        {key: version[key] for key in ('id', 'version')} for version in full.json['versions']
+    ])
+    assert compact.json == expected
+
+    endpoint = f'{url}/accommodation-requirements/9300953'
+    saved = client.patch(endpoint, json={'accommodationRequirement': 'NO_DISPO'})
+    assert saved.status_code == 200, saved.json
+    with patch.object(ImportSessionEvent, 'to_dict', side_effect=AssertionError('Eager history serialization')):
+        compact_saved = client.patch(f'{endpoint}?view=workspace',
+                                     json={'accommodationRequirement': 'NO_DISPO'})
+    assert compact_saved.status_code == 200, compact_saved.json
+    assert compact_saved.json['history'] == []
+    latest = client.get(url).json
+    for key in ('preview', 'approvals', 'importControl', 'nnPlanning', 'nationClarifications'):
+        assert compact_saved.json[key] == latest[key]
+    with patch('app._current_session_payload', side_effect=AssertionError('Eager preview projection')):
+        history = client.get(f'{url}?view=history')
+    assert history.status_code == 200
+    assert history.json == {'history': latest['history']}
+    assert [event['type'] for event in history.json['history'][-2:]] == [
+        'ACCOMMODATION_REQUIREMENT_MANUAL', 'ACCOMMODATION_REQUIREMENT_MANUAL',
+    ]
+    print(f'Detail: {len(full.data)} -> {len(compact.data)} bytes; '
+          f'PATCH: {len(saved.data)} -> {len(compact_saved.data)} bytes')
+
+
 @pytest.mark.parametrize('warm_cache', [False, True])
 def test_requirement_patch_reuses_calculated_preview_and_rolls_back_failed_plan(events, monkeypatch, warm_cache):
     import app as routes
@@ -1074,3 +1122,185 @@ def test_compact_import_queue_scopes_metadata_and_preserves_workflow(events):
         assert row['pendingDecisions'] == sum(a['decision'] == 'PENDING' for a in old['approvals'])
         assert row['hasOpenSubmissions'] == (old['status'] not in {'ARCHIVED', 'CANCELLED'}
                                              and any(item['status'] != 'IMPORTED' for item in old['submissions']))
+
+
+def test_guided_correction_resolves_source_error_with_audited_reason_and_rejects_stale_review(events):
+    event = events[0]
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    key = '9300953'
+    assert any(error['code'] == 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'
+               for error in draft['errors'])
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/{key}?view=workspace'
+    command = {'versionId': draft['session']['currentVersionId'],
+               'planDigest': draft['changePlan']['digest'],
+               'accommodationRequirement': 'NO_ROOM'}
+    client = app.test_client()
+    saved = client.patch(endpoint, json=command)
+    assert saved.status_code == 200, saved.json
+    preview = saved.json['preview']
+    assert preview['errors'] == []
+    assert preview['rooms'][0]['roomType'].lower() == 'no room'
+    assert next(p for p in preview['people'] if p['matchKey'] == key)['accommodationRequirement'] == 'NO_ROOM'
+    audit = ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                              event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
+    entry = json.loads(audit.description)
+    assert audit.username and audit.created_at
+    assert entry['reason'] == ''
+    assert entry['new']['accommodationRequirement'] == 'NO_ROOM'
+    assert entry['old']['accommodationRequirement'] == 'REQUIRED'
+    assert str(entry['sourceRows'][0]['versionId']) == str(command['versionId'])
+    stale = client.patch(endpoint, json={**command, 'accommodationRequirement': 'REQUIRED'})
+    assert stale.status_code == 409 and stale.json['error'] == 'STALE_PREVIEW'
+    assert run(draft, event)['summary']['peopleCreated'] == 2
+    assert Athlete.query.filter_by(fis_code=key).one().accommodation_requirement == 'NO_ROOM'
+
+
+def test_guided_tariff_rejects_booked_person_and_saves_for_unbooked_person(events):
+    event = events[0]
+    initial = upload(event)
+    run(initial, event)
+    booked = booking([Athlete.query.filter_by(fis_code='9300953').one()])
+    draft = upload(event)
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-rates'
+    command = {'versionId': draft['session']['currentVersionId'],
+               'planDigest': draft['changePlan']['digest'],
+               'accommodationRateCategory': 'SPECIAL', 'reason': 'Tarif fachlich bestätigt'}
+    client = app.test_client()
+    protected = client.patch(f'{endpoint}/9300953?view=workspace', json=command)
+    assert protected.status_code == 409 and protected.json['error'] == 'ACCOMMODATION_RATE_PROTECTED'
+    assert db.session.get(RoomBooking, booked.id) is not None
+    changed = client.patch(f'{endpoint}/9300954?view=workspace', json=command)
+    assert changed.status_code == 200, changed.json
+    preview = changed.json['preview']
+    assert not preview['planStale']
+    assert next(p for p in preview['people'] if p['matchKey'] == '9300954')['accommodationRateCategory'] == 'SPECIAL'
+    audit = ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                              event_type='ACCOMMODATION_RATE_MANUAL').one()
+    assert json.loads(audit.description)['reason'] == command['reason']
+
+
+def test_guided_correction_rechecks_the_draft_after_waiting_for_another_writer(events, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    import app as routes
+
+    draft = upload(events[0])
+    session_id = draft['session']['id']
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/9300953'
+    review = {'versionId': draft['session']['currentVersionId'],
+              'planDigest': draft['changePlan']['digest'], 'reason': 'Gleichzeitige Bewertung'}
+    ready = Barrier(2)
+    lock = routes.lock_accommodation_writes
+
+    def wait_for_requests():
+        ready.wait(timeout=10)
+        return lock()
+
+    monkeypatch.setattr(routes, 'lock_accommodation_writes', wait_for_requests)
+
+    def save(requirement):
+        with app.test_client() as client:
+            response = client.patch(endpoint, json={**review, 'accommodationRequirement': requirement})
+            return response.status_code, response.json
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        responses = list(workers.map(save, ('NO_ROOM', 'NO_DISPO')))
+    assert sorted(code for code, _ in responses) == [200, 409]
+    assert next(payload['error'] for code, payload in responses if code == 409) == 'STALE_PREVIEW'
+    assert ImportSessionEvent.query.filter_by(session_id=int(session_id),
+                                               event_type='ACCOMMODATION_REQUIREMENT_MANUAL').count() == 1
+
+
+def test_fis_requirement_deviation_tracks_current_source_in_preview_and_people(events):
+    event = events[0]
+    client = app.test_client()
+    first = upload(event)
+    run(first, event)
+    athlete = Athlete.query.filter_by(fis_code='9300953').one()
+    person_url = f'/api/athletes/{athlete.id}'
+    changed = client.patch(person_url, json={'accommodationRequirement': 'NO_ROOM'})
+    assert changed.json['fisAccommodationRequirementSources'] == ['REQUIRED']
+
+    def assert_deviation(expected):
+        detail = client.get(person_url).json
+        listing = next(p for p in client.get('/api/athletes').json if p['id'] == str(athlete.id))
+        for person in (detail, listing):
+            assert person['accommodationRequirement'] == 'NO_ROOM'
+            assert person['hasFisAccommodationDeviation'] is expected
+            assert person.get('fisAccommodationRequirementSources') == (['REQUIRED'] if expected else None)
+
+    repeated = upload(event)
+    run(repeated, event)
+    assert_deviation(True)
+
+    fresh = upload(event, changed=lambda people: people[0].update(Room_type='No Room'))
+    preview = client.get(f"/api/import/sessions/{fresh['session']['id']}?view=workspace").json['preview']
+    target = next(p for p in preview['people'] if p['matchKey'] == '9300953')
+    assert target['accommodationRequirement'] == 'NO_ROOM'
+    assert target['hasFisAccommodationDeviation'] is False
+    run(fresh, event)
+    assert_deviation(False)
+
+def test_open_accommodation_imports_person_and_preserves_source_until_resolved(events):
+    event = events[0]
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    session_id = draft['session']['id']
+    command = {'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+               'accommodationRequirement': 'UNRESOLVED'}
+    client = app.test_client()
+    result = client.patch(f'/api/import/sessions/{session_id}/accommodation-requirements/9300953', json=command)
+    assert result.status_code == 200, result.json
+    preview = result.json['preview']
+    assert not preview['errors']
+    assert any(w['code'] == 'ACCOMMODATION_DEFERRED' for w in preview['warnings'])
+    assert preview['rooms'][0]['roomType'].lower() == 'no room'
+    endpoint = f'/api/import/sessions/{session_id}/accommodation-requirements/9300953'
+    undone = client.patch(endpoint, json={**command, 'planDigest': preview['changePlan']['digest'],
+                                          'accommodationRequirement': None})
+    assert undone.status_code == 200, undone.json
+    restored = undone.json['preview']
+    assert any(e['code'] == 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT' for e in restored['errors'])
+    assert next(p for p in restored['people'] if p['matchKey'] == '9300953')['roomType'] == 'Double shared'
+    reapplied = client.patch(endpoint, json={**command, 'planDigest': restored['changePlan']['digest']})
+    assert reapplied.status_code == 200, reapplied.json
+    assert run(draft, event)['summary']['peopleCreated'] == 2
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    assert not person.room_booking_memberships
+    assert client.get(f'/api/athletes/{person.id}').json['reportedAccommodationRequests']
+    from app import _build_room_booking_units
+    open_accommodation = []
+    units, _ = _build_room_booking_units(open_accommodation=open_accommodation)
+    assert [p['personId'] for p in open_accommodation] == [str(person.id)]
+    assert all(occupant['athleteId'] != str(person.id) for unit in units for occupant in unit['occupants'])
+    repeated = upload(event, room_data=[room])
+    assert run(repeated, event)['summary']['peopleCreated'] == 0
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    resolved = client.patch(f'/api/athletes/{person.id}', json={'accommodationRequirement': 'NO_ROOM'})
+    assert resolved.status_code == 200, resolved.json
+    assert resolved.json['accommodationRequirement'] == 'NO_ROOM'
+
+
+def test_open_accommodation_command_rejects_an_existing_booked_person(events):
+    event = events[0]
+    initial = upload(event)
+    run(initial, event)
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    reservation = booking([person])
+    room = {'Firstname': 'Person0', 'Lastname': 'Snapshot', 'Nationcode': 'JPN',
+            'Room_type': 'No Room', 'Arrival_date': '03.03.2027', 'Departure_date': '09.03.2027'}
+    draft = upload(event, room_data=[room], valid=False)
+    session_id = draft['session']['id']
+    result = app.test_client().patch(f'/api/import/sessions/{session_id}/accommodation-requirements/9300953', json={
+        'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+        'accommodationRequirement': 'UNRESOLVED',
+    })
+    assert result.status_code == 409 and result.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
+    assert person.accommodation_requirement == 'REQUIRED'
+    assert person.room_booking_memberships[0].room_booking_id == reservation.id

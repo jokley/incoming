@@ -3,7 +3,7 @@ from accommodation_requirements import NO_BOOKABLE_DEMAND
 from collections import defaultdict
 from quota_service import quota_keys, is_athlete, athlete_quota_contexts
 
-CLARIFY = {'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'ROOM_PARTNER_NOT_FOUND','ROOM_PERSON_NOT_FOUND','ROOM_DUPLICATE_SINGLE','ROOM_CONFLICTING_STAY',
+CLARIFY = {'ACCOMMODATION_DEFERRED', 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'ROOM_PARTNER_NOT_FOUND','ROOM_PERSON_NOT_FOUND','ROOM_DUPLICATE_SINGLE','ROOM_CONFLICTING_STAY',
            'ROOM_NO_DAY_OVERLAP','ENTRY_QUOTA_MEMBERSHIP_UNRESOLVED','ATHLETE_TARIFF_UNRESOLVED',
            'QUOTA_SINGLE_ROOMS_EXCEEDED','QUOTA_ATHLETE_EXCEEDED'}
 
@@ -30,7 +30,7 @@ def build_import_control(preview, context):
         expected = athlete_top_level_discipline(member.get('quotaDiscipline'))
         return family if family and family in frozen and (expected == family or frozen == [family]) else None
     sport = project_entries(preview.get('people', []), context.competitions_by_id, event)
-    people=preview.get('people',[]);rooms=preview.get('rooms',[])
+    people=preview.get('people',[]);rooms=preview.get('operativeRooms',preview.get('rooms',[]))
     by_key={str(p.get('matchKey')):p for p in people if p.get('matchKey') is not None}
     by_entry={p.get('rowNumber'):str(p['matchKey']) for p in people if p.get('matchKey') is not None}
     by_room=defaultdict(set);person_rooms=defaultdict(list)
@@ -199,12 +199,14 @@ def _clarification_source_views(session, preview, control, *, read_context=None)
     for selected, combined in selections:
         data, projected = {}, {}
         try:
-            data = merge_submission_previews(list(selected.values()), read_context=context) if combined else load_version_preview(next(iter(selected.values())))
+            data = merge_submission_previews(list(selected.values()), read_context=context) if combined else load_version_preview(
+                next(iter(selected.values())), read_context=context)
             validate_session_event(session, data)
             for person in data.get('people', []):
                 resolve_saved_quota_memberships(person, read_context=context)
             projected = build_import_control(data, context)
-            valid = not data.get('errors') and all(not [e for e in load_version_preview(v).get('errors',[]) if not (combined and (e.get('details') or {}).get('singleScopeReview'))] for v in selected.values())
+            valid = not data.get('errors') and all(not [e for e in load_version_preview(
+                v, read_context=context).get('errors',[]) if not (combined and (e.get('details') or {}).get('singleScopeReview'))] for v in selected.values())
             subjects = clarification_subjects(data, projected)
             shared = {p['matchKey'] for p in data.get('people', []) if len({r['versionId'] for r in p.get('sourceRows', [])})>1}
         except (ImportValidationError, ValueError, TypeError):

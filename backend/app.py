@@ -806,7 +806,8 @@ def audit_successful_mutation(response):
                 'accommodation_requirement_source': {'old': g.audit_snapshot.get('accommodationRequirementSource', 'DEFAULT'), 'new': (response.get_json(silent=True) or {}).get('accommodationRequirementSource')}}
         if payload and entity_type == 'athletes' and isinstance(getattr(g, 'audit_snapshot', None), dict):
             updated = response.get_json(silent=True) or {}
-            for field, audit_key in (('roomType', 'room_type'), ('sharedWithName', 'shared_with_name')):
+            for field, audit_key in (('roomType', 'room_type'), ('sharedWithName', 'shared_with_name'),
+                                     ('arrivalDate', 'arrival_date'), ('departureDate', 'departure_date')):
                 if field in updated and g.audit_snapshot.get(field) != updated[field]:
                     payload[audit_key] = {'old': g.audit_snapshot.get(field), 'new': updated[field]}
         if payload and 'accommodationRateCategory' in payload and isinstance(getattr(g, 'audit_snapshot', None), dict):
@@ -1281,7 +1282,7 @@ def _build_partial_unit_variant(unit, occupant):
     }
 
 
-def _build_room_booking_units(accommodation_decisions=None):
+def _build_room_booking_units(accommodation_decisions=None, *, open_accommodation=None):
     athletes = event_query(Athlete).order_by(
         Athlete.nation_code,
         Athlete.discipline,
@@ -1291,6 +1292,9 @@ def _build_room_booking_units(accommodation_decisions=None):
         Athlete.firstname,
         Athlete.id,
     ).all()
+    if open_accommodation is not None:
+        open_accommodation.extend({'personId': str(a.id), 'name': f'{a.firstname} {a.lastname}', 'nationCode': a.nation_code}
+                                  for a in athletes if a.accommodation_requirement == 'UNRESOLVED')
     if accommodation_decisions is not None:
         from routes.athletes import fis_accommodation_decisions
         accommodation_decisions.update(fis_accommodation_decisions(athletes))
@@ -1467,7 +1471,8 @@ def _build_unit_validations(unit, hotel_sections, bookings_by_slot):
 def _build_assignment_planning_view(validation_keys=None, assignment_interval=None):
     with _assignment_phase('assignment'):
         accommodation_decisions = {}
-        units, bookings = _build_room_booking_units(accommodation_decisions)
+        open_accommodation = []
+        units, bookings = _build_room_booking_units(accommodation_decisions, open_accommodation=open_accommodation)
     rooms_started = time.perf_counter()
     hotels = event_query(Hotel).options(db.joinedload(Hotel.room_inventories).joinedload(HotelRoomInventory.room_type)).all()
 
@@ -1608,6 +1613,7 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
             person['provisionalWorldChampion']=person['athleteId'] in athlete_planning['worldChampionPersonIds']
     return {
         'athletePlanning':athlete_planning,
+        'openAccommodation': open_accommodation,
         'timeline': {
             'startDate': timeline_start,
             'endDate': timeline_end,
@@ -1864,7 +1870,7 @@ def _detach_athletes_from_existing_bookings(athlete_ids, exclude_booking_id=None
 
 
 def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=None, *, include_unallocated=False, include_people=False,
-                                     sport_family=None, person_type=None, personal_gender=None):
+                                     sport_family=None, person_type=None, personal_gender=None, requested_single_id=None):
     from approval_projection import projected_approval_groups
     athletes = event_query(Athlete).options(db.selectinload(Athlete.competitions))
     if include_people:
@@ -1910,20 +1916,25 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
     assigned = []
     person_approvals = {}
     for athlete, person in zip(athletes, roster):
-        if athlete.id not in booking_by_athlete and not include_people:
+        if athlete.id not in booking_by_athlete and not include_people and athlete.id != requested_single_id:
             continue
         evidence = projected_approval_groups(athlete.single_room_decision, athlete, roster=athletes)
         person_approvals[athlete.id] = evidence
-        if athlete.id not in booking_by_athlete:
+        if athlete.id not in booking_by_athlete and athlete.id != requested_single_id:
             continue
-        assigned.append({**person, 'countsAsSingle': booking_by_athlete[athlete.id],
+        assigned.append({**person, 'countsAsSingle': booking_by_athlete.get(athlete.id, False) or athlete.id == requested_single_id,
             'singleRoomStatus': athlete.single_room_status,
             'approvedQuotaContexts': [{'nationCode': n, 'discipline': d, 'gender': g}
                 for n, d, g in sorted(evidence)] if athlete.single_room_status == 'APPROVED_EXTRA' else []})
     from arrival_planning import project,operational_athlete_basis
     forecast=project(nation_code)
     forecast_basis=operational_athlete_basis(forecast)
-    evaluation = evaluate_quota_usage(roster, assigned, rules_for_event(accommodation_event_id()), include_unallocated=True, include_allocations=include_people, operational_athletes=forecast_basis)
+    evaluation = evaluate_quota_usage(roster, assigned, rules_for_event(accommodation_event_id()),
+        include_unallocated=True, include_allocations=include_people or requested_single_id is not None,
+        operational_athletes=forecast_basis)
+    if requested_single_id is not None:
+        return next((item for item in evaluation['singleRoomAllocations']
+                     if item['personId'] == requested_single_id), None)
     rows = evaluation['rows']
     disposition = disposition_by_quota_group(roster, booking_by_athlete)
     allocation_by_person = {item['personId']: item for row in rows for item in row['singleRoomAllocations']}
@@ -2328,7 +2339,7 @@ def preview_fis_import():
             session.archived_at = None
             session.approved_at = session.approved_by = None
             version = ImportSessionVersion(session_id=session.id, version=next_version,
-                preview_token=result['previewToken'], preview_json=json.dumps(result, ensure_ascii=False),
+                preview_token=result['previewToken'], preview_json=encoded(result),
                 entries_filename=detected_names['entries'], room_filename=detected_names['roomlist'],
                 source_hash=source_hash,
                 uploaded_by=user.username)
@@ -2492,6 +2503,8 @@ def _current_session_preview(session, *, read_context=None):
             # person state rather than replaying an obsolete manual override.
             preview.pop('accommodationRateOverrides', None)
             preview.pop('accommodationRequirementOverrides', None)
+            preview.pop('sharedAccommodationIssues', None)
+            preview.pop('hasSharedDeferralPartners', None)
             for person in preview.get('people', []):
                 person.pop('unresolvedSourceAccommodation', None)
             preview['carriedSingleRoomQuotaExemptKeys'] = list(preview.get('singleRoomQuotaExemptOverrides', {}))
@@ -2518,11 +2531,12 @@ def _current_session_preview(session, *, read_context=None):
     return preview
 
 
-def _current_session_payload(session, include_preview=False, *, read_context=None, resolve_preview=True, share_detail_context=False, freshly_planned=False):
+def _current_session_payload(session, include_preview=False, *, read_context=None, resolve_preview=True, share_detail_context=False, freshly_planned=False, include_history=True):
     if include_preview and resolve_preview and session.status not in {'REPLACED','ARCHIVED','CANCELLED'}:
         from imports.read_context import ImportReadContext
         read_context=read_context or ImportReadContext(session.event_id)
-    payload = session.to_dict(include_preview=include_preview, read_context=read_context if share_detail_context else None)
+    payload = session.to_dict(include_preview=include_preview, read_context=read_context if share_detail_context else None,
+                              include_history=include_history)
     if resolve_preview and session.status not in {'REPLACED', 'ARCHIVED', 'CANCELLED'}:
         # The requirement PATCH can serialize its freshly saved plan while still
         # holding the same write lock and read context that produced it.
@@ -2537,7 +2551,7 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             else:preview['changePlan']=None
             saved=json.loads(session.current_version.preview_json or '{}')
             preview['planStale']=False
-            if plan and session.status!='IMPORTED':
+            if plan and session.status!='IMPORTED' and not freshly_planned:
                 # Older upload responses omitted revision 1. Compare using their
                 # original representation, without changing saved review evidence.
                 compared = preview
@@ -2551,13 +2565,23 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             from routes.athletes import accommodation_requests_from_preview, add_accommodation_decision
             source_cache = {v.id: (v, json.loads(v.preview_json or '{}')) for v in session.versions
                             if v.id in preview.get('submissionSources', {}).values()}
+            people_by_row = {version_id: {p.get('sourceRowNumber', p.get('rowNumber')): p
+                                          for p in source.get('people', [])}
+                             for version_id, (_, source) in source_cache.items()}
+            rooms_by_key = {}
+            for room in preview.get('rooms', []):
+                for key in (room.get('person1Key'), room.get('person2Key')):
+                    if key:
+                        rooms_by_key.setdefault(key, []).append(room)
             for person in preview.get('people', []):
+                requests = accommodation_requests_from_preview(person, preview, session.current_version, source_cache,
+                    people_by_row=people_by_row, related_rooms=rooms_by_key.get(person['matchKey'], []))
+                person['reportedAccommodationRequests'] = requests
                 if person.get('accommodationRequirementSource') != 'MANUAL':
                     continue
                 fields = SimpleNamespace(accommodation_requirement=person['accommodationRequirement'],
                     accommodation_requirement_source='MANUAL', room_type=person.get('roomType'),
                     shared_with_name=person.get('sharedWithName'))
-                requests = accommodation_requests_from_preview(person, preview, session.current_version, source_cache)
                 add_accommodation_decision(person, fields, requests)
             payload['preview'] = preview
     if include_preview and payload.get('preview') and read_context is not None:
@@ -2582,21 +2606,48 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
 @app.route('/api/import/sessions/<int:session_id>', methods=['GET'])
 def get_import_session(session_id):
     configured_event_id()
-    return jsonify(_current_session_payload(ImportSession.query.get_or_404(session_id), include_preview=True, share_detail_context=True))
+    session = ImportSession.query.get_or_404(session_id)
+    view = request.args.get('view')
+    if view == 'history':
+        return jsonify(history=[event.to_dict() for event in session.history])
+    return jsonify(_current_session_payload(session, include_preview=True, share_detail_context=True,
+                                            include_history=view != 'workspace'))
+
+
+def check_import_correction(session, preview, data):
+    """Check the reviewed draft and capture optional legacy correction metadata."""
+    reason = data.get('reason', '')
+    if not isinstance(reason, str) or len(reason.strip()) > 500:
+        raise ImportValidationError('INVALID_CORRECTION_REASON', 'Die Begründung darf höchstens 500 Zeichen enthalten.')
+    if 'versionId' in data or 'planDigest' in data:
+        plan = (preview.get('_workflow') or {}).get('plan') or {}
+        if (str(data.get('versionId')) != str(session.current_version_id)
+                or not plan.get('digest') or data.get('planDigest') != plan['digest']):
+            raise ImportValidationError('STALE_PREVIEW', 'Der Importentwurf wurde geändert. Bitte erneut öffnen und prüfen.')
+        verify_plan(preview, plan)
+    return reason.strip()
 
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key):
     from copy import deepcopy
+    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence
     from imports.identity import _find_existing_athlete
     from imports.read_context import ImportReadContext
     from imports.workflow import review_approvals
     lock_accommodation_writes()
+    # Request validation may have loaded the draft before another writer committed.
+    db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify(error='The current import version is no longer editable'), 409
     data = request.get_json(silent=True) or {}
-    if 'accommodationRequirement' not in data or (data['accommodationRequirement'] is not None and (not isinstance(data['accommodationRequirement'], str) or data['accommodationRequirement'] not in REQUIREMENTS)):
+    operative = data.get('operativeAccommodation')
+    if 'operativeAccommodation' in data and (not isinstance(operative, dict) or not operative
+            or set(operative) - OPERATIVE_FIELDS.keys()
+            or 'accommodationRequirement' in data):
+        return jsonify(error='INVALID_OPERATIVE_ACCOMMODATION', message='Bitte Unterkunftsdaten überprüfen.'), 400
+    if operative is None and ('accommodationRequirement' not in data or (data['accommodationRequirement'] is not None and (not isinstance(data['accommodationRequirement'], str) or data['accommodationRequirement'] not in REQUIREMENTS | {'UNRESOLVED'}))):
         return jsonify(error=INVALID_REQUIREMENT), 400
     preview = json.loads(session.current_version.preview_json or '{}')
     validate_session_event(session, preview)
@@ -2606,25 +2657,109 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(error='Person is not part of the current import version'), 404
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
-    old = {key: target.get(key) for key in ('accommodationRequirement', 'accommodationRequirementSource')}
-    overrides = preview.setdefault('accommodationRequirementOverrides', {})
-    previous = overrides.get(person_key, {})
-    requested = data['accommodationRequirement']
-    if requested is None and previous.get('requirement') == 'NO_DISPO':
-        requested = previous.get('beforeNoDispo')
-    override = {'requirement': requested, 'base': requirement_projection(existing)}
-    if requested == 'NO_DISPO':
-        override['beforeNoDispo'] = (previous.get('beforeNoDispo') if previous.get('requirement') == 'NO_DISPO'
-                                     else previous.get('requirement'))
-    overrides[person_key] = override
+    try:
+        reason = check_import_correction(session, preview, data)
+    except ImportValidationError as exc:
+        return jsonify(exc.to_dict()), 409
+    requested = None
+    previous = {}
+    if operative is not None:
+        if not data.get('versionId') or not data.get('planDigest'):
+            return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
+        if existing and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+                         or existing.fis_room_assignments_as_person2):
+            return jsonify(message='Für diese Person bestehen Unterkunftszuweisungen.',
+                           field=next(iter(operative))), 409
+        if ('roomType' in operative and existing
+                and (existing.single_room_decision_id or existing.single_room_status == 'APPROVED_EXTRA')):
+            return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.',
+                           field='roomType'), 409
+        old = {key: target.get(key) for key in operative}
+        source = target.get('operativeAccommodationSource') or operative_source_values(target)
+        source_rooms = [room for room in preview.get('rooms', [])
+                        if person_key in (room.get('person1Key'), room.get('person2Key'))]
+        source_evidence = operative_source_evidence(target, source_rooms)
+        corrections = preview.setdefault('operativeAccommodationOverrides', {}).setdefault(person_key, {})
+        for key, raw_value in operative.items():
+            value = operative_value(key, raw_value)
+            if value is None:
+                return jsonify(message='Bitte einen gültigen Zimmertyp auswählen.' if key == 'roomType'
+                               else 'Bitte ein gültiges Datum eingeben.', field=key), 400
+            if value != operative_value(key, old[key]):
+                corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
+                                    'sourceEvidence': source_evidence[key], 'reason': reason}
+        early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
+        if not early or not late or early >= late:
+            return jsonify(message='Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
+                           field='departureDate' if early else 'arrivalDate'), 400
+        if 'roomType' in operative and target.get('accommodationRequirement') != 'REQUIRED':
+            return jsonify(message='Bitte zuerst „Unterkunft benötigt“ wählen.', field='roomType'), 409
+    else:
+        old = {key: target.get(key) for key in ('accommodationRequirement', 'accommodationRequirementSource')}
+        overrides = preview.setdefault('accommodationRequirementOverrides', {})
+        previous = overrides.get(person_key, {})
+        requested = data['accommodationRequirement']
+        shared_deferral = (requested == 'UNRESOLVED' and target.get('confirmedOfficialLinkId')
+                           and preview.get('submissionSources') and any(
+                               (issue.get('details') or {}).get('personKey') == person_key
+                               for issue in preview.get('sharedAccommodationIssues', [])))
+        if requested == 'UNRESOLVED':
+            from accommodation_requirements import DEFERABLE_REQUIREMENT_ERRORS
+            if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
+                    or not (data.get('versionId') and data.get('planDigest'))
+                    or not (shared_deferral or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                               and (issue.get('details') or {}).get('personKey') == person_key
+                               for issue in preview.get('errors', [])))):
+                return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
+                               message='Dieser Fall braucht eine getrennte Prüfung und kann hier nicht zurückgestellt werden.'), 409
+        if requested is None and previous.get('requirement') == 'NO_DISPO':
+            requested = previous.get('beforeNoDispo')
+        override = {'requirement': requested, 'base': requirement_projection(existing)}
+        from imports.shared_accommodation import is_shared_requirement_conflict
+        if requested in {'REQUIRED', 'NO_ROOM'} and any(
+                is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
+                for issue in preview.get('sharedAccommodationIssues', [])):
+            if target.get('sharedWithName') or any(
+                    person_key in (room.get('person1Key'), room.get('person2Key'))
+                    and (room.get('person2Key') or room.get('sharedWithRawName'))
+                    for room in preview.get('rooms', [])):
+                return jsonify(message='Der Zimmerpartnerwunsch muss separat geklärt werden.'), 409
+            if not data.get('versionId') or not data.get('planDigest'):
+                return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
+            override['sharedRequirementDecision'] = True
+        if requested == 'UNRESOLVED':
+            # Reconfirming an open draft must keep the original wish available for undo.
+            override['roomWish'] = previous.get('roomWish') if previous.get('requirement') == 'UNRESOLVED' else None
+            if override['roomWish'] is None:
+                override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')}
+            if shared_deferral:
+                override['sharedDeferral'] = True
+        if requested == 'NO_DISPO':
+            override['beforeNoDispo'] = (previous.get('beforeNoDispo') if previous.get('requirement') == 'NO_DISPO'
+                                         else previous.get('requirement'))
+        overrides[person_key] = override
     preview['_currentApprovalIds'] = [a.id for a in session.current_approvals]
     staged_raw = deepcopy(raw) if raw else None
+    if previous.get('requirement') == 'UNRESOLVED':
+        target.update(previous.get('roomWish', {}))
+        if staged_raw:
+            raw_target = next((p for p in staged_raw['people'] if p['matchKey'] == person_key), None)
+            if raw_target is not None:
+                raw_target.update(previous.get('roomWish', {}))
     try:
         recalculate_fis_import_preview(preview, read_context=read_context)
+        if operative is not None:
+            issue = next((e for e in preview.get('errors', []) if e.get('code', '').startswith('OPERATIVE_ACCOMMODATION_')
+                          and e.get('details', {}).get('personKey') == person_key), None)
+            if issue:
+                return jsonify(message=issue['message'], field=issue['details']['field']), 409
         if any(e.get('code') == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' and e.get('details', {}).get('personKey') == person_key for e in preview.get('errors', [])):
             raise RequirementConflict(f"{target['accommodationRequirement']}_HAS_BOOKINGS", BOOKING_MESSAGE)
         if staged_raw:
-            staged_raw['accommodationRequirementOverrides'] = preview['accommodationRequirementOverrides']
+            if operative is None:
+                staged_raw['accommodationRequirementOverrides'] = preview['accommodationRequirementOverrides']
+            else:
+                staged_raw['operativeAccommodationOverrides'] = preview['operativeAccommodationOverrides']
             staged_raw['_currentApprovalIds'] = preview['_currentApprovalIds']
             recalculate_fis_import_preview(staged_raw, read_context=read_context)
     except ImportValidationError as exc:
@@ -2632,9 +2767,15 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(exc.to_dict()), 409
     target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     new = {key: target.get(key) for key in old}
+    confirmed_unchanged = (operative is None and requested in {'REQUIRED', 'NO_ROOM'}
+                           and requested == old.get('accommodationRequirement'))
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
-        event_type='ACCOMMODATION_REQUIREMENT_MANUAL', title='Unterkunftsbedarf manuell geändert',
-        description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': data['accommodationRequirement'] is None}, ensure_ascii=False), username=current_user().username))
+        event_type='OPERATIVE_ACCOMMODATION_MANUAL' if operative else 'ACCOMMODATION_REQUIREMENT_MANUAL',
+        title=('Operative Unterkunftsdaten geändert' if operative else 'Unterkunft zur Klärung übernommen'
+               if requested == 'UNRESOLVED' else 'Unterkunftsbedarf ausdrücklich bestätigt'
+               if confirmed_unchanged else 'Unterkunftsbedarf manuell geändert'),
+        description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': operative is None and data.get('accommodationRequirement') is None,
+                                 'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id, 'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False, default=str), username=current_user().username))
     for approval in list(session.current_approvals):
         details = json.loads(approval.quota_details_json or '{}')
         if approval.decision == 'PENDING' and (details.get('singleRoomCandidates') or 'Single Rooms' in approval.description):
@@ -2658,7 +2799,8 @@ def stage_accommodation_requirement(session_id, person_key):
     refresh_plan(session, preview, read_context=read_context,
                  recalculate=approval_ids != set(preview['_currentApprovalIds']))
     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
-                                       share_detail_context=True, freshly_planned=True)
+                                       share_detail_context=True, freshly_planned=True,
+                                       include_history=request.args.get('view') != 'workspace')
     db.session.commit()
     if staged_raw:
         PREVIEW_STORE[session.current_version.preview_token] = staged_raw
@@ -2667,11 +2809,15 @@ def stage_accommodation_requirement(session_id, person_key):
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-rates/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_rate(session_id, person_key):
+    lock_accommodation_writes()
+    # Request validation may have loaded the draft before another writer committed.
+    db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify({'error': 'The current import version is no longer editable'}), 409
+    data = request.get_json(silent=True) or {}
     try:
-        category = validate_category((request.get_json(silent=True) or {}).get('accommodationRateCategory'))
+        category = validate_category(data.get('accommodationRateCategory'))
     except ValueError as exc:
         return jsonify({'error': str(exc)}), 400
     preview = json.loads(session.current_version.preview_json or '{}')
@@ -2680,21 +2826,39 @@ def stage_accommodation_rate(session_id, person_key):
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify({'error': 'Person is not part of the current import version'}), 404
-    from imports.identity import _build_existing_athlete_maps, _find_existing_athlete
-    existing = _find_existing_athlete(target, _build_existing_athlete_maps(event_id=session.event_id))
+    from imports.identity import _find_existing_athlete
+    from imports.read_context import ImportReadContext
+    read_context = ImportReadContext(session.event_id)
+    existing = _find_existing_athlete(target, read_context.athlete_maps)
+    try:
+        reason = check_import_correction(session, preview, data)
+        if 'versionId' in data and (
+                target.get('accommodationRequirement') in NO_BOOKABLE_DEMAND
+                or target.get('accommodationRateSource') == 'APPROVAL'
+                or target.get('accommodationRateApprovalIds')
+                or (existing and (existing.room_booking_memberships or existing.accommodation_rate_approval_id))):
+            raise ImportValidationError('ACCOMMODATION_RATE_PROTECTED',
+                'Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.')
+    except ImportValidationError as exc:
+        return jsonify(exc.to_dict()), 409
     old_category = target.get('accommodationRateCategory', 'STANDARD')
     override = {'category': category, 'base': rate_projection(existing)}
     preview.setdefault('accommodationRateOverrides', {})[person_key] = override
     try:
-        apply_preview_rates([target], {person_key: override})
+        apply_preview_rates([target], {person_key: override}, read_context=read_context)
     except ImportValidationError as exc:
         db.session.rollback()
         return jsonify(exc.to_dict()), 409
     session.current_version.preview_json = json.dumps(preview, ensure_ascii=False)
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='ACCOMMODATION_RATE_MANUAL', title='Unterkunftstarif manuell geändert',
-        description=f"{person_key}: {old_category} → {category}", username=current_user().username))
-    refresh_plan(session)
+        description=json.dumps({'personKey': person_key, 'old': old_category, 'new': category,
+            'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id,
+                'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False), username=current_user().username))
+    refresh_plan(session, preview, read_context=read_context)
+    payload = _current_session_payload(session, include_preview=True, read_context=read_context,
+                                       share_detail_context=True, freshly_planned=True,
+                                       include_history=request.args.get('view') != 'workspace')
     db.session.commit()
     raw = _import_session_raw_preview(session)
     if raw is not None:
@@ -2702,7 +2866,7 @@ def stage_accommodation_rate(session_id, person_key):
         raw_target = next((p for p in raw['people'] if p.get('matchKey') == person_key), None)
         if raw_target is not None:
             raw_target.update({k: target[k] for k in ('accommodationRateCategory', 'accommodationRateSource')})
-    return jsonify(_current_session_payload(session, include_preview=True))
+    return jsonify(payload)
 
 
 @app.route('/api/import/sessions/<int:session_id>/single-room-exemptions/<path:person_key>', methods=['PATCH'])
@@ -3607,15 +3771,20 @@ def _update_athlete_operations(athlete, data):
             category = validate_category(data['accommodationRateCategory'])
         except ValueError as exc:
             return jsonify({'error': str(exc)}), 400
+    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, record_operative_accommodation
     requirement_change = None
     room_fields = {'roomType': ('room_type', 50), 'sharedWithName': ('shared_with_name', 200)}
     room_changes = {}
+    date_fields = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date'}
+    date_changes = {}
     restore_source = data.get('returnToFis') is True
-    if restore_source or {'accommodationRequirement', *room_fields}.intersection(data):
-        from accommodation_requirements import accommodation_wish, ensure_no_bookings, source_requirement
+    if restore_source or {'accommodationRequirement', *room_fields, *date_fields}.intersection(data):
+        from accommodation_requirements import ensure_no_bookings
         lock_accommodation_writes()
         db.session.refresh(athlete)
         g.audit_snapshot = athlete.to_dict()
+    if restore_source or {'accommodationRequirement', *room_fields}.intersection(data):
+        from accommodation_requirements import accommodation_wish, source_requirement
         value = data.get('accommodationRequirement', athlete.accommodation_requirement)
         requests = []
         if restore_source or (value is None and athlete.accommodation_requirement_source == 'MANUAL'):
@@ -3641,6 +3810,11 @@ def _update_athlete_operations(athlete, data):
                 if text is not None and (not isinstance(text, str) or len(text.strip()) > limit):
                     return jsonify(error='INVALID_ACCOMMODATION_WISH', message='Zimmertyp oder Zimmerpartner ist ungültig.'), 400
                 room_changes[attribute] = text.strip() or None if text is not None else None
+                if key == 'roomType' and text and text != athlete.room_type:
+                    normalized = operative_value(key, text)
+                    if not normalized:
+                        return jsonify(message='Bitte einen gültigen Zimmertyp auswählen.', field=key), 400
+                    room_changes[attribute] = normalized
             if room_changes and value != 'REQUIRED':
                 return jsonify(error='ACCOMMODATION_WISH_REQUIRES_ROOM', message='Bitte zuerst „Unterkunft benötigt“ wählen.'), 400
             room_type = room_changes.get('room_type', athlete.room_type)
@@ -3663,6 +3837,9 @@ def _update_athlete_operations(athlete, data):
                               for a in event_query(Athlete).filter(Athlete.nation_code == athlete.nation_code, Athlete.id != athlete.id)]
                 if not _match_room_partner(room_changes['shared_with_name'], athlete.nation_code, candidates):
                     return jsonify(error='ACCOMMODATION_PARTNER_UNCLEAR', message='Der Wunschpartner ist in dieser Nation nicht eindeutig zugeordnet.'), 409
+        if room_changes.get('room_type', athlete.room_type) != athlete.room_type and (
+                athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA'):
+            return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.', field='roomType'), 409
         if requirement_change['accommodationRequirement'] == 'NO_ROOM':
             ensure_no_bookings(athlete, 'NO_ROOM')
         if any(getattr(athlete, key) != value for key, value in room_changes.items()):
@@ -3671,14 +3848,31 @@ def _update_athlete_operations(athlete, data):
     protected = {'additionalItems', 'additional_items'}
     if protected.intersection(data):
         return jsonify({'error': 'additionalItems is managed exclusively by the FIS import'}), 400
-    for api_key, attribute in (('arrivalDate', 'arrival_date'), ('departureDate', 'departure_date')):
-        if api_key in data:
-            raw = data[api_key]
-            try:
-                parsed = datetime.fromisoformat(raw).date() if raw else None
-            except (TypeError, ValueError):
-                return jsonify({'error': f'{api_key} must be an ISO date'}), 400
-            setattr(athlete, attribute, parsed)
+    for field, attribute in date_fields.items():
+        if field not in data:
+            continue
+        raw = data[field]
+        parsed = operative_value(field, raw)
+        if raw is not None and parsed is None:
+            return jsonify(error='INVALID_STAY_DATE', field=field,
+                           message='Bitte ein gültiges Datum eingeben.'), 400
+        if parsed != getattr(athlete, attribute):
+            date_changes[attribute] = parsed
+    if date_changes:
+        arrival = date_changes.get('arrival_date', athlete.arrival_date)
+        departure = date_changes.get('departure_date', athlete.departure_date)
+        if arrival and departure and departure <= arrival:
+            return jsonify(error='INVALID_STAY_PERIOD', field='departureDate',
+                           message='Die Abreise muss nach der Anreise liegen.'), 400
+        ensure_no_bookings(athlete, 'ACCOMMODATION_STAY')
+        requirement = (requirement_change or requirement_projection(athlete))['accommodationRequirement']
+        if requirement == 'REQUIRED' and (not arrival or not departure):
+            return jsonify(field='arrivalDate' if not arrival else 'departureDate',
+                           message='Für Unterkunft werden Anreise und Abreise benötigt.'), 400
+        if athlete.shared_with_name and requirement == 'REQUIRED':
+            return jsonify(field=next(key for key, attribute in date_fields.items() if attribute in date_changes),
+                           message='Der Aufenthalt ist mit einem Zimmerpartner verknüpft. Bitte gemeinsam klären.'), 409
+
     if 'internalNote' in data:
         note = data['internalNote']
         if note is not None and not isinstance(note, str):
@@ -3719,16 +3913,50 @@ def _update_athlete_operations(athlete, data):
                 athlete.single_room_status = 'PENDING_APPROVAL' if over_quota else 'IN_QUOTA'
                 athlete.single_room_entitlement = 'IN_QUOTA' if not over_quota else None
                 athlete.single_room_decision_id = None
-    if athlete.arrival_date and athlete.departure_date and athlete.departure_date < athlete.arrival_date:
-        return jsonify({'error': 'departureDate must not be before arrivalDate'}), 400
+    operative_changes = {}
+    source_revision = None
+    if date_changes or 'roomType' in data:
+        from routes.athletes import reported_accommodation_requests
+        for field, attribute in OPERATIVE_FIELDS.items():
+            if field not in data or (field == 'roomType' and attribute not in room_changes):
+                continue
+            old = getattr(athlete, attribute)
+            new = date_changes.get(attribute, room_changes.get(attribute, old))
+            if new != old:
+                operative_changes[field] = {'old': old, 'new': new, 'source': None}
+        if operative_changes:
+            reported = reported_accommodation_requests(athlete)
+            source_revision = next((row['reviewVersionId'] for row in reported if row.get('reviewVersionId')), None)
+            for field, change in operative_changes.items():
+                candidates = {str(row[field]) for row in reported if row.get(field) is not None}
+                if len(candidates) == 1:
+                    change['source'] = next(iter(candidates))
+    if restore_source or (requirement_change and requirement_change['accommodationRequirementSource'] == 'IMPORT'):
+        operative_changes['roomType'] = {'released': True}
+    for attribute, value in date_changes.items():
+        setattr(athlete, attribute, value)
     if requirement_change:
         set_requirement(athlete, requirement_change['accommodationRequirement'], requirement_change['accommodationRequirementSource'])
+    if ('room_type' in room_changes and room_changes['room_type'] != athlete.room_type
+            and not athlete.single_room_decision_id and not athlete.single_room_quota_exempt_reason):
+        if operative_value('roomType', room_changes['room_type']) == 'Single':
+            allocation = _build_official_quota_usage_rows(nation_code=athlete.nation_code, requested_single_id=athlete.id)
+            covered = allocation and allocation['status'] == 'COVERED'
+            athlete.single_room_status = 'IN_QUOTA' if covered else 'PENDING_APPROVAL'
+            athlete.single_room_entitlement = 'IN_QUOTA' if covered else None
+        else:
+            athlete.single_room_status = 'NONE'
+            athlete.single_room_entitlement = None
     for attribute, value in room_changes.items():
         setattr(athlete, attribute, value)
     if 'accommodationRateCategory' in data:
         athlete.accommodation_rate_category = category
         athlete.accommodation_rate_source = 'MANUAL'
         athlete.accommodation_rate_approval_id = None
+    if operative_changes:
+        user = current_user()
+        record_operative_accommodation(athlete, operative_changes, user.username if user else None,
+                                       revision=source_revision)
     db.session.commit()
     from routes.athletes import get_athlete
     return get_athlete(athlete.id)
