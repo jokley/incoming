@@ -2715,6 +2715,18 @@ def stage_accommodation_requirement(session_id, person_key):
         if requested is None and previous.get('requirement') == 'NO_DISPO':
             requested = previous.get('beforeNoDispo')
         override = {'requirement': requested, 'base': requirement_projection(existing)}
+        from imports.shared_accommodation import is_shared_requirement_conflict
+        if requested in {'REQUIRED', 'NO_ROOM'} and any(
+                is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
+                for issue in preview.get('sharedAccommodationIssues', [])):
+            if target.get('sharedWithName') or any(
+                    person_key in (room.get('person1Key'), room.get('person2Key'))
+                    and (room.get('person2Key') or room.get('sharedWithRawName'))
+                    for room in preview.get('rooms', [])):
+                return jsonify(message='Der Zimmerpartnerwunsch muss separat geklärt werden.'), 409
+            if not data.get('versionId') or not data.get('planDigest'):
+                return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
+            override['sharedRequirementDecision'] = True
         if requested == 'UNRESOLVED':
             override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')}
             if shared_deferral:
@@ -2752,10 +2764,13 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(exc.to_dict()), 409
     target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     new = {key: target.get(key) for key in old}
+    confirmed_unchanged = (operative is None and requested in {'REQUIRED', 'NO_ROOM'}
+                           and requested == old.get('accommodationRequirement'))
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='OPERATIVE_ACCOMMODATION_MANUAL' if operative else 'ACCOMMODATION_REQUIREMENT_MANUAL',
         title=('Operative Unterkunftsdaten geändert' if operative else 'Unterkunft zur Klärung übernommen'
-               if requested == 'UNRESOLVED' else 'Unterkunftsbedarf manuell geändert'),
+               if requested == 'UNRESOLVED' else 'Unterkunftsbedarf ausdrücklich bestätigt'
+               if confirmed_unchanged else 'Unterkunftsbedarf manuell geändert'),
         description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': operative is None and data.get('accommodationRequirement') is None,
                                  'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id, 'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False, default=str), username=current_user().username))
     for approval in list(session.current_approvals):

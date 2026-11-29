@@ -211,19 +211,27 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     assert Athlete.query.count()==0
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
     christoph_person = people['WIESMAYER']
-    chosen = next(request for request in christoph if request['roomType'] == 'No room')
+    requirement = 'REQUIRED' if first == 'FS' else 'NO_ROOM'
+    chosen = next(request for request in christoph if request['roomType'] == ('Single' if requirement == 'REQUIRED' else 'No room'))
     staged = app.test_client().patch(
         f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{christoph_person['matchKey']}?view=workspace",
         json={'versionId': joint.json['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
-              'accommodationRequirement': 'NO_ROOM'},
+              'accommodationRequirement': requirement},
     )
     assert staged.status_code == 200, staged.json
     refreshed = staged.json['preview']
     corrected = next(person for person in refreshed['people'] if person['matchKey'] == christoph_person['matchKey'])
-    assert corrected['accommodationRequirement'] == 'NO_ROOM'
-    assert any(request['family'] == chosen['family'] and request['roomType'] == 'No room'
+    assert corrected['accommodationRequirement'] == requirement
+    assert any(request['family'] == chosen['family'] and request['roomType'] == chosen['roomType']
                for request in corrected['reportedAccommodationRequests'])
     assert any(issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for issue in refreshed['errors'])
+    assert corrected['accommodationRequirementSource'] == 'MANUAL'
+    assert not any(issue.get('details', {}).get('personKey') == christoph_person['matchKey']
+                   and issue['code'] == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT' for issue in refreshed['errors'])
+    decision = ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
+    assert json.loads(decision.description)['new']['accommodationRequirement'] == requirement
+    if requirement == christoph_person['accommodationRequirement']:
+        assert decision.title == 'Unterkunftsbedarf ausdrücklich bestätigt'
     assert RoomBooking.query.count() == 0
     # Re-upload reuses consent even when the original byte hash is already known.
     again=aut_upload(owner,aut_files[second]);assert again.status_code==200
