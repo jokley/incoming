@@ -154,7 +154,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     const requested = fisAccommodationRequirement(request);
     const current = person.accommodationRequirement ?? 'REQUIRED';
     const canSetNeed = !stayBlocked && current !== 'UNRESOLVED';
-    const needsDecision = requested && (requested !== current || needIssue);
+    const sharedNeedIssue = blockers.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+      && findingField(issue) === 'Unterkunftsbedarf');
+    const needsDecision = requested && (requested !== current || needIssue || sharedNeedIssue);
     const changes: OperativeAccommodationChanges = {};
     let notice = '';
     if (needsDecision && canSetNeed) {

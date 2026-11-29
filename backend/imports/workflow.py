@@ -177,6 +177,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     imported=imported_submission_ids(versions[0].session)
     prior_unresolved_keys = None
     prior_deferred_commands = {}
+    prior_requirement_decisions = {}
 
     def unchanged_unresolved_keys():
         # Only a previously imported joint snapshot can establish that these
@@ -196,8 +197,10 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 break
             prior_deferred_commands.update({key: command for key, command in facts.get('accommodationRequirementOverrides', {}).items()
                                             if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'})
+            prior_requirement_decisions.update({key: command for key, command in facts.get('accommodationRequirementOverrides', {}).items()
+                                                if command.get('sharedRequirementDecision')})
             keys.update(p['matchKey'] for p in facts.get('people', []) if p.get('unresolvedSourceAccommodation'))
-            if keys or prior_deferred_commands:
+            if keys or prior_deferred_commands or prior_requirement_decisions:
                 break
         return keys
 
@@ -482,6 +485,17 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 if existing and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing):
                     commands[key] = {**prior_deferred_commands[key], 'base': requirement_projection(existing),
                                      'sharedDeferralReplay': True}
+        from .shared_accommodation import is_shared_requirement_conflict
+        reviewed_keys = {issue['details']['personKey'] for issue in shared_issues if is_shared_requirement_conflict(issue)}
+        for person in people:
+            key = person['matchKey']
+            if key not in reviewed_keys or key in commands or key not in prior_requirement_decisions:
+                continue
+            existing = _find_existing_athlete(person, context.athlete_maps)
+            prior = prior_requirement_decisions[key]
+            if (existing and existing.accommodation_requirement_source == 'MANUAL'
+                    and existing.accommodation_requirement == prior['requirement']):
+                commands[key] = {**prior, 'base': requirement_projection(existing)}
     result['submissionSources']={(s.get('replacementScope') or {})['family']:v.id for v,s in sources}
     result['submissionSourceDigests']={str(v.id):digest(json.loads(v.preview_json)) for v,_ in sources}
     result['replacementScope']={'kind':'SPORT_FAMILY','families':sorted(result['submissionSources'])}
@@ -507,10 +521,14 @@ def require_submission_consistency(session, preview):
             allow_unresolved=bool(preview.get('submissionSources')))
         deferred = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
                     if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
+        from .shared_accommodation import is_shared_requirement_conflict
+        reviewed = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
+                    if command.get('sharedRequirementDecision')}
         conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'}
                    and not (preview.get('submissionSources') == merged.get('submissionSources')
                             and e in merged.get('sharedAccommodationIssues', [])
-                            and (e.get('details') or {}).get('personKey') in deferred)]
+                            and ((e.get('details') or {}).get('personKey') in deferred
+                                 or (is_shared_requirement_conflict(e) and e['details']['personKey'] in reviewed)))]
         if conflicts:raise ImportValidationError(conflicts[0]['code'],conflicts[0]['message'],details={'issues':conflicts})
 
 

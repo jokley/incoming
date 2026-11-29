@@ -2133,10 +2133,17 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + operative_issues + single_room_context_errors(people, rooms))
     if 'sharedAccommodationIssues' in preview:
+        from imports.shared_accommodation import is_shared_requirement_conflict
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
-        preview['errors'].extend(e for e in shared_issues
-                                 if (e.get('details') or {}).get('personKey') not in shared_keys)
+        for issue in shared_issues:
+            key = (issue.get('details') or {}).get('personKey')
+            if key in shared_keys:
+                continue
+            command = commands.get(key, {})
+            if command.get('sharedRequirementDecision') and is_shared_requirement_conflict(issue):
+                continue
+            preview['errors'].append(issue)
     preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
     shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
                         if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}
