@@ -100,8 +100,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const blockers = findings.filter(issue => issue.kind === 'error' && issue.personKeys.includes(person.matchKey));
   const blocked = blockers.length > 0;
   const stayBlocked = blockers.some(issue => issue.category === 'stay');
-  const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'
-    || (issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT' && findingField(issue) === 'Unterkunftsbedarf'));
+  const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT');
   const stagedOpen = !person.existingAthleteId && person.accommodationRequirement === 'UNRESOLVED'
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
   const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
@@ -155,7 +154,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     const requested = fisAccommodationRequirement(request);
     const current = person.accommodationRequirement ?? 'REQUIRED';
     const canSetNeed = !stayBlocked && current !== 'UNRESOLVED';
-    const needsDecision = requested && (requested !== current || needIssue);
+    const sharedNeedIssue = blockers.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+      && findingField(issue) === 'Unterkunftsbedarf');
+    const needsDecision = requested && (requested !== current || needIssue || sharedNeedIssue);
     const changes: OperativeAccommodationChanges = {};
     let notice = '';
     if (needsDecision && canSetNeed) {
