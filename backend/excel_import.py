@@ -2039,7 +2039,41 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         _, mapping = revalidate_confirmation_event(preview.get('eventId'), people, validate_codes=False)
     for person in people:
         resolve_saved_quota_memberships(person, mapping, read_context=read_context)
-    requirement_issues = apply_preview_requirements(people, rooms, preview.get('accommodationRequirementOverrides'), read_context=read_context)
+    from accommodation_requirements import (can_defer_imported_requirement, requirement_projection,
+                                            shared_deferral_participants)
+    commands = preview.get('accommodationRequirementOverrides', {})
+    shared_keys = {key for key, command in commands.items()
+                   if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
+    effective_commands = commands
+    affected = set()
+    if shared_keys:
+        people_by_key = {p['matchKey']: p for p in people}
+        effective_commands = dict(commands)
+        for owner in sorted(shared_keys):
+            for key in sorted(shared_deferral_participants(rooms, owner)):
+                person = people_by_key.get(key)
+                existing = _find_existing_athlete(person, read_context.athlete_maps) if person else None
+                replay = (commands[owner].get('sharedDeferralReplay') and existing is not None
+                          and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing)
+                          and (existing.arrival_date, existing.departure_date) ==
+                          ((None, None) if key in shared_keys else (parse_date(person.get('arrivalDate')), parse_date(person.get('departureDate')))))
+                if (person is None or not (person.get('fisCode') or person.get('competitorId'))
+                        or (existing is not None and not replay)
+                        or (key not in shared_keys and key in commands and commands[key].get('requirement') is not None)):
+                    raise ImportValidationError('ACCOMMODATION_DEFERRAL_UNSAFE',
+                        'Mindestens eine betroffene Person oder Partnerzuordnung benötigt eine getrennte Prüfung.')
+                if key not in shared_keys:
+                    affected.add(key)
+                    effective_commands[key] = {'requirement': 'UNRESOLVED', 'base': requirement_projection(existing),
+                                               'sharedDeferralReplay': bool(replay)}
+    if shared_keys or preview.get('hasSharedDeferralPartners'):
+        for person in people:
+            if person['matchKey'] in affected:
+                person.setdefault('sharedDeferralRoomWish', {k: person.get(k) for k in ('roomType', 'sharedWithName')})
+            else:
+                person.update(person.pop('sharedDeferralRoomWish', {}))
+        preview['hasSharedDeferralPartners'] = bool(affected)
+    requirement_issues = apply_preview_requirements(people, rooms, effective_commands, read_context=read_context)
     apply_preview_rates(people, preview.get('accommodationRateOverrides'), read_context=read_context)
     apply_single_room_quota_exemptions(
         people, preview.get('singleRoomQuotaExemptOverrides', {}), preview.get('eventId'),
@@ -2080,6 +2114,11 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         if not e.get('code', '').startswith(('ENTRY_QUOTA_GENDER_', 'ENTRY_WSC_MEMBERSHIP', 'ENTRY_WSC_SOURCE_', 'ENTRY_SINGLE_ROOM_CONTEXT_', 'ACCOMMODATION_REQUIREMENT_'))]
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + single_room_context_errors(people, rooms))
+    if 'sharedAccommodationIssues' in preview:
+        shared_issues = preview['sharedAccommodationIssues']
+        preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
+        preview['errors'].extend(e for e in shared_issues
+                                 if (e.get('details') or {}).get('personKey') not in shared_keys)
     preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
     shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
                         if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}

@@ -3,7 +3,7 @@ import {FisDeviationBadge,fisDeviationLabel} from './AccommodationRequirementFie
 import {requirementLabel} from '../services/accommodationRequirement';
 import type {FisImportPreview,FisImportPreviewPerson} from '../types';
 import type {ImportSession} from '../data/importSessions';
-import {familyLabel,findingFamilies,findingNextStep,sourceComparison,type ImportFinding} from '../services/importFindings';
+import {familyLabel,findingFamilies,findingNextStep,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {ContentCard,OpsButton,SectionHeader,StatusChip} from '../design-system';
 
 export function FindingEvidence({finding,preview,session}:{finding:ImportFinding;preview:FisImportPreview;session?:ImportSession}){
@@ -25,6 +25,19 @@ export function ImportClarifications({familyScoped=false,visiblePeople,preview,s
  const deviations=useMemo(()=>Array.from(visiblePeople??preview.people, person=>({
    person, requirement:Boolean(fisDeviationLabel(person,'requirement')), rate:Boolean(fisDeviationLabel(person,'rate')),
  })).filter(({requirement,rate})=>requirement||rate),[preview.people,visiblePeople]);
+ const personErrors = useMemo(() => {
+  const byPerson = new Map<string, ImportFinding[]>();
+  for (const finding of findings) {
+   if (finding.kind !== 'error') continue;
+   for (const key of finding.personKeys) {
+    const rows = byPerson.get(key) ?? [];
+    rows.push(finding);
+    byPerson.set(key, rows);
+   }
+  }
+  const byKey = new Map(preview.people.map(person => [person.matchKey, person]));
+  return [...byPerson].map(([key, errors]) => ({key, errors, person: byKey.get(key)}));
+ }, [findings, preview.people]);
  const pending=session.approvals.filter(a=>a.decision==='PENDING');
  const questions=session.nationClarifications?.items.filter(i=>i.state==='OPEN')??[];
  const groups=[['Importfehler',findings.filter(i=>i.kind==='error')],['Klärungsbedarf',findings.filter(i=>i.kind==='clarification')],['Informative Hinweise',findings.filter(i=>i.kind==='info')]] as const;
@@ -35,7 +48,16 @@ export function ImportClarifications({familyScoped=false,visiblePeople,preview,s
   {!findings.length&&!pending.length&&!questions.length&&<p className="text-sm text-[var(--ops-success)]">Keine offenen Befunde {familyScoped?'in dieser Ansicht.':'in diesem Prüfstand.'}</p>}
   {groups.filter(([,items])=>items.length).map(([title,items])=><details key={title} open={title==='Importfehler'} className="rounded border border-[var(--ops-border)] p-2">
    <summary className="cursor-pointer font-bold">{title} ({items.length})</summary>
-   <div className="mt-2 space-y-2">{items.map(f=><details key={f.id} data-finding-code={f.code} data-finding-kind={f.kind} className="rounded border border-[var(--ops-divider)] p-2 text-sm [overflow-wrap:anywhere]">
+   <div className="mt-2 space-y-2">
+    {title==='Importfehler'&&personErrors.map(({key,errors,person})=>person&&<div key={key} className="rounded border border-[var(--ops-border)] p-2 text-sm">
+      <button type="button" className="font-bold text-[var(--ops-primary)] underline" onClick={()=>onPerson(key)}>{person.firstname} {person.lastname}</button>
+      <span className="ml-2 text-[var(--ops-error)]">Prüfen: {[...new Set(errors.map(findingField))].join(', ')}</span>
+      <details className="mt-1"><summary className="cursor-pointer text-xs">Befunde und Quellen</summary>
+        {errors.map(finding=><div key={finding.id} data-finding-kind={finding.kind} data-finding-code={finding.code} className="mt-2 text-sm"><p>{finding.message}</p><FindingEvidence finding={finding} preview={preview} session={session}/></div>)}
+        <OpsButton disabled={!canWrite} onClick={()=>onQuestion([key])}>Rückfrage dokumentieren</OpsButton>
+      </details>
+    </div>)}
+    {items.filter(f=>f.kind!=='error'||!f.personKeys.length).map(f=><details key={f.id} data-finding-code={f.code} data-finding-kind={f.kind} className="rounded border border-[var(--ops-divider)] p-2 text-sm [overflow-wrap:anywhere]">
     <summary className="cursor-pointer"><StatusChip tone={f.kind==='error'?'error':f.kind==='clarification'?'warning':'info'}>{f.kind==='error'?'Blockierend':f.kind==='clarification'?'Klären':'Informativ'}</StatusChip> <strong>{f.message}</strong><span className="mt-1 block">{f.personKeys.length?f.personKeys.map(key=>{const p=preview.people.find(p=>p.matchKey===key);return p?<button key={key} type="button" className="mr-3 text-left font-bold text-[var(--ops-primary)] underline" onClick={e=>{e.preventDefault();e.stopPropagation();onPerson(key);}}>{p.firstname} {p.lastname}</button>:null;}):'Nationsmeldung / Quelldaten'}</span></summary>
     <div className="mt-2 space-y-2">
      <p className="text-xs text-[var(--ops-text-muted)]">{findingFamilies(f,preview,session).join(' / ')||f.source||'Aktueller Prüfstand'}{f.row?` · Zeile ${f.row}`:''} · {f.code}</p>

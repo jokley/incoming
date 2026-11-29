@@ -852,3 +852,36 @@ def test_joint_import_blocks_changed_protected_stay(owner):
     assert response.status_code == 409
     assert protected_housing_snapshot(person_id) == before
     assert len(db.session.get(Athlete, person_id).competitions) == 1
+
+
+def test_explicit_shared_stay_deferral_imports_one_person_without_fabricating_dates(owner):
+    _, b, _ = paired(owner, left=staff('SB', arrival='16.03.2027', departure='21.03.2027'),
+                     right=staff('FS', arrival='09.03.2027', departure='15.03.2027'))
+    joint = compose(b, owner)
+    assert joint.status_code == 200
+    session = joint.json
+    preview = session['preview']
+    key = preview['people'][0]['matchKey']
+    api = app.test_client()
+    endpoint = f"/api/import/sessions/{session['id']}/accommodation-requirements/{key}"
+    command = {'versionId': session['currentVersionId'], 'accommodationRequirement': 'UNRESOLVED'}
+    saved = api.patch(endpoint, json={**command, 'planDigest': preview['changePlan']['digest']})
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    assert saved.json['preview']['people'][0]['arrivalDate'] is None
+    reset = api.patch(endpoint, json={**command, 'accommodationRequirement': None,
+                                      'planDigest': saved.json['preview']['changePlan']['digest']})
+    assert reset.status_code == 200, reset.json
+    assert any(i['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for i in reset.json['preview']['errors'])
+    saved = api.patch(endpoint, json={**command, 'planDigest': reset.json['preview']['changePlan']['digest']})
+    assert saved.status_code == 200, saved.json
+    run({'session': saved.json}, owner)
+    person = Athlete.query.one()
+    assert person.accommodation_requirement == 'UNRESOLVED'
+    assert person.arrival_date is None and person.departure_date is None
+    assert person.shared_with_name is None and not person.room_booking_memberships
+    repeated = compose({'session': saved.json}, owner)
+    assert repeated.status_code == 200, repeated.json
+    assert not repeated.json['preview']['errors']
+    run({'session': repeated.json}, owner)
+    assert Athlete.query.count() == 1
