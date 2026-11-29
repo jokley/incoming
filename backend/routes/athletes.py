@@ -336,7 +336,7 @@ def get_athlete(athlete_id):
         reported = {str(row[field]) for row in data['reportedAccommodationRequests'] if row.get(field)}
         if reported and reported != {str(data.get(field))}:
             deviations[field] = {'source': ' / '.join(sorted(reported)),
-                                 'reviewRequired': bool(decision['source'] and reported != {decision['source']})}
+                                 'reviewRequired': bool(decision.get('legacy') or (decision['source'] and reported != {decision['source']}))}
     if deviations:
         data['operativeAccommodationDeviations'] = deviations
     return jsonify(data)

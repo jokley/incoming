@@ -509,3 +509,43 @@ def test_athlete_room_type_uses_quota_and_does_not_auto_approve(state, athlete_s
     assert blocked.json['field'] == 'roomType'
     assert athlete.room_type == 'Single'
     assert athlete.single_room_status == 'APPROVED_EXTRA'
+
+
+def test_room_type_only_does_not_extend_room_list_stay():
+    from accommodation_requirements import apply_operative_accommodation
+    from imports.identity import _build_existing_athlete_maps
+
+    person = {'matchKey': 'solo', 'arrivalDate': date(2027, 3, 5), 'departureDate': date(2027, 3, 20),
+              'roomType': 'Double', 'accommodationRequirement': 'REQUIRED'}
+    room = {'person1Key': 'solo', 'roomType': 'Double',
+            'checkInDate': date(2027, 3, 9), 'checkOutDate': date(2027, 3, 17)}
+    preview = {'operativeAccommodationOverrides': {'solo': {
+        'roomType': {'new': 'Single', 'source': 'Double'},
+    }}}
+    context = SimpleNamespace(operative_accommodation={}, athlete_maps=_build_existing_athlete_maps([], event_id=1))
+    operative, issues = apply_operative_accommodation(preview, [person], [room], context)
+    assert issues == []
+    assert operative == [{**room, 'roomType': 'Single'}]
+    assert room['roomType'] == 'Double'
+
+
+def test_existing_operative_date_audit_requires_matching_event_and_live_value(state):
+    from accommodation_scope import event_audit_refs
+    from imports.read_context import load_operative_accommodation
+
+    _, people, _, _ = state
+    accepted, stale, foreign = people
+    for athlete, date_value, owner in (
+        (accepted, '2027-03-14', accepted.event_id),
+        (stale, '2027-03-15', stale.event_id),
+        (foreign, '2027-03-14', foreign.event_id + 1),
+    ):
+        db.session.add(AuditEvent(username='reviewer', action='update', entity_type='athletes',
+            entity_id=str(athlete.id), category='Stammdaten', request_id=f'legacy-{athlete.id}',
+            method='PATCH', path=f'/api/athletes/{athlete.id}', changes_json=json.dumps({'arrivalDate': date_value}),
+            entity_refs_json=event_audit_refs({'personId': str(athlete.id)}, owner=owner)))
+    db.session.flush()
+
+    assert load_operative_accommodation(people) == {
+        accepted.id: {'arrivalDate': {'new': '2027-03-14', 'source': None, 'legacy': True}},
+    }

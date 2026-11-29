@@ -66,23 +66,48 @@ class ImportReadContext:
 
 
 def load_operative_accommodation(athletes):
-    from accommodation_requirements import OPERATIVE_AUDIT_CATEGORY
+    from sqlalchemy import and_, or_
+    from accommodation_requirements import OPERATIVE_AUDIT_CATEGORY, OPERATIVE_FIELDS, operative_value
     from models import AuditEvent
+
     ids = {str(athlete.id): athlete for athlete in athletes}
     if not ids:
         return {}
-    result = {}
-    records = AuditEvent.query.with_entities(AuditEvent.entity_id, AuditEvent.changes_json).filter(
-        AuditEvent.category == OPERATIVE_AUDIT_CATEGORY, AuditEvent.entity_type == 'athletes',
-        AuditEvent.entity_id.in_(ids)).order_by(AuditEvent.id)
-    for entity_id, changes in records:
+    recorded, historical = {}, {}
+    records = AuditEvent.query.with_entities(AuditEvent.entity_id, AuditEvent.changes_json,
+        AuditEvent.category, AuditEvent.entity_refs_json).filter(
+        AuditEvent.entity_type == 'athletes', AuditEvent.entity_id.in_(ids),
+        or_(AuditEvent.category == OPERATIVE_AUDIT_CATEGORY,
+            and_(AuditEvent.category == 'Stammdaten', AuditEvent.method.in_(('PUT', 'PATCH')),
+                 or_(*(AuditEvent.changes_json.contains(f'"{key}"')
+                       for key in (*OPERATIVE_FIELDS, 'returnToFis')))))).order_by(AuditEvent.id)
+    for entity_id, changes, category, references in records:
         record = json.loads(changes)
         athlete = ids[entity_id]
-        if record.get('eventId') == athlete.event_id:
-            fields = result.setdefault(athlete.id, {})
-            for key, value in record['operativeAccommodation'].items():
-                if value.get('released'):
-                    fields.pop(key, None)
-                else:
-                    fields[key] = value
+        if category == OPERATIVE_AUDIT_CATEGORY:
+            if record.get('eventId') == athlete.event_id:
+                recorded.setdefault(athlete.id, {}).update(record['operativeAccommodation'])
+            continue
+        refs = json.loads(references or '{}')
+        if refs.get('_scope') != 'OPERATIONAL_EVENT' or str(refs.get('championshipEventId')) != str(athlete.event_id):
+            continue
+        fields = historical.setdefault(athlete.id, {})
+        for key in OPERATIVE_FIELDS:
+            if key in record:
+                fields[key] = record[key]
+        if record.get('returnToFis'):
+            fields.pop('roomType', None)
+
+    result = {}
+    for athlete in ids.values():
+        explicit = recorded.get(athlete.id, {})
+        fields = {key: value for key, value in explicit.items() if not value.get('released')}
+        for key, raw in historical.get(athlete.id, {}).items():
+            # A legacy PATCH is reliable only when its event and the current
+            # value still match. Its original FIS comparison may be unavailable.
+            value = operative_value(key, raw)
+            if key not in explicit and value is not None and value == operative_value(key, getattr(athlete, OPERATIVE_FIELDS[key])):
+                fields[key] = {'new': str(value), 'source': None, 'legacy': True}
+        if fields:
+            result[athlete.id] = fields
     return result

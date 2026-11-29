@@ -339,7 +339,7 @@ def record_operative_accommodation(athlete, changes, username, *, revision=None,
             entity_type='athletes', entity_id=str(athlete.id), category=OPERATIVE_AUDIT_CATEGORY,
             activity='Operative Unterkunftsdaten geändert', request_id=str(uuid4()), method='PATCH',
             path=f'/api/athletes/{athlete.id}', entity_label=f'{athlete.firstname} {athlete.lastname}',
-            entity_refs_json=event_audit_refs({'athleteId': str(athlete.id)}, owner=athlete.event_id),
+            entity_refs_json=event_audit_refs({'personId': str(athlete.id)}, owner=athlete.event_id),
             changes_json=json.dumps({'eventId': athlete.event_id, 'revisionId': revision,
                 'reason': reason, 'operativeAccommodation': changes}, default=str, ensure_ascii=False)))
 
@@ -378,8 +378,8 @@ def apply_operative_accommodation(preview, people, rooms, context):
                     value != operative_value(field, item) for item in reported_values):
                 deviations[field] = {'source': ' / '.join(reported_values) or reported,
                     'reviewRequired': (reported_values != decision['sourceEvidence'] if 'sourceEvidence' in decision
-                                       else (decision['source'] is not None and
-                                        operative_value(field, reported) != operative_value(field, decision['source'])))}
+                                       else (bool(decision.get('legacy')) or (decision['source'] is not None and
+                                        operative_value(field, reported) != operative_value(field, decision['source']))))}
         person['operativeAccommodationDeviations'] = deviations
         person['operativeAccommodationFields'] = sorted(values)
         person['_operativeAccommodationOriginal'] = {field: person.get(field) for field in values}
@@ -411,8 +411,21 @@ def apply_operative_accommodation(preview, people, rooms, context):
             person['operativeStayReviewed'] = True
         if len(related) == 1:
             room = related[0]
-            adjusted[id(room)] = {**room, 'checkInDate': start, 'checkOutDate': end,
-                                 'roomType': values.get('roomType', room.get('roomType'))}
+            operative_room = dict(room)
+            if 'arrivalDate' in values:
+                operative_room['checkInDate'] = start
+            if 'departureDate' in values:
+                operative_room['checkOutDate'] = end
+            if 'roomType' in values:
+                operative_room['roomType'] = values['roomType']
+            room_start = operative_value('arrivalDate', operative_room.get('checkInDate'))
+            room_end = operative_value('departureDate', operative_room.get('checkOutDate'))
+            if room_start and room_end and room_start >= room_end:
+                issues.append({'code': 'OPERATIVE_ACCOMMODATION_STAY',
+                    'message': 'Bitte Anreise und Abreise des Zimmerwunschs gemeinsam korrigieren.',
+                    'details': {'personKey': key, 'field': 'departureDate' if 'arrivalDate' in values else 'arrivalDate'}})
+                continue
+            adjusted[id(room)] = operative_room
         elif not related and values.get('roomType'):
             additions.append({'person1Key': key, 'person2Key': None, 'person2Name': None, 'person1Name': f"{person['firstname']} {person['lastname']}",
                               'nationCode': person['nationCode'], 'roomType': values['roomType'],
