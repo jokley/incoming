@@ -2,12 +2,12 @@ import { concreteRoomDemand, excelDemandRecords } from '../services/planningCalc
 import type {AccommodationRequirement, NNPlanningControls} from '../types';
 import {OfficialLinkDialog,type OfficialLinkProposal} from './OfficialLinkDialog';
 import {ImportClarifications} from './ImportClarifications';
-import {importFindings,nextImportCorrectionPerson,personFamilies,sourceFamily} from '../services/importFindings';
+import {importFindings,findingField,nextImportCorrectionPerson,personFamilies,sourceFamily} from '../services/importFindings';
 import { usePermissions } from '../auth/AuthProvider';
 import { NationClarificationDialog } from './NationClarificationDialog';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import {deferredImportPersonKeys,familyImportPlacement,quotaImportPlacement,groupImportItems,personImportPlacement,roomImportPlacement,singleRoomSummary,sportClarifications,importListFilters,personMatchesImportFilter,roomMatchesImportFilter,roomNeedsPartner,personMatchesQuotaFilter,type QuotaPeopleFilter,type ImportListFilter} from '../services/importHints';
-import {ImportPersonDialog,visibleControlIssues,type ImportPersonCorrection} from './ImportControl';
+import {ImportPersonDialog,type ImportPersonCorrection} from './ImportControl';
 import type {ImportControl} from '../types';
 import { useActiveEvent, useActiveEventBlocker } from '../events/ActiveEventProvider';
 import { AccommodationRateProvenance } from './AthleteTariffSelection';
@@ -273,18 +273,6 @@ export function DataImport() {
   const sharedAccommodationBlocked=findings.some(issue=>issue.kind==='error'
     && ['IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code));
   const controlPeople=useMemo(()=>new Map(control?.people.map(person=>[person.personKey,person])),[control]);
-  const visibleIssuesByPerson=useMemo(()=>{
-    const byPerson=new Map<string,ImportControl['issues']>();
-    for (const issue of control?visibleControlIssues(control):[]) {
-      if (issue.kind==='info') continue;
-      for (const key of issue.personKeys) {
-        const issues=byPerson.get(key)??[];
-        issues.push(issue);
-        byPerson.set(key,issues);
-      }
-    }
-    return byPerson;
-  },[control]);
   const peopleByKey=useMemo(()=>new Map(preview?.people.map(person=>[person.matchKey,person])),[preview]);
   const singleRoomKeys=useMemo(()=>new Set(preview?.rooms.filter(room=>room.roomType.toLowerCase()==='single')
     .flatMap(room=>[room.person1Key,room.person2Key])),[preview]);
@@ -355,6 +343,17 @@ export function DataImport() {
   const noDispoKeys = new Set(preview?.people.filter(person => person.accommodationRequirement === 'NO_DISPO').map(person => person.matchKey));
   const deferredHint='Weiterhin vollständig FIS-gemeldet. Außerhalb der Planungsempfehlung bleibt eine Disposition bei Unterkunftsbedarf möglich. Bestehende Buchungen und Wünsche bleiben unverändert.';
   const planningLabel=(key?:string|null)=>key&&deferredKeys.has(key)?<span title={deferredHint} className="mt-1 block text-xs font-normal text-[var(--ops-text-muted)]">{noDispoKeys.has(key) ? 'Nicht disponieren' : 'Außerhalb der Planungsempfehlung'}</span>:null;
+  const blockedFields = useMemo(() => {
+    const fields = new Map<string, Set<string>>();
+    for (const finding of findings) {
+      if (finding.kind !== 'error') continue;
+      for (const key of finding.personKeys) {
+        if (!fields.has(key)) fields.set(key, new Set());
+        fields.get(key)?.add(findingField(finding));
+      }
+    }
+    return fields;
+  }, [findings]);
   const peopleRows = preview?.people.map(p => {
     const status: SingleRoomStatus = p.singleRoomEntitlement === 'APPROVED_EXTRA'
       ? 'APPROVED_EXTRA'
@@ -365,7 +364,7 @@ export function DataImport() {
     const name=`${p.firstname} ${p.lastname}`;
     const personKey=String((p as FisImportPreviewPersonWithKey).matchKey??'');
     const exemption=p.function?.toLowerCase() === 'athlete' ? <button type="button" aria-label={`Weltmeisterstatus ${name}`} aria-pressed={p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION'} disabled={!canEditPreview || p.singleRoomQuotaExemptReason === 'OTHER'} onClick={() => void setPreviewExemption(personKey,p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? '' : 'WORLD_CHAMPION',true)} className="inline-flex items-center gap-1 rounded-md border px-2 py-1"><Crown className={`h-4 w-4 ${p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'text-amber-500 fill-amber-200' : ''}`}/>{p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'Weltmeister' : '—'}</button> : p.singleRoomQuotaExemptReason === 'OTHER' ? 'Historische EZ-Ausnahme' : '—';
-    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)}<p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{visibleIssuesByPerson.get(personKey)?.map((issue,index)=><p key={index} title={`${issue.source??''}${issue.row?` · Zeile ${issue.row}`:''}`} className={`ops-table-wrap mt-1 max-w-xs text-xs ${issue.kind==='error' ? 'text-[var(--ops-error)]' : 'text-[var(--ops-text-muted)]'}`}>{issue.message}</p>)}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <span className="inline-flex items-center gap-1.5">{requirementLabel(p.accommodationRequirement)}<FisDeviationBadge person={p} field="requirement"/></span>, <div><span className="inline-flex items-center gap-1.5">{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<FisDeviationBadge person={p} field="rate"/></span><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
+    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)}<p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{blockedFields.has(personKey) && <span className="block text-xs text-[var(--ops-error)]">Prüfen: {[...(blockedFields.get(personKey) ?? [])].join(', ')}</span>}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <span className="inline-flex items-center gap-1.5">{requirementLabel(p.accommodationRequirement)}<FisDeviationBadge person={p} field="requirement"/></span>, <div><span className="inline-flex items-center gap-1.5">{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<FisDeviationBadge person={p} field="rate"/></span><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
     if(noDispoKeys.has(personKey))deferredRows.add(row);
     return row;
   }) ?? [];
@@ -752,7 +751,7 @@ function DetailDialog({quotaPreview,displayFamily,accommodationCounts,roomDemand
         </div>}
         {['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&preview&&<div className="space-y-3"><div className="flex flex-wrap gap-3"><label className="text-sm">Person suchen<input value={search} onChange={e=>onSearch(e.target.value)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2"/></label><label className="text-sm">Anzeigen<select value={personFilter} onChange={e=>onFilter(e.target.value as ImportListFilter)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2">{Object.entries(importListFilters).map(([key,label])=><option key={key} value={key}>{key==='all'&&detail?.title==='Personen der Importvorschau'?'Alle Personen':label}</option>)}</select></label></div></div>}
         {detail?.title==='Personen der Importvorschau'&&uncheckable.length>0&&<button type="button" className="my-2 text-left text-sm text-[var(--ops-warning)]" onClick={()=>{onQuotaPeople(null);onSearch('');onFilter('stayUnclear');}}>{uncheckable.length} Aufenthalte nicht prüfbar · {unavailableLabel}</button>}
-        {personFilter==='error'&&preview&&['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&<ul className="space-y-1 text-sm text-[var(--ops-error)]">{preview.errors.filter(i=>i.code.startsWith('ROOM_')===(detail?.title==='Zimmer der Importvorschau')).map((issue,index)=><li key={index}>{issue.message}</li>)}</ul>}
+        {personFilter==='error'&&preview&&detail?.title==='Zimmer der Importvorschau'&&<ul className="space-y-1 text-sm text-[var(--ops-error)]">{preview.errors.filter(i=>i.code.startsWith('ROOM_')).map((issue,index)=><li key={index}>{issue.message}</li>)}</ul>}
         {detail?.title==='Personen der Importvorschau'&&quotaPeopleFilter&&<div className="mb-2 flex flex-wrap items-center gap-2 text-sm" aria-label="Quoten-Personenfilter"><strong>{quotaPeopleFilter.role==='officials'?'Officials':quotaPeopleFilter.role==='athletes'?'Athleten':'Personen'}{quotaPeopleFilter.nation?` · ${quotaPeopleFilter.nation}`:''}{quotaPeopleFilter.group?` · ${quotaPeopleFilter.group}`:''}{quotaPeopleFilter.multipleGroups?' · Mehrere Event Groups':''}{quotaPeopleFilter.competition?` · ${quotaPeopleFilter.competition}`:''}{quotaPeopleFilter.family?` · ${quotaPeopleFilter.family}`:''}{quotaPeopleFilter.gender?` · ${quotaPeopleFilter.gender==='M'?'Männer':'Frauen'}`:''}</strong><button type="button" className="text-[var(--ops-primary)] underline" onClick={()=>onQuotaPeople(null)}>Filter aufheben</button></div>}
         <div className="space-y-6">{(['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')?[]:detail?.issues)?.map((issue,i)=><IssueRecord key={`${issue.code}-${i}`} issue={issue} isInformation={!preview?.errors.some(e=>e.code===issue.code)&&!control?.issues.some(i=>i.code===issue.code&&i.kind==='clarification')} isDecision={!preview?.errors.some(e=>e.code===issue.code)&&Boolean(control?.issues.some(i=>i.code===issue.code&&i.kind==='clarification'))}/>)}</div>
         {hasDeferredPeople&&['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">„Nicht disponieren“ kennzeichnet den ausdrücklich ausgeschlossenen Unterkunftsbedarf. Die Planungsempfehlung wird separat angezeigt.</p>}

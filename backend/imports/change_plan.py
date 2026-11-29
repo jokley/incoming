@@ -81,7 +81,7 @@ def state(event_id, nation):
 
 
 def input_fingerprint(preview):
-    return digest({**{k:preview[k] for k in ('replacementScope','submissionSources','submissionSourceDigests','reviewSourceVersionId','evaluationPeople','cancelledPeople') if k in preview}, **{k:preview.get(k) for k in ('people','rooms','entriesColumns','roomColumns',
+    return digest({**{k:preview[k] for k in ('replacementScope','submissionSources','submissionSourceDigests','sharedAccommodationIssues','reviewSourceVersionId','evaluationPeople','cancelledPeople') if k in preview}, **{k:preview.get(k) for k in ('people','rooms','entriesColumns','roomColumns',
         'quotaRulesDigest','quotaRulesRevision','quotaRulesSnapshot','athleteQuotaChecks','roomListHasNoData','accommodationRateOverrides','accommodationRequirementOverrides',
         'singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions','carriedSingleRoomQuotaExemptKeys')}})
 

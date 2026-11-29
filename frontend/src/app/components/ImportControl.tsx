@@ -12,7 +12,7 @@ import type {ImportSession} from '../data/importSessions';
 import {ContentCard,EnterpriseDialog,EnterpriseDialogActions,OpsButton,SectionHeader} from '../design-system';
 import {disciplineDisplayName,sportAreaLabel} from '../services/competitionPresentation';
 import {stayWindowNights} from '../services/stayWindow';
-import {importFindings,sourceComparison,type ImportFinding} from '../services/importFindings';
+import {importFindings,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {AccommodationRateField} from './AccommodationRate';
 
 export const visibleControlIssues=(control:ImportControl)=>control.issues.filter(issue=>issue.code!=='MULTIPLE_MEMBERSHIPS');
@@ -35,9 +35,11 @@ export function PersonControlDetails({person, preview, control, findings, requir
   }).filter(Boolean))];
   const issues = (findings ?? importFindings(preview, control))
     .filter(issue => issue.kind !== 'info' && issue.personKeys.includes(person.matchKey));
-  const requirementIssues = issues.filter(issue => issue.code.startsWith('ACCOMMODATION_REQUIREMENT_') && issue.category !== 'stay');
+  const requirementIssues = issues.filter(issue => findingField(issue) === 'Unterkunftsbedarf');
+  const partnerIssues = issues.filter(issue => findingField(issue) === 'Zimmerpartner');
+  const typeIssues = issues.filter(issue => findingField(issue) === 'Zimmertyp');
   const stayIssues = issues.filter(issue => issue.category === 'stay');
-  const otherIssues = issues.filter(issue => !requirementIssues.includes(issue) && !stayIssues.includes(issue));
+  const otherIssues = issues.filter(issue => !requirementIssues.includes(issue) && !stayIssues.includes(issue) && !partnerIssues.includes(issue) && !typeIssues.includes(issue));
   const messages = (items: ImportFinding[]) => [...new Set(items.map(item => item.code === 'IMPORT_SHARED_STAY_SECTIONS'
     ? 'Die Meldungen enthalten getrennte Aufenthalte. Diese können hier noch nicht gemeinsam korrigiert werden.'
     : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
@@ -51,13 +53,16 @@ export function PersonControlDetails({person, preview, control, findings, requir
         <Fact label="Anreise">{value(person.arrivalDate)}</Fact>
         <Fact label="Abreise">{value(person.departureDate)}</Fact>
       </dl>
-      {messages(stayIssues)}
+      {stayIssues.some(i=>i.code==='IMPORT_SHARED_STAY_SECTIONS')
+        ? <p className="text-sm text-[var(--ops-error)]">Die Meldungen nennen getrennte Aufenthalte. Unterkunft offen übernehmen, bis der Zeitraum geklärt ist.</p>
+        : messages(stayIssues)}
       {stayIssues.length === 0 && stayWindowText(row?.stayWindow) && <p className="text-sm" title={stayWindowDetails(row?.stayWindow)}>{stayWindowText(row?.stayWindow)} {stayWindowNights(row?.stayWindow)}</p>}
       {requirement ?? <dl><Fact label="Unterkunftsbedarf">{requirementLabel(person.accommodationRequirement)} <FisDeviationBadge person={person} field="requirement"/></Fact></dl>}
       {messages(requirementIssues)}
       <dl className="grid gap-2 sm:grid-cols-2">
-        <Fact label="Zimmertyp">{value(person.roomType)}</Fact>
-        <Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}</Fact>
+        <Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact>
+        <Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
+          ? <p className="text-sm text-[var(--ops-error)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact>
       </dl>
       {messages(otherIssues)}
     </section>
@@ -67,6 +72,7 @@ export function PersonControlDetails({person, preview, control, findings, requir
       <p className="mt-2">Entries List · {person.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${person.rowNumber}`}</p>
       <p>{value(source?.roomType ?? person.roomType)} · {value(source?.arrivalDate ?? person.arrivalDate)} – {value(source?.departureDate ?? person.departureDate)}</p>
       {rooms.map((room, index) => <p key={index}>Room List · {room.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${room.rowNumber}`} · {room.roomType} · {value(room.checkInDate)} – {value(room.checkOutDate)} · {value(room.sharedWithRawName)}</p>)}
+      {issues.filter(issue=>issue.kind==='error').map(issue=><p key={issue.id}>{issue.message}</p>)}
       {issues.flatMap(issue => sourceComparison(issue, preview)).map((entry, index) =>
         <p key={index}>{entry.family} · Zeile {entry.row ?? '–'} · {entry.requirement} · {entry.arrival} – {entry.departure}</p>)}
       <p>EZ-Status · {entitlement(person.singleRoomEntitlement)}{person.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' && ' · Weltmeister-EZ-Ausnahme'}</p>
@@ -91,7 +97,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
   const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
     && blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT', 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS',
-      'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code));
+      'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code) || Boolean(person.confirmedOfficialLinkId && preview.submissionSources
+        && ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code)));
   const canSave = canWrite && !busy && correction !== null;
   const requirement = correction?.field === 'requirement' && correction.value
     ? {...person, accommodationRequirement: correction.value} : person;
@@ -137,7 +144,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         </OpsButton>}
         {canDefer && <OpsButton disabled={!canWrite || correction?.field === 'rate'}
           onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>Unterkunft offen übernehmen</OpsButton>}
-        {correction?.field === 'requirement' && correction.value === 'UNRESOLVED' && <p className="text-sm text-[var(--ops-warning)]">Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.</p>}
+        {correction?.field === 'requirement' && correction.value === 'UNRESOLVED' && <p className="text-sm text-[var(--ops-warning)]">Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.{person.confirmedOfficialLinkId && preview.submissionSources && ' Betroffene Zimmerpartner bleiben ebenfalls offen.'}</p>}
         {correction?.field === 'requirement' && correction.value === null && <p className="text-sm">Beim Speichern wird der Quellwert erneut geprüft.</p>}
         {error && correction?.field === 'requirement' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}

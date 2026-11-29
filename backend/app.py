@@ -2497,6 +2497,8 @@ def _current_session_preview(session, *, read_context=None):
             # person state rather than replaying an obsolete manual override.
             preview.pop('accommodationRateOverrides', None)
             preview.pop('accommodationRequirementOverrides', None)
+            preview.pop('sharedAccommodationIssues', None)
+            preview.pop('hasSharedDeferralPartners', None)
             for person in preview.get('people', []):
                 person.pop('unresolvedSourceAccommodation', None)
             preview['carriedSingleRoomQuotaExemptKeys'] = list(preview.get('singleRoomQuotaExemptOverrides', {}))
@@ -2641,20 +2643,26 @@ def stage_accommodation_requirement(session_id, person_key):
     overrides = preview.setdefault('accommodationRequirementOverrides', {})
     previous = overrides.get(person_key, {})
     requested = data['accommodationRequirement']
+    shared_deferral = (requested == 'UNRESOLVED' and target.get('confirmedOfficialLinkId')
+                       and preview.get('submissionSources') and any(
+                           (issue.get('details') or {}).get('personKey') == person_key
+                           for issue in preview.get('sharedAccommodationIssues', [])))
     if requested == 'UNRESOLVED':
         from accommodation_requirements import DEFERABLE_REQUIREMENT_ERRORS
         if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                 or not (data.get('versionId') and data.get('planDigest'))
-                or not any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                or not (shared_deferral or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                            and (issue.get('details') or {}).get('personKey') == person_key
-                           for issue in preview.get('errors', []))):
+                           for issue in preview.get('errors', [])))):
             return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
                            message='Dieser Fall braucht eine getrennte Prüfung und kann hier nicht zurückgestellt werden.'), 409
     if requested is None and previous.get('requirement') == 'NO_DISPO':
         requested = previous.get('beforeNoDispo')
     override = {'requirement': requested, 'base': requirement_projection(existing)}
     if requested == 'UNRESOLVED':
-        override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName')}
+        override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')}
+        if shared_deferral:
+            override['sharedDeferral'] = True
     if requested == 'NO_DISPO':
         override['beforeNoDispo'] = (previous.get('beforeNoDispo') if previous.get('requirement') == 'NO_DISPO'
                                      else previous.get('requirement'))

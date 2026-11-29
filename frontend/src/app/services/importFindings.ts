@@ -6,6 +6,19 @@ export interface ImportFinding {
  category:'technical'|'accommodation'|'stay';details?:Record<string,unknown>;source?:string;row?:number;
 }
 const category=(code:string):ImportFinding['category']=>/STAY|ARRIVAL|DEPARTURE/.test(code)?'stay':/ROOM|ACCOMMODATION|PARTNER/.test(code)?'accommodation':'technical';
+export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 'details'>) {
+ if (finding.category === 'stay') return 'Aufenthalt';
+ if (finding.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT') {
+  const fields = finding.details?.fields;
+  if (Array.isArray(fields) && fields.includes('accommodationRequirement')) return 'Unterkunftsbedarf';
+  if (Array.isArray(fields) && fields.includes('roomType')) return 'Zimmertyp';
+  return 'Zimmerpartner';
+ }
+ if (finding.code.startsWith('ACCOMMODATION_REQUIREMENT_')) return 'Unterkunftsbedarf';
+ if (finding.code.includes('PARTNER')) return 'Zimmerpartner';
+ return finding.category === 'accommodation' ? 'Unterkunft' : 'Meldedaten';
+}
+
 const stable=(value:unknown):string=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
 const versionOf=(details?:Record<string,unknown>)=>details?.sourceVersionId==null?null:String(details.sourceVersionId);
 

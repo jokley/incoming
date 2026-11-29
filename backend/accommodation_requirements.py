@@ -153,6 +153,15 @@ def can_defer_imported_requirement(person):
             and not person.single_room_quota_exempt_reason)
 
 
+def shared_deferral_participants(rooms, key):
+    participants = {key}
+    for room in rooms:
+        members = {room.get('person1Key'), room.get('person2Key')} - {None}
+        if key in members:
+            participants.update(members)
+    return participants
+
+
 def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context=None):
     from imports.identity import _build_existing_athlete_maps, _find_existing_athlete
     maps = read_context.athlete_maps if read_context is not None else _build_existing_athlete_maps()
@@ -162,13 +171,17 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
         current = requirement_projection(existing)
         override = (overrides or {}).get(person.get('matchKey'))
         if override and override.get('requirement') == 'UNRESOLVED':
-            if existing is not None or override['base'] != current or not (person.get('fisCode') or person.get('competitorId')):
+            replay = (override.get('sharedDeferralReplay') and existing is not None
+                      and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing))
+            if (existing is not None and not replay) or override['base'] != current or not (person.get('fisCode') or person.get('competitorId')):
                 from imports.event_context import ImportValidationError
                 raise ImportValidationError('ACCOMMODATION_DEFERRAL_UNSAFE',
                     'Offene Unterkunft kann für diese Person nicht ohne Bestandsprüfung übernommen werden.')
             person.setdefault('entryAccommodationSource', {
                 key: person.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')
             })
+            if override.get('sharedDeferral'):
+                person.update(arrivalDate=None, departureDate=None)
             person.update(accommodationRequirement='UNRESOLVED', accommodationRequirementSource='IMPORT',
                           importAccommodationRequirement=None, accommodationRequirementReviewRequired=True,
                           roomType=None, sharedWithName=None)
