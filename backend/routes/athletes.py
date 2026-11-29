@@ -223,8 +223,19 @@ def reported_accommodation_requests(athlete, reviews=None, cache=None):
     return []
 
 
-def accommodation_requests_from_preview(person, preview, review, cache):
+def accommodation_requests_from_preview(person, preview, review, cache, *, people_by_row=None, related_rooms=None):
+    def source_date(value):
+        return value.isoformat() if hasattr(value, 'isoformat') else value
+
+    def room_partner(room):
+        if identity == room.get('person1Key'):
+            return room.get('person2Name') or room.get('sharedWithRawName')
+        return room.get('person1Name')
+
     identity = person['matchKey']
+    if related_rooms is None:
+        related_rooms = [room for room in preview.get('rooms', [])
+                         if identity in (room.get('person1Key'), room.get('person2Key'))]
     if person.get('sourceRows') and preview.get('submissionSources'):
         requests = []
         families = {version_id: family for family, version_id in preview.get('submissionSources', {}).items()}
@@ -238,29 +249,33 @@ def accommodation_requests_from_preview(person, preview, review, cache):
             source, source_preview = cache[source_id]
             if not source or source.session_id != review.session_id:
                 continue
-            original = next((p for p in source_preview.get('people', [])
-                             if p.get('sourceRowNumber', p.get('rowNumber')) == row.get('row')), None)
+            if people_by_row is None:
+                original = next((p for p in source_preview.get('people', [])
+                                 if p.get('sourceRowNumber', p.get('rowNumber')) == row.get('row')), None)
+            else:
+                original = people_by_row.get(source_id, {}).get(row.get('row'))
             if original is None:
                 continue
-            evidence = original.get('entryAccommodationSource') or original
-            rooms = [(room, ref.get('row')) for room in preview.get('rooms', [])
-                     if identity in (room.get('person1Key'), room.get('person2Key'))
+            evidence = original.get('entryAccommodationSource') or original.get('operativeAccommodationSource') or original
+            rooms = [(room, ref.get('row')) for room in related_rooms
                      for ref in room.get('sourceRows', []) if ref.get('versionId') == source.id]
             partner = evidence.get('sharedWithName')
             if not partner and len(rooms) == 1:
-                room = rooms[0][0]
-                partner = room.get('person2Name') if identity == room.get('person1Key') else room.get('person1Name')
+                partner = room_partner(rooms[0][0])
             requests.append(dict(family=families.get(source.id), version=source.version, reviewVersionId=review.id, entryRow=row.get('row'),
                 roomType=evidence.get('roomType'), partner=partner,
-                arrivalDate=evidence.get('arrivalDate') or original.get('arrivalDate'),
-                departureDate=evidence.get('departureDate') or original.get('departureDate'),
+                arrivalDate=source_date(evidence.get('arrivalDate', original.get('arrivalDate'))),
+                departureDate=source_date(evidence.get('departureDate', original.get('departureDate'))),
                 roomRows=[number for _, number in rooms if number is not None]))
         return requests
     evidence = person.get('entryAccommodationSource') or person.get('operativeAccommodationSource') or person
+    partner = evidence.get('sharedWithName')
+    if not partner and len(related_rooms) == 1:
+        partner = room_partner(related_rooms[0])
     return [dict(family=(preview.get('replacementScope') or {}).get('family'), version=review.version, reviewVersionId=review.id,
-        entryRow=evidence.get('row', person.get('rowNumber')), roomType=evidence.get('roomType'),
-        partner=evidence.get('sharedWithName'), arrivalDate=evidence.get('arrivalDate'),
-        departureDate=evidence.get('departureDate'), roomRows=[])]
+        entryRow=evidence.get('row', person.get('rowNumber')), roomType=evidence.get('roomType'), partner=partner,
+        arrivalDate=source_date(evidence.get('arrivalDate')), departureDate=source_date(evidence.get('departureDate')),
+        roomRows=[room['rowNumber'] for room in related_rooms if room.get('rowNumber') is not None])]
 
 
 def add_accommodation_decision(data, athlete, requests):
