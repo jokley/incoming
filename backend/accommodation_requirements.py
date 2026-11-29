@@ -291,3 +291,130 @@ def accommodation_metrics(people, coverage_by_id):
 def accommodation_room_requests(people, rooms):
     required = {p.get('matchKey') for p in people if p.get('accommodationRequirement') not in NO_BOOKABLE_DEMAND}
     return [room for room in rooms if required & {room.get('person1Key'), room.get('person2Key')}]
+
+
+OPERATIVE_FIELDS = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date', 'roomType': 'room_type'}
+OPERATIVE_AUDIT_CATEGORY = 'Operative Unterkunft'
+OPERATIVE_ROOM_TYPES = {
+    'single': 'Single', 'ez': 'Single', 'ez / du': 'Single',
+    'double': 'Double', 'dz': 'Double', 'dz / du': 'Double',
+    'double shared': 'Double shared', 'double single': 'Double single',
+    'apartment': 'Apartment', 'appartment': 'Apartment',
+}
+
+
+def operative_value(field, value):
+    from datetime import date
+    if field == 'roomType':
+        return OPERATIVE_ROOM_TYPES.get(' '.join(value.casefold().split())) if isinstance(value, str) else None
+    if isinstance(value, date):
+        return value
+    try:
+        parsed = date.fromisoformat(value)
+        return parsed if parsed.isoformat() == value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def operative_source_values(person):
+    source = person.get('entryAccommodationSource') or person
+    return {field: str(source[field]) if source.get(field) is not None else None for field in OPERATIVE_FIELDS}
+
+
+def operative_source_evidence(person, rooms):
+    fields = {'arrivalDate': 'checkInDate', 'departureDate': 'checkOutDate', 'roomType': 'roomType'}
+    entry = person.get('operativeAccommodationSource') or operative_source_values(person)
+    return {field: sorted({str(value) for value in [entry[field], *(room.get(room_field) for room in rooms)]
+                           if value is not None}) for field, room_field in fields.items()}
+
+
+def record_operative_accommodation(athlete, changes, username, *, revision=None, reason=''):
+    """Persist reviewed field provenance atomically with the operational write."""
+    from uuid import uuid4
+    import json
+    from models import db, AuditEvent
+    from accommodation_scope import event_audit_refs
+    if changes:
+        db.session.add(AuditEvent(username=username or 'FIS Import', action='update',
+            entity_type='athletes', entity_id=str(athlete.id), category=OPERATIVE_AUDIT_CATEGORY,
+            activity='Operative Unterkunftsdaten geändert', request_id=str(uuid4()), method='PATCH',
+            path=f'/api/athletes/{athlete.id}', entity_label=f'{athlete.firstname} {athlete.lastname}',
+            entity_refs_json=event_audit_refs({'athleteId': str(athlete.id)}, owner=athlete.event_id),
+            changes_json=json.dumps({'eventId': athlete.event_id, 'revisionId': revision,
+                'reason': reason, 'operativeAccommodation': changes}, default=str, ensure_ascii=False)))
+
+
+def apply_operative_accommodation(preview, people, rooms, context):
+    """Overlay reviewed decisions on a separate room projection for quota and confirm."""
+    from imports.identity import _find_existing_athlete
+    commands = preview.get('operativeAccommodationOverrides', {})
+    saved = context.operative_accommodation
+    if not commands and not saved:
+        return rooms, []
+    by_person = {}
+    for room in rooms:
+        for key in {room.get('person1Key'), room.get('person2Key')} - {None}:
+            by_person.setdefault(key, []).append(room)
+    issues, adjusted, additions = [], {}, []
+    for person in people:
+        key = person['matchKey']
+        existing = _find_existing_athlete(person, context.athlete_maps)
+        persisted = saved.get(existing.id, {}) if existing else {}
+        staged = commands.get(key, {})
+        decisions = {**persisted, **staged}
+        if not decisions:
+            continue
+        source = person.setdefault('operativeAccommodationSource', operative_source_values(person))
+        related = by_person.get(key, [])
+        evidence = operative_source_evidence(person, related)
+        values = {}
+        deviations = {}
+        for field, decision in decisions.items():
+            value = operative_value(field, decision['new'])
+            values[field] = value
+            reported = source.get(field)
+            reported_values = evidence[field]
+            if value != operative_value(field, reported) or any(
+                    value != operative_value(field, item) for item in reported_values):
+                deviations[field] = {'source': ' / '.join(reported_values) or reported,
+                    'reviewRequired': (reported_values != decision['sourceEvidence'] if 'sourceEvidence' in decision
+                                       else (decision['source'] is not None and
+                                        operative_value(field, reported) != operative_value(field, decision['source'])))}
+        person['operativeAccommodationDeviations'] = deviations
+        person['operativeAccommodationFields'] = sorted(values)
+        person['_operativeAccommodationOriginal'] = {field: person.get(field) for field in values}
+        person.update(values)
+        if person['accommodationRequirement'] in NO_BOOKABLE_DEMAND:
+            continue
+        paired = (any(r.get('person2Key') or r.get('sharedWithRawName') for r in related)
+                  or bool(person.get('sharedWithName')))
+        if paired:
+            # Keep the original pairing intact. Never create a solo projection
+            # by editing one member of a shared accommodation request.
+            if staged or deviations:
+                issues.append({'code': 'OPERATIVE_ACCOMMODATION_PARTNER',
+                    'message': 'Der Zimmerwunsch ist mit einer weiteren Person verknüpft. Bitte gemeinsam klären.',
+                    'details': {'personKey': key, 'field': 'roomType' if 'roomType' in values else 'departureDate'}})
+            continue
+        start, end = (operative_value(field, person.get(field)) for field in ('arrivalDate', 'departureDate'))
+        if not start or not end or start >= end:
+            issues.append({'code': 'OPERATIVE_ACCOMMODATION_STAY',
+                'message': 'Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
+                'details': {'personKey': key, 'field': 'arrivalDate' if not start else 'departureDate'}})
+            continue
+        if 'roomType' in values and len(related) > 1:
+            issues.append({'code': 'OPERATIVE_ACCOMMODATION_PARTNER',
+                'message': 'Für diese Person sind mehrere Zimmerwünsche gemeldet. Bitte zuerst den Aufenthalt klären.',
+                'details': {'personKey': key, 'field': 'roomType'}})
+            continue
+        if {'arrivalDate', 'departureDate'} & values.keys() and len(related) <= 1:
+            person['operativeStayReviewed'] = True
+        if len(related) == 1:
+            room = related[0]
+            adjusted[id(room)] = {**room, 'checkInDate': start, 'checkOutDate': end,
+                                 'roomType': values.get('roomType', room.get('roomType'))}
+        elif not related and values.get('roomType'):
+            additions.append({'person1Key': key, 'person2Key': None, 'person2Name': None, 'person1Name': f"{person['firstname']} {person['lastname']}",
+                              'nationCode': person['nationCode'], 'roomType': values['roomType'],
+                              'checkInDate': start, 'checkOutDate': end})
+    return ([adjusted.get(id(r), r) for r in rooms] + additions if adjusted or additions else rooms), issues

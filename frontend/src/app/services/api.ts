@@ -1006,6 +1006,11 @@ class ApiService {
   async stageAccommodationRequirement(sessionId: string, personKey: string, accommodationRequirement: AccommodationRequirement | null, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
     return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {method:'PATCH',body:JSON.stringify({accommodationRequirement, ...review})});
   }
+  async stageOperativeAccommodation(sessionId: string, personKey: string, operativeAccommodation: import('../types').OperativeAccommodationChanges, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+    return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {
+      method: 'PATCH', body: JSON.stringify({operativeAccommodation, ...review}),
+    });
+  }
   async stageAccommodationRate(sessionId: string, personKey: string, accommodationRateCategory: 'STANDARD' | 'SPECIAL', review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
     return this.request(`/import/sessions/${sessionId}/accommodation-rates/${encodeURIComponent(personKey)}?view=workspace`, {method:'PATCH', body:JSON.stringify({accommodationRateCategory, ...review})});
   }

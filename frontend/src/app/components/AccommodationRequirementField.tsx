@@ -1,6 +1,6 @@
 import { Button, Checkbox, FormControlLabel, MenuItem, TextField, Tooltip } from '@mui/material';
 import { GitCompareArrows } from 'lucide-react';
-import type { AccommodationRateFields, AccommodationRequirement, AccommodationRequirementFields } from '../types';
+import type { AccommodationRateFields, AccommodationRequirement, AccommodationRequirementFields, OperativeAccommodationField, OperativeAccommodationDeviations } from '../types';
 import { requirementLabel, requirementSourceLabel, requiresAccommodation } from '../services/accommodationRequirement';
 export function AccommodationRequirementField({person,onChange,onRelease,disabled=false,label='Unterkunftsbedarf',compact=false,allowNoDispo=false,sourceRoomType,onToggleNoDispo,pending,hiddenProvenance=false,error=false,unresolvedOnlyNoDispo=false}:{person:AccommodationRequirementFields;onChange:(value:AccommodationRequirement)=>void;onRelease?:()=>void;disabled?:boolean;label?:string;compact?:boolean;allowNoDispo?:boolean;sourceRoomType?:string;onToggleNoDispo?:(checked:boolean)=>void;pending?:{value:AccommodationRequirement|null};hiddenProvenance?:boolean;error?:boolean;unresolvedOnlyNoDispo?:boolean}) {
   const excluded = person.accommodationRequirement === 'NO_DISPO';
@@ -23,8 +23,8 @@ export function AccommodationRequirementField({person,onChange,onRelease,disable
 {!hiddenProvenance && !compact && !requiresAccommodation(person) && <p className="text-[10px] leading-tight text-[var(--ops-text-muted)]">Erzeugt keinen offenen Unterkunftsbedarf.</p>}</div>;
 }
 
-type DeviationPerson = AccommodationRequirementFields & AccommodationRateFields;
-type DeviationField = 'requirement' | 'rate';
+type DeviationPerson = AccommodationRequirementFields & AccommodationRateFields & {operativeAccommodationDeviations?: OperativeAccommodationDeviations};
+type DeviationField = 'requirement' | 'rate' | OperativeAccommodationField;
 
 export function fisDeviationLabel(person: DeviationPerson, field: DeviationField): string | undefined {
   if (field === 'rate') {
@@ -32,6 +32,10 @@ export function fisDeviationLabel(person: DeviationPerson, field: DeviationField
     const decision = person.accommodationRateSource === 'MANUAL' ? 'Manuell festgelegt'
       : person.accommodationRateSource === 'APPROVAL' ? 'Genehmigter Tarif' : undefined;
     return decision && `Systemstandard: Regulärer Tarif · Operativ: Sondertarif · ${decision}`;
+  }
+  if (field !== 'requirement') {
+    const deviation = person.operativeAccommodationDeviations?.[field];
+    return deviation && `FIS: ${deviation.source || 'Keine Angabe'} · ${deviation.reviewRequired ? 'Geänderte Quelle prüfen' : 'Operative Abweichung'}`;
   }
   const reason = person.fisAccommodationDeviationReasons?.find(value => value === 'Unterkunftsbedarf' || value === 'No Dispo');
   if (!person.hasFisAccommodationDeviation || !reason || person.accommodationRequirement === 'UNRESOLVED') return;

@@ -1,6 +1,8 @@
 """Bulk data for one import calculation; never cached across requests."""
 from sqlalchemy.orm import selectinload, joinedload, with_loader_criteria
 from models import db, Athlete, Competition, Event, RoomBooking, RoomBookingOccupant, FisRoomAssignment, ImportApproval, ImportSession
+import json
+from functools import cached_property
 from .identity import _build_existing_athlete_maps
 from .event_context import import_event_id, ImportValidationError
 from .normalization import canonical_fis_code
@@ -53,7 +55,34 @@ class ImportReadContext:
             if athlete.fis_code:
                 self.by_fis_code.setdefault(canonical_fis_code(athlete.fis_code), []).append(athlete)
 
+    @cached_property
+    def operative_accommodation(self):
+        return load_operative_accommodation(self.athletes)
+
     def identity_rows(self, athlete):
         if athlete.event_id != self.event_id:
             raise ValueError('Foreign-event identity row')
         return self.by_fis_code.get(canonical_fis_code(athlete.fis_code), []) if athlete.fis_code else [athlete]
+
+
+def load_operative_accommodation(athletes):
+    from accommodation_requirements import OPERATIVE_AUDIT_CATEGORY
+    from models import AuditEvent
+    ids = {str(athlete.id): athlete for athlete in athletes}
+    if not ids:
+        return {}
+    result = {}
+    records = AuditEvent.query.with_entities(AuditEvent.entity_id, AuditEvent.changes_json).filter(
+        AuditEvent.category == OPERATIVE_AUDIT_CATEGORY, AuditEvent.entity_type == 'athletes',
+        AuditEvent.entity_id.in_(ids)).order_by(AuditEvent.id)
+    for entity_id, changes in records:
+        record = json.loads(changes)
+        athlete = ids[entity_id]
+        if record.get('eventId') == athlete.event_id:
+            fields = result.setdefault(athlete.id, {})
+            for key, value in record['operativeAccommodation'].items():
+                if value.get('released'):
+                    fields.pop(key, None)
+                else:
+                    fields[key] = value
+    return result

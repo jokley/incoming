@@ -119,7 +119,8 @@ def test_staging_api_updates_review_not_live_and_audits(database,monkeypatch):
     assert person['accommodationRateCategory']=='SPECIAL' and person['accommodationRateSource']=='MANUAL'
     assert Athlete.query.count()==0
     assert response.json['preview']['quotaChecks']==result['quotaChecks']
-    assert 'STANDARD → SPECIAL' in ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_RATE_MANUAL').one().description
+    audit = json.loads(ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_RATE_MANUAL').one().description)
+    assert (audit['old'], audit['new']) == ('STANDARD', 'SPECIAL')
     imports.confirm_fis_import(result['previewToken'])
     session.status='IMPORTED';db.session.commit()
     assert not routes._current_session_payload(session,True)['preview']['errors']

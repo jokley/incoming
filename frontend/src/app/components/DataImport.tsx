@@ -212,7 +212,9 @@ export function DataImport() {
     try {
       const updated = correction.field === 'requirement'
         ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
-        : await api.stageAccommodationRate(selected.id, key, correction.value, review);
+        : correction.field === 'rate'
+          ? await api.stageAccommodationRate(selected.id, key, correction.value, review)
+          : await api.stageOperativeAccommodation(selected.id, key, correction.value, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
       setSelected(updated);
       setPreview(updated.preview);

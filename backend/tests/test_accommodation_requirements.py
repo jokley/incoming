@@ -354,3 +354,125 @@ def test_room_list_keeps_incompatible_overlapping_requests_visible():
     ]), [person])
     assert len(result['rooms']) == 2
     assert any(issue['code'] == 'ROOM_CONFLICTING_STAY' for issue in result['warnings'])
+
+
+@pytest.fixture
+def athlete_stay_client(state):
+    import app as routes
+    client, _, _, _ = state
+    app = client.application
+    app.config.update(AUTH_DEV_USER='tester', AUTH_DEV_GROUPS='incoming-admin', AUTH_PROXY_SECRET='')
+    app.before_request(routes.authenticate_api_request)
+    app.after_request(routes.audit_successful_mutation)
+    app.register_error_handler(RequirementConflict, routes.requirement_conflict_response)
+    app.add_url_rule('/api/athletes/<int:athlete_id>', endpoint='update_athlete',
+                     view_func=routes.update_athlete, methods=['PATCH'])
+    return client
+
+
+@pytest.mark.parametrize(('fields', 'field'), [
+    ({'arrivalDate': '2027-03-14T12:00:00'}, 'arrivalDate'),
+    ({'arrivalDate': '2027-02-29'}, 'arrivalDate'),
+    ({'arrivalDate': '2027-03-15', 'departureDate': '2027-03-15'}, 'departureDate'),
+])
+def test_athlete_stay_rejects_invalid_field(state, athlete_stay_client, fields, field):
+    _, people, _, _ = state
+    athlete = people[0]
+    before = (athlete.arrival_date, athlete.departure_date)
+    response = athlete_stay_client.patch(f'/api/athletes/{athlete.id}', json=fields)
+    assert response.status_code == 400
+    assert response.json['field'] == field
+    db.session.refresh(athlete)
+    assert (athlete.arrival_date, athlete.departure_date) == before
+
+
+def test_athlete_stay_change_protects_existing_booking(state, athlete_stay_client):
+    _, people, _, _ = state
+    add(state, 14, 27)
+    before = snapshot()
+    athlete = people[0]
+    response = athlete_stay_client.patch(f'/api/athletes/{athlete.id}', json={
+        'arrivalDate': '2027-03-15', 'departureDate': '2027-03-27',
+    })
+    assert response.status_code == 409
+    assert response.json['reasonCode'] == 'ACCOMMODATION_STAY_HAS_BOOKINGS'
+    assert snapshot() == before
+
+
+def test_athlete_stay_audits_previous_and_new_date_without_comment(state, athlete_stay_client):
+    _, people, _, _ = state
+    athlete = people[0]
+    response = athlete_stay_client.patch(f'/api/athletes/{athlete.id}', json={'arrivalDate': '2027-03-15'})
+    assert response.status_code == 200
+    assert response.json['arrivalDate'] == '2027-03-15'
+    audit = AuditEvent.query.order_by(AuditEvent.id.desc()).first()
+    assert json.loads(audit.changes_json)['arrival_date'] == {'old': '2027-03-14', 'new': '2027-03-15'}
+
+
+def test_import_operative_fields_are_used_and_preserved_on_reimport(database, monkeypatch):
+    from imports.workflow import refresh_plan
+    from models import ImportSessionEvent
+    import app as routes
+
+    app, event = database
+    monkeypatch.setattr(routes, 'current_user', lambda: SimpleNamespace(username='reviewer'))
+    app.add_url_rule('/requirements/<int:session_id>/<path:person_key>',
+                     view_func=routes.stage_accommodation_requirement, methods=['PATCH'])
+    fixture = json.load(open('tests/fixtures/real_entries/AUS.json'))
+    monkeypatch.setattr(imports, 'load_first_sheet', lambda name: pd.DataFrame(fixture[name]))
+    original = imports.create_fis_import_preview('entries', 'rooms', event)
+    room = next(r for r in original['rooms'] if r['roomType'] == 'Single' and not r['person2Key']
+                and not r['sharedWithRawName'])
+    key = room['person1Key']
+    target = next(p for p in original['people'] if p['matchKey'] == key)
+    session = ImportSession(nation='AUS', status='DRAFT', event_id=event.id)
+    db.session.add(session)
+    db.session.flush()
+    version = ImportSessionVersion(session_id=session.id, version=1, preview_json=json.dumps(original),
+                                   preview_token=original['previewToken'], uploaded_by='reviewer')
+    db.session.add(version)
+    db.session.flush()
+    session.current_version = version
+    reviewed = refresh_plan(session)
+    db.session.commit()
+    client = app.test_client()
+    path = f'/requirements/{session.id}/{key}'
+    protected = {'versionId': version.id, 'planDigest': reviewed['_workflow']['plan']['digest']}
+    changes = {'arrivalDate': '2027-03-08', 'departureDate': '2027-03-20', 'roomType': 'Double'}
+    stored = client.patch(path, json={**protected, 'operativeAccommodation': changes})
+    assert stored.status_code == 200, stored.json
+    stored_preview = stored.json['preview']
+    stored_person = next(p for p in stored_preview['people'] if p['matchKey'] == key)
+    assert {field: stored_person[field] for field in changes} == changes
+    assert stored_person['singleRoomAllocation'] is None
+    assert next(r for r in stored_preview['rooms'] if r['person1Key'] == key)['roomType'] == 'Single'
+    assert ImportSessionEvent.query.filter_by(event_type='OPERATIVE_ACCOMMODATION_MANUAL').count() == 1
+    stale = client.patch(path, json={**protected, 'operativeAccommodation': {'arrivalDate': '2027-03-09'}})
+    assert stale.status_code == 409
+
+    # This fixture exercises the draft route and legacy confirm against the same reviewed values.
+    # Existing quota approval route tests cover the extra approval gate on durable sessions.
+    version.preview_token = 'durable-review'
+    db.session.commit()
+    imports.confirm_fis_import(original['previewToken'], confirmer='reviewer')
+    db.session.commit()
+    athlete = Athlete.query.filter_by(competitor_id=target['competitorId']).one()
+    assert athlete.arrival_date == date(2027, 3, 8)
+    assert athlete.departure_date == date(2027, 3, 20)
+    assert athlete.room_type == 'Double'
+    same = imports.create_fis_import_preview('entries', 'rooms', event)
+    same_raw = imports.PREVIEW_STORE[same['previewToken']]
+    imports.recalculate_fis_import_preview(same_raw)
+    same_person = next(p for p in same_raw['people'] if p['matchKey'] == key)
+    assert same_person['operativeAccommodationDeviations']['arrivalDate']['reviewRequired'] is False
+    assert same_person['roomType'] == 'Double'
+    # A newly reported source date follows the source path through a fresh parse.
+    row = next(r for r in fixture['entries'] if str(r['Competitorid/Staff ID']) == target['competitorId'])
+    row['Arrival_date'] = '2027-03-13'
+    changed = imports.create_fis_import_preview('entries', 'rooms', event)
+    changed_raw = imports.PREVIEW_STORE[changed['previewToken']]
+    imports.recalculate_fis_import_preview(changed_raw)
+    changed_person = next(p for p in changed_raw['people'] if p['matchKey'] == key)
+    assert changed_person['arrivalDate'] == date(2027, 3, 8)
+    assert changed_person['operativeAccommodationDeviations']['arrivalDate']['reviewRequired'] is True
+    assert RoomBooking.query.count() == 0

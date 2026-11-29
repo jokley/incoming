@@ -30,7 +30,7 @@ def build_import_control(preview, context):
         expected = athlete_top_level_discipline(member.get('quotaDiscipline'))
         return family if family and family in frozen and (expected == family or frozen == [family]) else None
     sport = project_entries(preview.get('people', []), context.competitions_by_id, event)
-    people=preview.get('people',[]);rooms=preview.get('rooms',[])
+    people=preview.get('people',[]);rooms=preview.get('operativeRooms',preview.get('rooms',[]))
     by_key={str(p.get('matchKey')):p for p in people if p.get('matchKey') is not None}
     by_entry={p.get('rowNumber'):str(p['matchKey']) for p in people if p.get('matchKey') is not None}
     by_room=defaultdict(set);person_rooms=defaultdict(list)

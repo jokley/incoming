@@ -148,14 +148,21 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     setSaveError(null);
   }, [athlete]);
 
+  const [fieldError, setFieldError] = useState<{field: string; message: string}>();
+  const [deviations, setDeviations] = useState<Athlete['operativeAccommodationDeviations']>();
   const [reportedRequests, setReportedRequests] = useState<Athlete['reportedAccommodationRequests']>();
   const athleteId = athlete?.id;
   useEffect(() => {
     setReportedRequests(undefined);
     if (!open || !athleteId) return;
     let active = true;
+    setDeviations(undefined);
+    setFieldError(undefined);
     void api.getAthlete(athleteId).then(person => {
-      if (active) setReportedRequests(person.reportedAccommodationRequests);
+      if (active) {
+        setReportedRequests(person.reportedAccommodationRequests);
+        setDeviations(person.operativeAccommodationDeviations);
+      }
     }).catch(() => { if (active) setReportedRequests(undefined); });
     return () => { active = false; };
   }, [open, athleteId]);
@@ -164,9 +171,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const roomTypeOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', stay.roomType].filter(Boolean))];
   const editableWish = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED' && !stay.releaseRequirement;
   const shared = /shared/i.test(stay.roomType);
+  const datesChanged = stay.arrivalDate !== (athlete?.arrivalDate || '') || stay.departureDate !== (athlete?.departureDate || '');
+  const invalidStay = datesChanged && !!stay.arrivalDate && !!stay.departureDate && stay.departureDate <= stay.arrivalDate;
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
-  const dirty = stay.requirementTouched || roomChanged || stay.arrivalDate !== (athlete?.arrivalDate || '')
-    || stay.departureDate !== (athlete?.departureDate || '') || stay.note !== (athlete?.internalNote || '')
+  const dirty = stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
     || stay.rate !== (athlete?.accommodationRateCategory || 'STANDARD');
   const close = () => { if (!saving && (!dirty || window.confirm('Ungespeicherte Änderungen verwerfen?'))) onClose(); };
   const wishKey = (request: NonNullable<Athlete['reportedAccommodationRequests']>[number]) =>
@@ -178,9 +186,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     && [personName(p.firstname + ' ' + p.lastname), personName(p.lastname + ' ' + p.firstname)].includes(personName(stay.partner)));
   const partnerOpen = partnerCandidates.length === 1 && partnerCandidates[0].accommodationRequirement === 'UNRESOLVED';
   const save = async (advance = false) => {
-    if (!athlete || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
+    if (!athlete || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
     setSaving(true);
     setSaveError(null);
+    setFieldError(undefined);
     try {
       const updated = await api.updateAthlete(athlete.id, {
         ...(stay.arrivalDate !== (athlete.arrivalDate || '') ? {arrivalDate: stay.arrivalDate || null} : {}),
@@ -194,7 +203,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
       if (advance) onNext(updated);
       else onClose();
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
+      if (error instanceof Error && 'field' in error && typeof error.field === 'string')
+        setFieldError({field: error.field, message: error.message});
+      else setSaveError(error instanceof Error ? error.message : 'Änderungen konnten nicht gespeichert werden.');
     } finally {
       setSaving(false);
     }
@@ -259,6 +270,20 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               requirement: event.target.checked ? 'NO_DISPO' : 'REQUIRED'}))} />} />
           {stay.requirement === 'NO_DISPO' && booked && <Typography variant="body2" color="warning.main">Bestehende Buchung bleibt erhalten.</Typography>}
           <FieldGrid>
+            <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Anreise" value={stay.arrivalDate}
+              onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, arrivalDate: event.target.value }));}}
+              disabled={!permissions.canEdit || saving || booked}
+              error={fieldError?.field === 'arrivalDate'} helperText={fieldError?.field === 'arrivalDate' ? fieldError.message : booked ? 'Für diese Person besteht bereits eine Buchung.' : undefined}
+              slotProps={{ inputLabel: { shrink: true } }} />
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="arrivalDate"/>
+            </div>
+            <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Abreise" value={stay.departureDate}
+              onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, departureDate: event.target.value }));}}
+              disabled={!permissions.canEdit || saving || booked} error={invalidStay || fieldError?.field === 'departureDate'}
+              helperText={invalidStay ? 'Die Abreise muss nach der Anreise liegen.' : fieldError?.field === 'departureDate' ? fieldError.message : undefined}
+              slotProps={{ inputLabel: { shrink: true } }} />
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="departureDate"/>
+            </div>
             <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
               disabled={!permissions.canEdit || saving || stay.requirement === 'NO_DISPO' || stay.releaseRequirement}
               onChange={event => setStay(current => ({...current, requirement: event.target.value as AccommodationRequirement, requirementTouched: true, releaseRequirement: false}))}>
@@ -269,12 +294,15 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             </TextField>
               {athlete && stay.requirement === athlete.accommodationRequirement && !stay.releaseRequirement && <FisDeviationBadge person={athlete} field="requirement"/>}
             </div>
-            <TextField id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+              error={fieldError?.field === 'roomType'} helperText={fieldError?.field === 'roomType' ? fieldError.message : undefined}
               onChange={event => setStay(current => ({...current, roomType: event.target.value,
                 partner: /shared/i.test(event.target.value) ? current.partner : '', requirementTouched: true}))}>
               <MenuItem value="">Keine Angabe</MenuItem>
               {roomTypeOptions.map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
             </TextField>
+              <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="roomType"/>
+            </div>
             <TextField size="small" label="Gewünschter Zimmerpartner" value={stay.requirement === 'REQUIRED' && shared ? stay.partner : ''} disabled={!editableWish || !shared}
               onChange={event => setStay(current => ({...current, partner: event.target.value, requirementTouched: true}))}
               helperText={stay.requirement === 'REQUIRED' && shared && partnerOpen ? 'Unterkunftsbedarf dieser Person ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.' : undefined}
@@ -336,10 +364,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
           </FieldGrid>
         </DialogSection>
 
-        <DialogSection icon={<CalendarDays size={18} />} title="Aufenthalt" subtitle={permissions.canEdit ? 'Operative Aufenthaltsdaten können bearbeitet werden.' : 'Für Ihre Rolle nur zur Ansicht verfügbar.'} emphasis>
+        <DialogSection icon={<CalendarDays size={18} />} title="Interne Hinweise" subtitle="Für das Unterkunftsteam.">
           <FieldGrid>
-            <TextField fullWidth type="date" label="Anreise" value={stay.arrivalDate} onChange={event => setStay(current => ({ ...current, arrivalDate: event.target.value }))} disabled={!permissions.canEdit} slotProps={{ inputLabel: { shrink: true } }} />
-            <TextField fullWidth type="date" label="Abreise" value={stay.departureDate} onChange={event => setStay(current => ({ ...current, departureDate: event.target.value }))} disabled={!permissions.canEdit} slotProps={{ inputLabel: { shrink: true } }} />
             <TextField fullWidth multiline minRows={3} label="Bemerkung Intern" value={stay.note} onChange={event => setStay(current => ({ ...current, note: event.target.value }))} disabled={!permissions.canEdit} placeholder={permissions.canEdit ? 'Interne Hinweise für das Unterkunftsteam' : undefined} sx={{ gridColumn: '1 / -1' }} />
           </FieldGrid>
         </DialogSection>
@@ -361,9 +387,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, flexWrap: 'wrap' }}>
       <Button onClick={close} disabled={saving}>Abbrechen</Button>
       {permissions.canEdit && <Button variant={position ? 'outlined' : 'contained'} onClick={() => void save()}
-        disabled={saving || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
+        disabled={saving || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
       {permissions.canEdit && position && <Button variant="contained" onClick={() => void save(true)}
-        disabled={saving || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
+        disabled={saving || invalidStay || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
     </DialogActions>
   </Dialog>;
 }
