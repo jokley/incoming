@@ -228,6 +228,20 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     assert corrected['accommodationRequirementSource'] == 'MANUAL'
     assert not any(issue.get('details', {}).get('personKey') == christoph_person['matchKey']
                    and issue['code'] == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT' for issue in refreshed['errors'])
+    session_url = f"/api/import/sessions/{joint.json['id']}"
+    client = app.test_client()
+    revalidated = client.get(f'{session_url}?view=workspace')
+    assert revalidated.status_code == 200
+    current = revalidated.json
+    assert current['preview']['errors'] == refreshed['errors']
+    assert current['preview']['changePlan']['digest'] == refreshed['changePlan']['digest']
+    quota = next(approval for approval in current['approvals'] if approval['decision'] == 'PENDING')
+    blocked = client.patch(f"{session_url}/approvals/{quota['id']}", json={})
+    assert blocked.status_code == 409
+    assert blocked.json['error'] == 'Blockierende Fehler müssen zuerst behoben werden.'
+    assert blocked.json['validationErrors'] == refreshed['errors']
+    assert review({'session': current}, owner).status_code == 409
+    assert client.post(f'{session_url}/import', json={'versionId': current['currentVersionId']}).status_code == 409
     decision = ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
     assert json.loads(decision.description)['new']['accommodationRequirement'] == requirement
     if requirement == christoph_person['accommodationRequirement']:

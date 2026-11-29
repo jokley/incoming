@@ -16,8 +16,9 @@ function taskTitle(task: OperationsTask) {
   return task.singleRoomCandidates.length ? `${task.discipline} · ${task.gender}` : task.approval.description;
 }
 
-export function OperationsDecisionDialog({ canWrite=true, task, saving, onClose, onSave }: {
+export function OperationsDecisionDialog({ canWrite=true, blockedByImportErrors=false, task, saving, onClose, onSave }: {
   canWrite?: boolean;
+  blockedByImportErrors?: boolean;
   task: OperationsTask | null;
   saving: boolean;
   onClose: () => void;
@@ -42,6 +43,9 @@ export function OperationsDecisionDialog({ canWrite=true, task, saving, onClose,
     {task && <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--ops-surface)] text-[var(--ops-text)]">
       <DialogHeader title={taskTitle(task) || 'Entscheidung bearbeiten'} subtitle="Von oben nach unten bearbeiten · anschließend speichern" />
       <DialogContent dividers className="min-h-0 flex-1 space-y-4 overflow-y-auto">
+        {blockedByImportErrors && <InfoPanel tone="warning" title="Offene Importfehler">
+          Die Quotenentscheidung kann gespeichert werden, sobald die blockierenden Befunde in der Importprüfung geklärt sind.
+        </InfoPanel>}
         <section><SectionHeader title="Problem" subtitle="Das ist zu klären" />
           <div className="mt-2 rounded-lg border border-[var(--ops-tone-warning-border)] bg-[var(--ops-tone-warning-surface)] p-3">
             <div className="flex gap-3"><AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ops-warning)]"/><p className="text-lg font-extrabold">{taskTitle(task)}</p></div>
@@ -74,7 +78,7 @@ export function OperationsDecisionDialog({ canWrite=true, task, saving, onClose,
           <div className="grid gap-3 border-t border-[var(--ops-divider)] p-4 text-sm sm:grid-cols-2"><DecisionFact label="Entscheidungs-ID" value={task.approval.id}/><DecisionFact label="Session-ID" value={task.approval.sessionId}/><DecisionFact label="Regeltyp" value={task.approval.type}/><DecisionFact label="Version" value="Aktuelle Importversion"/></div>
         </details>
       </DialogContent>
-      <DialogFooter><OpsButton type="button" onClick={onClose} disabled={saving}>Abbrechen</OpsButton><OpsButton type="button" disabled={!canWrite||saving||(athleteQuota&&decision==='nation'&&!tariffSelectionValid(extent,task.approval.quotaDetails?.candidates ?? [],approvedPersonKeys,tariffEffect))||(athleteQuota&&!completed&&decision==='nation'&&!Object.values(extent).some(v=>v>0))||!contact||!date||(organizerApproval&&!deadline)||(decision==='nation'&&task.singleRoomCandidates.length>0&&!canApproveSingleRoomSelection(approvedPersonKeys,selectionLimit))} onClick={()=>onSave({decision:decision==='newList'?'NEW_LIST_ANNOUNCED':'APPROVED',comment,approvalType:decision==='newList'?undefined:organizerApproval?'ORGANIZER_APPROVED':'NATION_APPROVED',approvalMethod:method,approvalBy:contact,approvalDate:new Date(date).toISOString(),contactSubject:subject||undefined,costCoverage:costCoverage||undefined,deadlineAt:deadline?new Date(deadline).toISOString():undefined,approvedPersonKeys:decision==='nation'?approvedPersonKeys:[],tariffEffect:athleteQuota?tariffEffect:undefined,approvedExtent:athleteQuota?extent:undefined})} className="border-[var(--ops-tone-primary-border)] bg-[var(--ops-tone-primary-surface)]">{saving?'Wird gespeichert …':'Dokumentation speichern'}</OpsButton></DialogFooter>
+      <DialogFooter><OpsButton type="button" onClick={onClose} disabled={saving}>Abbrechen</OpsButton><OpsButton type="button" disabled={!canWrite||blockedByImportErrors||saving||(athleteQuota&&decision==='nation'&&!tariffSelectionValid(extent,task.approval.quotaDetails?.candidates ?? [],approvedPersonKeys,tariffEffect))||(athleteQuota&&!completed&&decision==='nation'&&!Object.values(extent).some(v=>v>0))||!contact||!date||(organizerApproval&&!deadline)||(decision==='nation'&&task.singleRoomCandidates.length>0&&!canApproveSingleRoomSelection(approvedPersonKeys,selectionLimit))} onClick={()=>onSave({decision:decision==='newList'?'NEW_LIST_ANNOUNCED':'APPROVED',comment,approvalType:decision==='newList'?undefined:organizerApproval?'ORGANIZER_APPROVED':'NATION_APPROVED',approvalMethod:method,approvalBy:contact,approvalDate:new Date(date).toISOString(),contactSubject:subject||undefined,costCoverage:costCoverage||undefined,deadlineAt:deadline?new Date(deadline).toISOString():undefined,approvedPersonKeys:decision==='nation'?approvedPersonKeys:[],tariffEffect:athleteQuota?tariffEffect:undefined,approvedExtent:athleteQuota?extent:undefined})} className="border-[var(--ops-tone-primary-border)] bg-[var(--ops-tone-primary-surface)]">{saving?'Wird gespeichert …':'Dokumentation speichern'}</OpsButton></DialogFooter>
     </div>}
   </Dialog>;
 }

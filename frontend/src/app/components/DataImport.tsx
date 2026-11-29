@@ -85,6 +85,7 @@ export function DataImport() {
   const [files, setFiles] = useState<File[]>([]);
   const [fullReplacement,setFullReplacement]=useState(false);
   const [preview, setPreview] = useState<FisImportPreview | null>(null);
+  const approvalBlocked = Boolean(preview?.errors.length);
   const [loading, setLoading] = useState(false), [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null), [success, setSuccess] = useState<string | null>(null);
   const [personKey,setPersonKey]=useState<string|null>(null);
@@ -191,7 +192,7 @@ export function DataImport() {
   };
 
   const saveTask = async (payload: {decision:'APPROVED'|'NEW_LIST_ANNOUNCED'; comment:string; approvalType?:'NATION_APPROVED'|'ORGANIZER_APPROVED'; approvalMethod:'EMAIL'|'PHONE'; approvalBy:string; approvalDate:string; contactSubject?:string; costCoverage?:string; deadlineAt?:string; approvedPersonKeys?:string[];tariffEffect?:'NONE'|'SPECIAL_SELECTED';approvedExtent?:import('../types').QuotaExtent}) => {
-    if (!selected || !activeTask) return;
+    if (!selected || !activeTask || approvalBlocked) return;
     setSavingTask(true); setError(null);
     try {
       const updated = await api.decideImportTask(selected.id, activeTask.approval.id, payload);
@@ -216,6 +217,7 @@ export function DataImport() {
           ? await api.stageAccommodationRate(selected.id, key, correction.value, review)
           : await api.stageOperativeAccommodation(selected.id, key, correction.value, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
+      setError(null);
       setSelected(updated);
       setPreview(updated.preview);
       updateQueue(updated);
@@ -501,7 +503,7 @@ export function DataImport() {
       const sessionId=officialProposal.sessionId;setOfficialProposal(null);
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
     }}/>}
-    <OperationsDecisionDialog canWrite={importAllowed} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
+    <OperationsDecisionDialog canWrite={importAllowed} blockedByImportErrors={approvalBlocked} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
     <ImportDecisionDialog decisionId={shownDecisionId} onClose={() => setShownDecisionId(null)} onOpenSession={async sessionId => { setShownDecisionId(null); const session = sessions.find(item => item.id === sessionId); if (session) await selectSession(session); }} />
 
   </div>;
