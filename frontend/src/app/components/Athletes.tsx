@@ -1,3 +1,4 @@
+import {FisAccommodationRequests} from './FisAccommodationRequests';
 import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
 import { requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
@@ -238,30 +239,14 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogContent dividers sx={{ p: { xs: 2, sm: 3 }, bgcolor: 'background.default' }}>
       <Stack spacing={2.5}>
         <DialogSection icon={<Building2 size={18} />} title="Unterkunft" subtitle="Zimmerzuweisungen werden in der Disposition bearbeitet.">
-          {reportedRequests?.length ? <Box sx={{ mb: 2 }}>
-            <Typography variant="subtitle2">FIS-Unterkunftsmeldungen</Typography>
-            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 1.5, mt: 1 }}>
-              {reportedRequests.map(request => {
-                const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
-                return <Box key={`${request.version}-${request.entryRow}`} sx={{ border: 1, borderColor: 'divider', borderRadius: 1, p: 1.5 }}>
-                  <Typography variant="subtitle2">{request.family === 'Freestyle' ? 'Freestyle / Freeski' : request.family === 'Snowboard' ? 'Snowboard' : 'Meldung'}</Typography>
-                  <Typography variant="body2">{request.roomType || 'Kein Zimmerwunsch gemeldet'}{request.partner && ` · ${request.partner}`}</Typography>
-                  <Typography variant="body2" color="text.secondary">{date(request.arrivalDate)} – {date(request.departureDate)}</Typography>
-                  {request.matchesDecision !== undefined && <Typography variant="caption" color={request.matchesDecision ? 'text.secondary' : 'warning.main'} display="block">
-                    {request.matchesDecision ? 'Entspricht der gespeicherten Entscheidung' : 'Weicht von der gespeicherten Entscheidung ab'}
-                  </Typography>}
-                  <Typography variant="caption" color="text.secondary" display="block">
-                    Version {request.version}, Entry List Zeile {request.entryRow ?? '—'}
-                    {request.roomRows.length > 0 && ` · Room List Zeile ${request.roomRows.join(', ')}`}
-                  </Typography>
-                  {permissions.canEdit && <Button variant="outlined" size="small" sx={{ mt: 1 }} disabled={saving || booked || !request.roomType}
-                    onClick={() => setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
-                      roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
-                      requirementTouched: true, releaseRequirement: false}))}>Zimmerwunsch übernehmen</Button>}
-                </Box>;
-              })}
-            </Box>
-          </Box> : null}
+          <FisAccommodationRequests requests={reportedRequests} actionLabel="Zimmerwunsch übernehmen"
+            disabled={request => saving || booked || !request.roomType}
+            onSelect={permissions.canEdit ? request => {
+              const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
+              setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
+                roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
+                requirementTouched: true, releaseRequirement: false}));
+            } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
           {athlete?.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && <StatusChip tone={athlete.accommodationRequirement === 'UNRESOLVED' ? 'error' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
           {stay.requirement === 'UNRESOLVED' && <Alert severity="warning" sx={{ my: 1 }}>Unterkunftsbedarf offen. Bitte eine Entscheidung treffen. Bis dahin bleibt die Person von der Disposition ausgeschlossen.</Alert>}

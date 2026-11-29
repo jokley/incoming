@@ -2565,13 +2565,23 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             from routes.athletes import accommodation_requests_from_preview, add_accommodation_decision
             source_cache = {v.id: (v, json.loads(v.preview_json or '{}')) for v in session.versions
                             if v.id in preview.get('submissionSources', {}).values()}
+            people_by_row = {version_id: {p.get('sourceRowNumber', p.get('rowNumber')): p
+                                          for p in source.get('people', [])}
+                             for version_id, (_, source) in source_cache.items()}
+            rooms_by_key = {}
+            for room in preview.get('rooms', []):
+                for key in (room.get('person1Key'), room.get('person2Key')):
+                    if key:
+                        rooms_by_key.setdefault(key, []).append(room)
             for person in preview.get('people', []):
+                requests = accommodation_requests_from_preview(person, preview, session.current_version, source_cache,
+                    people_by_row=people_by_row, related_rooms=rooms_by_key.get(person['matchKey'], []))
+                person['reportedAccommodationRequests'] = requests
                 if person.get('accommodationRequirementSource') != 'MANUAL':
                     continue
                 fields = SimpleNamespace(accommodation_requirement=person['accommodationRequirement'],
                     accommodation_requirement_source='MANUAL', room_type=person.get('roomType'),
                     shared_with_name=person.get('sharedWithName'))
-                requests = accommodation_requests_from_preview(person, preview, session.current_version, source_cache)
                 add_accommodation_decision(person, fields, requests)
             payload['preview'] = preview
     if include_preview and payload.get('preview') and read_context is not None:

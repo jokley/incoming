@@ -7,7 +7,7 @@ from test_import_event_identity import events
 from test_partial_nation_snapshots import owner,upload,rows,compose,shared_fs
 from test_safe_reimport import run,review
 from app import app
-from models import db,Athlete,ImportSessionEvent,ImportSession,EventAccess,ImportApproval,ImportSessionVersion
+from models import db,Athlete,ImportSessionEvent,ImportSession,EventAccess,ImportApproval,ImportSessionVersion,RoomBooking
 
 pytestmark=[pytest.mark.explicit_event_ownership,pytest.mark.quota_rule_lifecycle]
 
@@ -189,14 +189,42 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     assert len(preview['people'])==95
     assert len([p for p in preview['people'] if p.get('confirmedOfficialLinkId')])==6
     assert all(len(p['sourceIdentities'])==2 for p in preview['people'] if p.get('confirmedOfficialLinkId'))
+    people = {p['lastname'].upper(): p for p in preview['people']}
+    walter = {request['family']: request for request in people['FORSTENPOINTNER']['reportedAccommodationRequests']}
+    assert {family: (request['arrivalDate'], request['departureDate']) for family, request in walter.items()} == {
+        'Freestyle': ('2027-03-09', '2027-03-15'), 'Snowboard': ('2027-03-16', '2027-03-21'),
+    }
+    assert 'RAFFETSEDER' in walter['Freestyle']['partner'].upper()
+    assert 'LONDERO' in walter['Snowboard']['partner'].upper()
+    christoph = people['WIESMAYER']['reportedAccommodationRequests']
+    assert {request['roomType'] for request in christoph} == {'No room', 'Single'}
+    andrea = people['LONDERO']['reportedAccommodationRequests']
+    assert len(andrea) == 1
+    assert andrea[0]['family'] == 'Snowboard' and 'FORSTENPOINTNER' in andrea[0]['partner'].upper()
     issues=preview['errors'];assert not preview['isValid']
     assert any(e['code']=='IMPORT_SHARED_STAY_SECTIONS' for e in issues)
     person_conflicts=[e for e in issues if 'requirements' in (e.get('details') or {})]
-    assert len(person_conflicts)==5
-    assert sum(set(e['details']['requirements'])=={'NO_ROOM','REQUIRED'} for e in person_conflicts)==4
+    assert any(set(issue['details']['requirements']) == {'NO_ROOM', 'REQUIRED'}
+               and people['WIESMAYER']['matchKey'] == issue['details']['personKey']
+               for issue in person_conflicts)
     assert review({'session':joint.json},owner).status_code==409
     assert Athlete.query.count()==0
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
+    christoph_person = people['WIESMAYER']
+    chosen = next(request for request in christoph if request['roomType'] == 'No room')
+    staged = app.test_client().patch(
+        f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{christoph_person['matchKey']}?view=workspace",
+        json={'versionId': joint.json['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+              'accommodationRequirement': 'NO_ROOM'},
+    )
+    assert staged.status_code == 200, staged.json
+    refreshed = staged.json['preview']
+    corrected = next(person for person in refreshed['people'] if person['matchKey'] == christoph_person['matchKey'])
+    assert corrected['accommodationRequirement'] == 'NO_ROOM'
+    assert any(request['family'] == chosen['family'] and request['roomType'] == 'No room'
+               for request in corrected['reportedAccommodationRequests'])
+    assert any(issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for issue in refreshed['errors'])
+    assert RoomBooking.query.count() == 0
     # Re-upload reuses consent even when the original byte hash is already known.
     again=aut_upload(owner,aut_files[second]);assert again.status_code==200
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6

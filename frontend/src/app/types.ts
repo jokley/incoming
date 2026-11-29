@@ -177,11 +177,22 @@ export interface StayWindow {
  intervals?: Array<{checkInDate:string;checkOutDate:string}>;
 }
 
+export interface FisAccommodationRequest {
+  family?: string | null;
+  version: number;
+  entryRow?: number | null;
+  roomType?: string | null;
+  partner?: string | null;
+  arrivalDate?: string | null;
+  departureDate?: string | null;
+  roomRows: number[];
+  matchesDecision?: boolean;
+}
+
 export interface Athlete extends AccommodationRateFields, AccommodationRequirementFields {
   operativeAccommodationDeviations?: OperativeAccommodationDeviations;
   accommodationDecisionLabel?: string;
-  reportedAccommodationRequests?: Array<{family?: string; version: number; entryRow?: number;
-    roomType?: string; partner?: string; arrivalDate?: string; departureDate?: string; roomRows: number[]; matchesDecision?: boolean}>;
+  reportedAccommodationRequests?: FisAccommodationRequest[];
   stayWindow?:StayWindow;
   accommodationCoverage?: AccommodationCoverage;
   id: string;
@@ -547,6 +558,7 @@ export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommoda
 }>>;
 
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
+  reportedAccommodationRequests?: FisAccommodationRequest[];
   fisCode?: string | null;
   unresolvedSourceAccommodation?: boolean;
   operativeAccommodationDeviations?: OperativeAccommodationDeviations;
