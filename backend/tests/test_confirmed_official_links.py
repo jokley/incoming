@@ -176,7 +176,7 @@ def aut_upload(owner,files,*,reuse=False):
 
 
 @pytest.mark.parametrize('first,second',[('SB','FS'),('FS','SB')])
-def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_conflicts(owner,aut_files,first,second):
+def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_conflicts(owner,aut_files,first,second,monkeypatch):
     initial=aut_upload(owner,aut_files[first]);assert initial.status_code==200
     proposal=aut_upload(owner,aut_files[second]);assert proposal.status_code==422
     assert proposal.json['error']=='OFFICIAL_IDENTITY_REVIEW_REQUIRED'
@@ -247,6 +247,63 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     if requirement == christoph_person['accommodationRequirement']:
         assert decision.title == 'Unterkunftsbedarf ausdrücklich bestätigt'
     assert RoomBooking.query.count() == 0
+    required_keys = {p['matchKey'] for p in refreshed['people'] if p['accommodationRequirement'] == 'REQUIRED'}
+    solo = next(room['person1Key'] for room in refreshed['rooms']
+                if room['person1Key'] in required_keys and room['roomType'] == 'Single'
+                and not room.get('person2Key') and not room.get('sharedWithRawName'))
+    corrected_stay = client.patch(
+        f'{session_url}/accommodation-requirements/{solo}?view=workspace',
+        json={'versionId': current['currentVersionId'], 'planDigest': refreshed['changePlan']['digest'],
+              'operativeAccommodation': {'roomType': 'Double'}},
+    )
+    assert corrected_stay.status_code == 200, corrected_stay.json
+    refreshed = corrected_stay.json['preview']
+    # Reproduce a legacy draft through the regular PATCH, with the old single-person
+    # command semantics for that one save. An unkeyed issue has no verified owner.
+    import sys
+    routes = sys.modules['app']
+    recalculate = routes.recalculate_fis_import_preview
+    walter_key = people['FORSTENPOINTNER']['matchKey']
+    andrea_key = people['LONDERO']['matchKey']
+    unkeyed = {'code': 'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+               'message': 'Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',
+               'details': {'personKey': None}}
+
+    def legacy_recalculate(draft, **kwargs):
+        draft['accommodationRequirementOverrides'][walter_key].pop('sharedDeferral', None)
+        if unkeyed not in draft['sharedAccommodationIssues']:
+            draft['sharedAccommodationIssues'].append(unkeyed)
+        return recalculate(draft, **kwargs)
+
+    endpoint = f'{session_url}/accommodation-requirements/{walter_key}?view=workspace'
+    command = {'versionId': current['currentVersionId'], 'accommodationRequirement': 'UNRESOLVED'}
+    with monkeypatch.context() as legacy:
+        legacy.setattr(routes, 'recalculate_fis_import_preview', legacy_recalculate)
+        opened = client.patch(endpoint, json={**command, 'planDigest': refreshed['changePlan']['digest']})
+    assert opened.status_code == 200, opened.json
+    opened_preview = opened.json['preview']
+    prior = opened_preview['accommodationRequirementOverrides'][walter_key]
+    assert prior['requirement'] == 'UNRESOLVED' and not prior.get('sharedDeferral')
+    assert any(issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS' for issue in opened_preview['errors'])
+
+    upgraded = client.patch(endpoint, json={**command, 'planDigest': opened_preview['changePlan']['digest']})
+    assert upgraded.status_code == 200, upgraded.json
+    reviewed = upgraded.json['preview']
+    overrides = reviewed['accommodationRequirementOverrides']
+    assert overrides[walter_key]['sharedDeferral'] is True
+    assert overrides[walter_key]['roomWish'] == prior['roomWish']
+    assert overrides[christoph_person['matchKey']] == opened_preview['accommodationRequirementOverrides'][christoph_person['matchKey']]
+    assert reviewed['operativeAccommodationOverrides'] == opened_preview['operativeAccommodationOverrides']
+    assert reviewed['submissionSources'] == opened_preview['submissionSources']
+    assert reviewed['submissionSourceDigests'] == opened_preview['submissionSourceDigests']
+    assert reviewed['errors'] == [unkeyed]
+    people_by_key = {p['matchKey']: p for p in reviewed['people']}
+    assert people_by_key[walter_key]['arrivalDate'] is None
+    assert people_by_key[walter_key]['departureDate'] is None
+    assert people_by_key[andrea_key]['accommodationRequirement'] == 'UNRESOLVED'
+    assert people_by_key[andrea_key]['sharedWithName'] is None
+    assert RoomBooking.query.count() == 0
+
     # Re-upload reuses consent even when the original byte hash is already known.
     again=aut_upload(owner,aut_files[second]);assert again.status_code==200
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
