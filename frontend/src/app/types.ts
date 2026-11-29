@@ -178,6 +178,7 @@ export interface StayWindow {
 }
 
 export interface Athlete extends AccommodationRateFields, AccommodationRequirementFields {
+  operativeAccommodationDeviations?: OperativeAccommodationDeviations;
   accommodationDecisionLabel?: string;
   reportedAccommodationRequests?: Array<{family?: string; version: number; entryRow?: number;
     roomType?: string; partner?: string; arrivalDate?: string; departureDate?: string; roomRows: number[]; matchesDecision?: boolean}>;
@@ -538,9 +539,18 @@ export interface ImportControl {
   competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null;people:number;athletes:number;sportEntries?:Array<{nation:string;reported:number;regularMax:number|null;status?:'NUMERIC_OK'|'TITLE_COVERED'|'REVIEW_REQUIRED'|'INCOMPLETE'|'TEAM_RULE';reason?:string;sharedPoolRegularMax?:number;sharedPoolChampionStarters?:number;sharedPoolUnverifiedAdditional?:number;poolPersonKeys?:string[];aboveRegular:number;championStarters:number;unverifiedAdditional:number;personKeys:string[];champions:Array<{personKey:string;source:string}>;sharedPoolReported:number|null;allocationConfirmed:false}>}>;
 }
 
+export type OperativeAccommodationField = 'arrivalDate' | 'departureDate' | 'roomType';
+export type OperativeAccommodationChanges = Partial<Record<OperativeAccommodationField, string>>;
+export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommodationField, {
+  source?: string | null;
+  reviewRequired: boolean;
+}>>;
+
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
   fisCode?: string | null;
   unresolvedSourceAccommodation?: boolean;
+  operativeAccommodationDeviations?: OperativeAccommodationDeviations;
+  operativeAccommodationSource?: Partial<Record<OperativeAccommodationField, string | null>>;
   entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;

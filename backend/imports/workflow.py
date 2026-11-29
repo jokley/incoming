@@ -254,7 +254,10 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         return True
 
     def project_source(people,version,source):
+        for person in people:
+            person.update(person.pop('_operativeAccommodationOriginal', {}))
         if version.id in imported:
+            source.pop('operativeAccommodationOverrides', None)
             source.pop('accommodationRateOverrides',None)
             source.pop('accommodationRequirementOverrides',None)
         imported_source=version.id in imported
@@ -457,7 +460,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     if shared_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
-    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
+    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','operativeAccommodationOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
         commands={}
         for version,source in sources:
             for key,value in source.get(field,{}).items():
@@ -660,6 +663,7 @@ def fork_review_version(session, preview, username, *, source_version=None, pres
     if not preserve_overrides:
         preview.pop('accommodationRateOverrides',None)
         preview.pop('accommodationRequirementOverrides',None)
+        preview.pop('operativeAccommodationOverrides',None)
     preview['carriedSingleRoomQuotaExemptKeys']=list(preview.get('singleRoomQuotaExemptOverrides',{}))
     preview.pop('_workflow',None)
     token=uuid.uuid4().hex

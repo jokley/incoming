@@ -250,17 +250,17 @@ def accommodation_requests_from_preview(person, preview, review, cache):
             if not partner and len(rooms) == 1:
                 room = rooms[0][0]
                 partner = room.get('person2Name') if identity == room.get('person1Key') else room.get('person1Name')
-            requests.append(dict(family=families.get(source.id), version=source.version, entryRow=row.get('row'),
+            requests.append(dict(family=families.get(source.id), version=source.version, reviewVersionId=review.id, entryRow=row.get('row'),
                 roomType=evidence.get('roomType'), partner=partner,
                 arrivalDate=evidence.get('arrivalDate') or original.get('arrivalDate'),
                 departureDate=evidence.get('departureDate') or original.get('departureDate'),
                 roomRows=[number for _, number in rooms if number is not None]))
         return requests
-    evidence = person.get('entryAccommodationSource') or person
-    return [dict(family=(preview.get('replacementScope') or {}).get('family'), version=review.version,
+    evidence = person.get('entryAccommodationSource') or person.get('operativeAccommodationSource') or person
+    return [dict(family=(preview.get('replacementScope') or {}).get('family'), version=review.version, reviewVersionId=review.id,
         entryRow=evidence.get('row', person.get('rowNumber')), roomType=evidence.get('roomType'),
-        partner=evidence.get('sharedWithName'), arrivalDate=person.get('arrivalDate'),
-        departureDate=person.get('departureDate'), roomRows=[])]
+        partner=evidence.get('sharedWithName'), arrivalDate=evidence.get('arrivalDate'),
+        departureDate=evidence.get('departureDate'), roomRows=[])]
 
 
 def add_accommodation_decision(data, athlete, requests):
@@ -329,6 +329,16 @@ def get_athlete(athlete_id):
         'CURRENT' if coverage == 'FULLY_ASSIGNED' else 'OPEN_ASSIGNMENT')
     data['reportedAccommodationRequests'] = reported_accommodation_requests(athlete)
     add_accommodation_decision(data, athlete, data['reportedAccommodationRequests'])
+    from imports.read_context import load_operative_accommodation
+    decisions = load_operative_accommodation([athlete]).get(athlete.id, {})
+    deviations = {}
+    for field, decision in decisions.items():
+        reported = {str(row[field]) for row in data['reportedAccommodationRequests'] if row.get(field)}
+        if reported and reported != {str(data.get(field))}:
+            deviations[field] = {'source': ' / '.join(sorted(reported)),
+                                 'reviewRequired': bool(decision.get('legacy') or (decision['source'] and reported != {decision['source']}))}
+    if deviations:
+        data['operativeAccommodationDeviations'] = deviations
     return jsonify(data)
 
 
