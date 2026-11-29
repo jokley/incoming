@@ -2728,7 +2728,10 @@ def stage_accommodation_requirement(session_id, person_key):
                 return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
             override['sharedRequirementDecision'] = True
         if requested == 'UNRESOLVED':
-            override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')}
+            # Reconfirming an open draft must keep the original wish available for undo.
+            override['roomWish'] = previous.get('roomWish') if previous.get('requirement') == 'UNRESOLVED' else None
+            if override['roomWish'] is None:
+                override['roomWish'] = {key: target.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')}
             if shared_deferral:
                 override['sharedDeferral'] = True
         if requested == 'NO_DISPO':

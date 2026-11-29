@@ -103,10 +103,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT');
   const stagedOpen = !person.existingAthleteId && person.accommodationRequirement === 'UNRESOLVED'
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
+  const hasSharedDeferralConflict = Boolean(person.confirmedOfficialLinkId && preview.submissionSources
+    && blockers.some(issue => ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code)));
   const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
-    && blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT', 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS',
-      'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code) || Boolean(person.confirmedOfficialLinkId && preview.submissionSources
-        && ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code)));
+    && (hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
+      'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code)));
   const operative = correction?.field === 'operative' ? correction.value : {};
   const dateValue = (field: 'arrivalDate' | 'departureDate') => operative[field] ?? person[field] ?? '';
   const arrival = dateValue('arrivalDate');
@@ -246,7 +247,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           Offene Übernahme zurücknehmen
         </OpsButton>}
         {canDefer && <OpsButton disabled={!canWrite || correction?.field === 'rate'}
-          onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>Unterkunft offen übernehmen</OpsButton>}
+          onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>{stagedOpen && hasSharedDeferralConflict ? 'Gemeinsame offene Übernahme bestätigen' : 'Unterkunft offen übernehmen'}</OpsButton>}
         {correction?.field === 'requirement' && correction.value === 'UNRESOLVED' && <p className="text-sm text-[var(--ops-warning)]">Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.{person.confirmedOfficialLinkId && preview.submissionSources && ' Betroffene Zimmerpartner bleiben ebenfalls offen.'}</p>}
         {correction?.field === 'requirement' && correction.value === null && <p className="text-sm">Beim Speichern wird der Quellwert erneut geprüft.</p>}
         {error && correction?.field === 'requirement' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
