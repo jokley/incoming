@@ -55,7 +55,7 @@ import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
 import { competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
-import { actionableQuotaCaseCount, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
+import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
   AssignmentGridBooking,
   AssignmentGridHotel,
@@ -474,8 +474,8 @@ export function Assignments() {
   };
 
   const actionableQuotaCases = useMemo(
-    () => actionableQuotaCaseCount(currentQuotaUsage,unallocatedSingleRooms),
-    [currentQuotaUsage,unallocatedSingleRooms]
+    () => currentQuotaUsage.filter(quotaRequiresAction).length,
+    [currentQuotaUsage]
   );
   const pendingQuotaDecisions = useMemo(
     () => currentQuotaUsage.filter((row) => row.quotaStatus === 'DECISION_REQUIRED' || row.openApprovals > 0),
@@ -777,6 +777,8 @@ export function Assignments() {
           progress={queueProgress}
           progressReady={personStatusReady&&!quotaOverview.personSummary?.virtualGroups&&!quotaOverview.personSummary?.planningConflicts} progressScope={statusScope}
           actionableQuotaCases={actionableQuotaCases}
+          contextlessSingleRoomCases={unallocatedSingleRooms.length}
+          officialsOverContexts={currentQuotaUsage.filter(exceedsOfficialsLimit).length}
           saving={saving}
           onRefresh={handleRefresh}
           quotaRows={currentQuotaUsage}
@@ -1034,6 +1036,8 @@ function TopBar({
   onViewChange,
   progress, progressReady=true, progressScope='Personen',
   actionableQuotaCases,
+  contextlessSingleRoomCases,
+  officialsOverContexts,
   saving,
   onRefresh,
   quotaRows,
@@ -1044,6 +1048,8 @@ function TopBar({
   progress: { done: number; total: number; percent: number };
   progressReady?:boolean; progressScope?:string;
   actionableQuotaCases: number;
+  contextlessSingleRoomCases: number;
+  officialsOverContexts: number;
   saving: boolean;
   onRefresh: () => void;
   quotaRows: OfficialQuotaUsage[];
@@ -1093,9 +1099,16 @@ function TopBar({
           </span>
         </div>
 
-        {actionableQuotaCases > 0 && (
+        {officialsOverContexts > 0 && (
           <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
-            {actionableQuotaCases} offene Quotenkontexte
+            Officials-Limit überschritten ({officialsOverContexts})
+          </div>
+        )}
+        {(actionableQuotaCases > 0 || contextlessSingleRoomCases > 0) && (
+          <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
+            {actionableQuotaCases > 0 && `${actionableQuotaCases} Kontexte mit offener EZ-Entscheidung`}
+            {actionableQuotaCases > 0 && contextlessSingleRoomCases > 0 && ' · '}
+            {contextlessSingleRoomCases > 0 && `${contextlessSingleRoomCases} Personen ohne EZ-Quotenkontext`}
           </div>
         )}
 
@@ -1120,17 +1133,17 @@ function LiveQuotaStrip({ rows, onOpen, refreshing }: { rows: OfficialQuotaUsage
   if (!row) return null;
 
   return (
-    <button onClick={onOpen} aria-busy={refreshing} aria-label={`Quoten: gemeldete Officials ${row.registeredOfficials ?? row.assignedOfficials} von ${row.officialQuota}, als EZ gewertete Personen ${row.singleRoomsUsed} von ${row.singleRoomsAllowed}`} className="relative hidden items-stretch overflow-hidden rounded-xl border border-[var(--ops-border-strong)] bg-[var(--ops-assignment-card)] text-left shadow-[var(--ops-assignment-kpi-shadow)] transition-all hover:border-[var(--ops-primary)] hover:bg-[var(--ops-assignment-card-hover)] hover:shadow-[var(--ops-assignment-kpi-hover-shadow)] xl:flex">
+    <button onClick={onOpen} aria-busy={refreshing} aria-label={`Quoten: gemeldete Officials ${row.registeredOfficials ?? row.assignedOfficials} von ${row.officialQuota}, quotenrelevant im EZ belegte Personen ${row.singleRoomsUsed} von ${row.singleRoomsAllowed}`} className="relative hidden items-stretch overflow-hidden rounded-xl border border-[var(--ops-border-strong)] bg-[var(--ops-assignment-card)] text-left shadow-[var(--ops-assignment-kpi-shadow)] transition-all hover:border-[var(--ops-primary)] hover:bg-[var(--ops-assignment-card-hover)] hover:shadow-[var(--ops-assignment-kpi-hover-shadow)] xl:flex">
       {refreshing && <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-1 bg-[var(--ops-surface)]/95 py-0.5 text-[9px] text-[var(--ops-assignment-text-accent)]" role="status" aria-live="polite"><RefreshCw className="h-2.5 w-2.5 animate-spin" /> wird aktualisiert</span>}
       <span className="min-w-[100px] border-r border-[var(--ops-divider)] px-3 py-1.5">
-        <span title={`Gemeldet: ${row.registeredOfficials ?? row.assignedOfficials}; zugewiesen: ${row.assignedOfficials}; reguläres Limit: ${row.officialQuota}`} className="block text-[9px] font-bold uppercase tracking-wider text-[var(--ops-text-muted)]">Officials gemeldet</span>
+        <span title={`Gemeldet: ${row.registeredOfficials ?? row.assignedOfficials}; zugewiesen: ${row.assignedOfficials}; reguläres Limit: ${row.officialQuota}`} className="block text-[9px] font-bold uppercase tracking-wider text-[var(--ops-text-muted)]">Officials gemeldet / Limit</span>
         <span className={`flex items-center gap-1.5 font-mono font-bold ${(row.registeredOfficials ?? row.assignedOfficials) > row.officialQuota ? 'text-[var(--ops-assignment-text-warning)]' : 'text-[var(--ops-text)]'}`}>
           {row.registeredOfficials ?? row.assignedOfficials} / {row.officialQuota}
           {(row.registeredOfficials ?? row.assignedOfficials) <= row.officialQuota && <Check className="h-3.5 w-3.5 text-emerald-400" />}
         </span>
       </span>
       <span className="min-w-[112px] px-3 py-1.5">
-        <span className="block text-[9px] font-bold uppercase tracking-wider text-[var(--ops-text-muted)]">Einzelzimmer</span>
+        <span className="block text-[9px] font-bold uppercase tracking-wider text-[var(--ops-text-muted)]">Quotenrelevante EZ / Limit</span>
         <span className={`flex items-center gap-1.5 font-mono font-bold ${evaluateQuotaUsageRow(row).hasViolation ? 'text-[var(--ops-assignment-text-warning)]' : 'text-[var(--ops-text)]'}`}>
           {row.singleRoomsUsed} / {row.singleRoomsAllowed}
           {!evaluateQuotaUsageRow(row).hasViolation && <Check className="h-3.5 w-3.5 text-emerald-400" />}
@@ -2325,7 +2338,8 @@ export function QuotasPanel({
   refreshing: boolean;
 }) {
   const cards = buildQuotaCards(rows);
-  const issues = actionableQuotaCaseCount(cards,unallocated);
+  const issues = cards.filter(quotaRequiresAction).length;
+  const officialsOver = cards.filter(exceedsOfficialsLimit).length;
   return (
     <div className="h-full overflow-auto bg-[var(--ops-background)] p-5 lg:p-6" aria-busy={refreshing}>
       <div className="mb-6 flex flex-col gap-4 border-b border-[var(--ops-divider)] pb-5 sm:flex-row sm:items-end sm:justify-between">
@@ -2336,7 +2350,8 @@ export function QuotasPanel({
         </div>
         <div className="flex gap-2">
           <SummaryPill label="Kombinationen" value={cards.length} />
-          <SummaryPill label="Handlungsbedarf" value={issues} warning={issues > 0} />
+          <SummaryPill label="Officials-Limit überschritten" value={officialsOver} warning={officialsOver > 0} />
+          <SummaryPill label="Kontexte mit offener EZ-Entscheidung" value={issues} warning={issues > 0} />
         </div>
       </div>
       <div className="mb-5 rounded-xl border border-[var(--ops-border)] bg-[var(--ops-surface-raised)] p-4">
@@ -2373,8 +2388,8 @@ export function QuotasPanel({
                 </div>
 
                 <div className="space-y-3">
-                 <div><h4 className="mb-1 text-xs font-semibold">Officials</h4><div className="grid grid-cols-3 gap-2"><KpiBlock label="Erlaubt" value={String(card.officialQuota)}/><KpiBlock label="Vorhanden" value={String(card.registeredOfficials)}/><KpiBlock label="Abweichung" value={card.officialsDeviation?`+${card.officialsDeviation}`:'0'} warning={officialsOver}/></div></div>
-                 <div><h4 className="mb-1 text-xs font-semibold">Einzelzimmer · tatsächliche EZ-Wertung</h4><div className="grid grid-cols-3 gap-2"><KpiBlock label="Erlaubt" value={String(card.singleRoomsAllowed)}/><KpiBlock label="Genutzt" value={String(card.singleRoomsRequested)}/><KpiBlock label="Abweichung" value={card.singleRoomsPending?`+${card.singleRoomsPending}`:'0'} warning={singlesOver}/></div></div>
+                 <div><h4 className="mb-1 text-xs font-semibold">Officials</h4><div className="grid grid-cols-3 gap-2"><KpiBlock label="Limit" value={String(card.officialQuota)}/><KpiBlock label="Gemeldet" value={String(card.registeredOfficials)}/><KpiBlock label="Überschreitung" value={card.officialsDeviation?`+${card.officialsDeviation}`:'0'} warning={officialsOver}/></div></div>
+                 <div><h4 className="mb-1 text-xs font-semibold">Tatsächliche EZ-Belegung · Personen</h4><div className="grid grid-cols-3 gap-2"><KpiBlock label="Erlaubt" value={String(card.singleRoomsAllowed)}/><KpiBlock label="Belegt" value={String(card.singleRoomsRequested)}/><KpiBlock label="Offene Entscheidungen" value={card.singleRoomsPending?`+${card.singleRoomsPending}`:'0'} warning={singlesOver}/></div></div>
                 </div>
                 <p className="mt-2 text-xs text-[var(--ops-text-muted)]">{card.athletes} für Unterkunft eingeplant · Genehmigungen und Ausnahmen in den Details</p>
                 <div className="mt-4 flex items-center justify-between border-t border-[var(--ops-divider)] pt-4 text-xs"><span className="text-[var(--ops-text-muted)]">{card.accommodationPeopleRequired ? `${dispatchPct}% disponiert` : 'Kein Unterkunftsbedarf'}</span><span className="flex items-center gap-1 font-semibold text-[var(--ops-primary)]">Details öffnen <ArrowRight className="h-3.5 w-3.5 transition-transform group-hover:translate-x-1" /></span></div>
@@ -2485,7 +2500,7 @@ function QuotaDetail({ quotaKey, rows, allUnits, assignedUnits, hotels, onShowDe
     </header>
     <div className="flex-1 space-y-4 overflow-auto p-6">
       <DetailSection icon={<Eye className="h-4 w-4" />} title="Übersicht">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-6"><KpiBlock label="Athleten" value={`${card.athletes}`} /><KpiBlock label="Officials gemeldet / Limit" value={`${card.registeredOfficials} / ${card.officialQuota}`} warning={officialsOver} title={officialBasisTooltip(card)} /><KpiBlock label="Einzelzimmer" value={`${card.singleRoomsUsed} / ${card.singleRoomsAllowed}`} warning={singlesOver} /><KpiBlock label="Sonder-EZ" value={`${card.quotaExemptSingleRooms ?? 0}`} /><KpiBlock label="Mehrpreise" value={`${additionalCostPeople.length}`} warning={additionalCostPeople.length > 0} /><KpiBlock label="Disposition" value={card.accommodationPeopleRequired ? `${card.accommodationPeopleFullyAssigned} / ${card.accommodationPeopleRequired}` : 'Kein Unterkunftsbedarf'} /></div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-6"><KpiBlock label="Athleten eingeplant" value={`${card.athletes}`} /><KpiBlock label="Officials gemeldet / Limit" value={`${card.registeredOfficials} / ${card.officialQuota}`} warning={officialsOver} title={officialBasisTooltip(card)} /><KpiBlock label="EZ belegt · quotenrelevant / Limit" value={`${card.singleRoomsRequested} · ${card.singleRoomsUsed} / ${card.singleRoomsAllowed}`} warning={singlesOver} /><KpiBlock label="EZ-Ausnahmen" value={`${card.quotaExemptSingleRooms ?? 0}`} /><KpiBlock label="Genehmigte EZ-Mehrpreise" value={`${additionalCostPeople.length}`} warning={additionalCostPeople.length > 0} /><KpiBlock label="Disposition" value={card.accommodationPeopleRequired ? `${card.accommodationPeopleFullyAssigned} / ${card.accommodationPeopleRequired}` : 'Kein Unterkunftsbedarf'} /></div>
       </DetailSection>
       <QuotaPersonGroups row={rows.find(row=>row.nationCode===card.nationCode && row.discipline===card.discipline && row.gender===card.gender)}/>
       <DetailSection icon={<Bed className="h-4 w-4" />} title="Einzelzimmerentscheidungen">

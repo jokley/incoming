@@ -25,7 +25,7 @@ import {
   TextField,
   Typography,
 } from '@mui/material';
-import { Building2, Crown, CalendarDays, Check, ChevronRight, ClipboardList, FilterX, LockKeyhole, MessageSquareText, Search, ShieldCheck, UserRound } from 'lucide-react';
+import { Building2, Crown, CalendarDays, Check, ChevronRight, ClipboardList, FilterX, LockKeyhole, MessageSquareText, Search, UserRound } from 'lucide-react';
 import { clsx } from 'clsx';
 
 import { usePermissions } from '../auth/AuthProvider';
@@ -35,7 +35,7 @@ import { api } from '../services/api';
 import { assignmentWorkspaceHref } from '../services/auditActivity';
 import { competitionFilterGroups, competitionGroupSelected, toggleCompetitionGroup, matchesCompetitionSelection, sportAreaOptions, type CompetitionFilterGroup } from '../services/athleteCompetitionFilters';
 import { competitionDisplayList, competitionMembershipList, previewEventGroupLabel, competitionDisplayName, sportAreaValue } from '../services/competitionPresentation';
-import { accommodationSurcharge } from '../services/accommodationSurcharge';
+import { accommodationSurchargeEvidence, accommodationSurchargeLabel } from '../services/accommodationSurcharge';
 import { athleteWorkCategory, WORK_CATEGORY_LABELS } from '../services/workflowStatus';
 import { ImportConflictNotice } from './ImportConflictNotice';
 import { SingleRoomAssignmentBadges } from './SingleRoomStatusBadge';
@@ -125,10 +125,11 @@ function AthleteNoteBadge({ label, note, athlete, onOpen }: { label: 'Intern' | 
   return <Tooltip><TooltipTrigger asChild><button type="button" onClick={event => { event.stopPropagation(); onOpen(athlete); }} className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${semanticToneClasses.info}`}><MessageSquareText className="h-3 w-3" aria-hidden="true" />{label}</button></TooltipTrigger><TooltipContent side="top" sideOffset={5} className="max-w-80 whitespace-pre-wrap break-words bg-[var(--ops-text)] text-left text-xs leading-relaxed text-[var(--ops-surface)]">{note}</TooltipContent></Tooltip>;
 }
 
-function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNext, position, people }: {
+function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNext, position, people, surchargeEvidence }: {
   onUpdate: (athlete: Athlete) => void; onNext: (athlete: Athlete) => void; athlete: Athlete | null;
   open: boolean; onClose: () => void; onShowDecision: (id: string) => void;
   position?: string; people: Athlete[];
+  surchargeEvidence?: {approved: boolean; pending: boolean} | null;
 }) {
   const permissions = usePermissions();
   const navigate = useNavigate();
@@ -223,23 +224,17 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     slotProps={{ paper: { sx: { maxHeight: '92vh' } } }}
   >
     <DialogTitle sx={{ px: { xs: 2.5, sm: 3 }, py: 2.5 }}>
-      <Stack direction="row" alignItems="center" justifyContent="space-between" gap={2}>
-        <Box>
-          <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 800, letterSpacing: '0.14em' }}>Athletenverwaltung</Typography>
-          <Typography id="athlete-dialog-title" variant="h3" component="h2" sx={{ mt: -0.25 }}>Athlet bearbeiten</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            {athlete ? `${athlete.firstname} ${athlete.lastname} · ${athlete.nationCode}` : 'Athletendetails'}{position && ` · ${position}`}
-          </Typography>
-        </Box>
-        <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 1, color: 'text.secondary', fontSize: 12, fontWeight: 700 }}>
-          <ShieldCheck size={17} /> FIS-geführt
-        </Box>
-      </Stack>
+      <Typography id="athlete-dialog-title" variant="h3" component="h2">
+        {athlete ? `${athlete.firstname} ${athlete.lastname}` : 'Athletendetails'}
+      </Typography>
+      {athlete && <Typography variant="body2" color="text.secondary" sx={{mt: 0.5}}>
+        {[athlete.nationCode, athlete.function || 'Athlet', genderLabel(athlete.gender), position].filter(Boolean).join(' · ')}
+      </Typography>}
     </DialogTitle>
     <DialogContent dividers sx={{ p: { xs: 2, sm: 3 }, bgcolor: 'background.default' }}>
       <Stack spacing={2.5}>
         <DialogSection icon={<Building2 size={18} />} title="Unterkunft" subtitle="Zimmerzuweisungen werden in der Disposition bearbeitet.">
-          <FisAccommodationRequests requests={reportedRequests} actionLabel="Zimmerwunsch übernehmen"
+          <FisAccommodationRequests requests={reportedRequests} operative={athlete} actionLabel="Zimmerwunsch übernehmen"
             disabled={request => saving || booked || !request.roomType}
             onSelect={permissions.canEdit ? request => {
               const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
@@ -248,8 +243,6 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
                 requirementTouched: true, releaseRequirement: false}));
             } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
-          {athlete?.accommodationDecisionLabel && athlete.accommodationDecisionLabel !== 'Abweichung FIS' && <StatusChip tone={athlete.accommodationRequirement === 'UNRESOLVED' ? 'error' : 'neutral'}>{athlete.accommodationDecisionLabel}</StatusChip>}
-          {stay.requirement === 'UNRESOLVED' && <Alert severity="warning" sx={{ my: 1 }}>Unterkunftsbedarf offen. Bitte eine Entscheidung treffen. Bis dahin bleibt die Person von der Disposition ausgeschlossen.</Alert>}
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
             onChange={event => setStay(current => ({...current, requirementTouched: true, releaseRequirement: false,
               requirement: event.target.checked ? 'NO_DISPO' : 'REQUIRED'}))} />} />
@@ -269,7 +262,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               slotProps={{ inputLabel: { shrink: true } }} />
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="departureDate"/>
             </div>
-            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-requirement" select size="small" label="Unterkunftsbedarf"
+              helperText={stay.requirement === 'UNRESOLVED' ? 'Bedarf klären, damit die Person disponiert werden kann.' : undefined}
+              FormHelperTextProps={{sx: {color: 'warning.main'}}} slotProps={{select: {SelectDisplayProps: {'aria-label': 'Unterkunftsbedarf'}}}} value={stay.requirement === 'NO_DISPO' ? 'NO_DISPO' : stay.requirement}
               disabled={!permissions.canEdit || saving || stay.requirement === 'NO_DISPO' || stay.releaseRequirement}
               onChange={event => setStay(current => ({...current, requirement: event.target.value as AccommodationRequirement, requirementTouched: true, releaseRequirement: false}))}>
               <MenuItem value="UNRESOLVED" disabled>Unterkunftsbedarf offen</MenuItem>
@@ -305,8 +300,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             <ReadonlyField label="Hotel" value={athlete ? personAccommodation(athlete).hotelLabel : undefined} />
             <ReadonlyField label="Buchungsstatus" value={booked ? assignmentStatus : 'Keine Buchung'} />
             {booked && <ReadonlyField label="Gebuchter Zimmertyp" value={athlete ? personAccommodation(athlete).roomLabel : undefined} />}
-            <ReadonlyField label="Mehrpreis" value={accommodationSurcharge(athlete).applicable
-              ? (accommodationSurcharge(athlete).hasAccommodationSurcharge ? 'Ja' : 'Nein') : undefined} />
+            <ReadonlyField label="Mehrpreis" value={accommodationSurchargeLabel(athlete, surchargeEvidence)} />
           </FieldGrid>
           {athlete?.assignment?.hasAssignment && <Box sx={{ mt: 1.25 }}>
             <Button
@@ -337,13 +331,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
 
         <DialogSection icon={<UserRound size={18} />} title="Stammdaten (FIS)" subtitle="Synchronisiert über den FIS-Import und nicht manuell editierbar." badge={<><LockKeyhole size={13} /> Schreibgeschützt</>}>
           <FieldGrid>
-            <ReadonlyField label="Vorname" value={athlete?.firstname} />
-            <ReadonlyField label="Nachname" value={athlete?.lastname} />
-            <ReadonlyField label="Nation" value={athlete?.nationCode} />
             <ReadonlyField label="Wettbewerbe" value={competitionDisplayList(athlete?.disciplines, athlete?.discipline)} />
-            <ReadonlyField label="Aufenthalte" value={athlete?.stays?.map(stay => `${date(stay.arrivalDate)} – ${date(stay.departureDate)}${stay.discipline ? ` (${competitionDisplayName(stay.discipline)})` : ''}`).join(', ')} />
-            <ReadonlyField label="Gender" value={genderLabel(athlete?.gender)} />
-            <ReadonlyField label="Funktion" value={athlete?.function || 'Athlet'} />
+            <ReadonlyField label="Gemeldete FIS-Aufenthalte" value={athlete?.stays?.map(stay => `${date(stay.arrivalDate)} – ${date(stay.departureDate)}${stay.discipline ? ` (${competitionDisplayName(stay.discipline)})` : ''}`).join(', ')} />
             <ReadonlyField label="FIS-ID" value={athlete?.fisCode} emptyValue="Keine FIS-ID" />
             <Box sx={{ gridColumn: '1 / -1' }}><ReadonlyField label="Bemerkung Athlet" value={athlete?.additionalItems} emptyValue="Keine FIS-Bemerkung" /></Box>
           </FieldGrid>
@@ -355,11 +344,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
           </FieldGrid>
         </DialogSection>
 
-        <DialogSection icon={<ClipboardList size={18} />} title="Import" subtitle="Vorbereitet für die zukünftige Änderungsverfolgung.">
+        <DialogSection icon={<ClipboardList size={18} />} title="Import und EZ-Entscheidung">
           <FieldGrid>
             <ReadonlyField label="Importdatum" value={date(athlete?.athletesLastSeenAt)} />
             <ReadonlyField label="Importstatus" value={athlete ? importLabel(athlete) : undefined} />
-            <ReadonlyField label="Quelle" value="FIS-Import" />
             <Box><Typography variant="caption" color="text.secondary">Einzelzimmerstatus</Typography><Box sx={{ mt: 0.75 }}><SingleRoomAssignmentBadges status={athlete?.single_room_status} countsAsSingle={athlete?.assignment?.countsAsSingle} exemptReason={athlete?.singleRoomQuotaExemptReason} /></Box></Box>
             {athlete?.single_room_decision_id && <Box sx={{ display: 'flex', alignItems: 'end' }}><Button size="small" variant="text" onClick={() => { onClose(); onShowDecision(String(athlete.single_room_decision_id)); }}>Entscheidung anzeigen</Button></Box>}
           </FieldGrid>
@@ -379,12 +367,12 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   </Dialog>;
 }
 
-function DialogSection({ icon, title, subtitle, badge, actions, emphasis = false, children }: { icon: ReactNode; title: string; subtitle: string; badge?: ReactNode; actions?: ReactNode; emphasis?: boolean; children: ReactNode }) {
+function DialogSection({ icon, title, subtitle, badge, actions, emphasis = false, children }: { icon: ReactNode; title: string; subtitle?: string; badge?: ReactNode; actions?: ReactNode; emphasis?: boolean; children: ReactNode }) {
   return <Box component="section" sx={{ overflow: 'hidden', border: '1px solid', borderColor: emphasis ? 'primary.main' : 'divider', borderRadius: 2, bgcolor: 'background.paper', boxShadow: emphasis ? '0 0 0 1px rgba(60, 148, 255, 0.12)' : 'none' }}>
     <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, px: 2.25, py: 1.75 }}>
       <Stack direction="row" gap={1.25} alignItems="flex-start">
         <Box sx={{ display: 'flex', color: emphasis ? 'primary.main' : 'text.secondary', mt: 0.25 }}>{icon}</Box>
-        <Box><Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{title}</Typography><Typography variant="caption" color="text.secondary">{subtitle}</Typography></Box>
+        <Box><Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{title}</Typography>{subtitle && <Typography variant="caption" color="text.secondary">{subtitle}</Typography>}</Box>
       </Stack>
       {badge && <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 0.75, color: 'text.secondary', fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap' }}>{badge}</Box>}
       {actions}
@@ -414,6 +402,7 @@ export function Athletes() {
   const requestedStatus = query.get('status') || '';
   const requestedMovement = query.get('movement') || '';
   const requestedDate = query.get('date') || '';
+  const [surcharges, setSurcharges] = useState<ReturnType<typeof accommodationSurchargeEvidence> | null>(null);
   const [athletes, setAthletes] = useState<Athlete[]>([]);
   const [filters, setFilters] = useState<Filters>({ ...emptyFilters, nation: requestedNation, competitions: requestedDiscipline ? [requestedDiscipline] : [], status: requestedStatus });
   const [search, setSearch] = useState('');
@@ -423,6 +412,14 @@ export function Athletes() {
   const [decisionId, setDecisionId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([api.getRoomAssignments(), api.getOfficialQuotaUsage()])
+      .then(([bookings, quotas]) => { if (active) setSurcharges(accommodationSurchargeEvidence(bookings, quotas)); })
+      .catch(() => { if (active) setSurcharges(null); });
+    return () => { active = false; };
+  }, []);
 
   useEffect(() => {
     const load = async () => {
@@ -561,6 +558,7 @@ export function Athletes() {
     {clarificationMessage && <Alert severity="success" role="status">{clarificationMessage}</Alert>}
     <AthleteDialog
       people={athletes}
+      surchargeEvidence={surcharges && selectedAthlete ? surcharges.get(selectedAthlete.id) : null}
       position={isGuided && selectedAthlete ? `${guidedDone + 1} von ${guidedDone + Math.max(1, pendingClarifications.length)}` : undefined}
       onUpdate={updated => {
         setSelectedAthlete(current => current ? {...current, ...updated} : updated);

@@ -101,6 +101,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const blocked = blockers.length > 0;
   const stayBlocked = blockers.some(issue => issue.category === 'stay');
   const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT');
+  const sharedNeedIssue = blockers.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+      && findingField(issue) === 'Unterkunftsbedarf');
   const stagedOpen = !person.existingAthleteId && person.accommodationRequirement === 'UNRESOLVED'
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
   const hasSharedDeferralConflict = Boolean(person.confirmedOfficialLinkId && preview.submissionSources
@@ -155,8 +157,6 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     const requested = fisAccommodationRequirement(request);
     const current = person.accommodationRequirement ?? 'REQUIRED';
     const canSetNeed = !stayBlocked && current !== 'UNRESOLVED';
-    const sharedNeedIssue = blockers.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
-      && findingField(issue) === 'Unterkunftsbedarf');
     const needsDecision = requested && (requested !== current || needIssue || sharedNeedIssue);
     const changes: OperativeAccommodationChanges = {};
     let notice = '';
@@ -217,7 +217,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
     <PersonControlDetails person={person} preview={preview} control={session?.importControl} findings={findings}
       suggestions={<>
-        <FisAccommodationRequests requests={person.reportedAccommodationRequests} actionLabel="Vorschlag übernehmen"
+        <FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
+          confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag übernehmen"
           selected={selectedSuggestion} onSelect={canWrite ? selectSuggestion : undefined} disabled={() => busy}/>
         {suggestionNotice && <p role="status" className="text-sm text-[var(--ops-warning)]">{suggestionNotice}</p>}
       </>}
@@ -330,7 +331,7 @@ export function CompetitionDistribution({grouped=false,control,preview,nation,on
  return <div ref={tableRef} className="min-w-0 overflow-x-auto" role="region" tabIndex={0} aria-label="Wettbewerbsteilnehmer – Tabelle horizontal scrollbar">
   <table className="w-full table-fixed text-[11px] sm:table-auto sm:text-sm"><caption className="pb-2 text-left text-xs text-[var(--ops-text-muted)]">Sportliche Meldungen · FIS-Zuteilung nicht bestätigt</caption>
    <colgroup><col className="w-[24%] sm:w-auto"/><col className="w-[18%] sm:w-auto"/><col className="w-[18%] sm:w-auto"/><col className="w-[40%] sm:w-auto"/></colgroup>
-   <thead><tr><th scope="col" rowSpan={2} className="ops-table-wrap px-1 py-2 text-left sm:px-2">Wettbewerb</th><th scope="colgroup" colSpan={2} className="ops-table-wrap px-1 py-1 text-center font-normal sm:px-2">Gemeldet / regulär</th><th scope="col" rowSpan={2} className="ops-table-wrap px-1 py-2 text-left sm:px-2">Bewertung</th></tr><tr>{['Männer','Frauen'].map(label=><th scope="col" key={label} className="px-1 pb-2 text-right sm:px-2">{label}</th>)}</tr></thead>
+   <thead><tr><th scope="col" rowSpan={2} className="ops-table-wrap px-1 py-2 text-left sm:px-2">Wettbewerb</th><th scope="colgroup" colSpan={2} className="ops-table-wrap px-1 py-1 text-center font-normal sm:px-2">Gemeldete Starts / regulär</th><th scope="col" rowSpan={2} className="ops-table-wrap px-1 py-2 text-left sm:px-2">Bewertung</th></tr><tr>{['Männer','Frauen'].map(label=><th scope="col" key={label} className="px-1 pb-2 text-right sm:px-2">{label}</th>)}</tr></thead>
    <tbody>{(grouped?groupImportItems(groups,group=>({area:quotaImportPlacement(group??'',control).area})):[{area:'',items:groups}]).map(section=><Fragment key={section.area}>{grouped&&<tr><th scope="rowgroup" colSpan={4} className="bg-[var(--ops-surface-elevated)] px-1 py-2 text-left sm:px-2">{section.area}</th></tr>}{section.items.map(group=>{
     const list=competitions.filter(c=>c.group===group);
     const names=[...new Set(list.map(c=>disciplineDisplayName(c.name)))];

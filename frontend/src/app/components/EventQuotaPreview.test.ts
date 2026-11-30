@@ -4,9 +4,10 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer,type ViteDevServer} from 'vite';
 import {fileURLToPath} from 'node:url';
-let server:ViteDevServer;let Preview:any;let rows:any;let nationReviewSelection:any;let PrimaryAction:any;let Queue:any;
+let server:ViteDevServer;let Preview:any;let Sources:React.ElementType;let rows:any;let nationReviewSelection:any;let PrimaryAction:any;let Queue:any;
 before(async()=>{
   server=await createServer({configFile:false,cacheDir:fileURLToPath(new URL('../../../../node_modules/.vite-quota-preview',import.meta.url)),root:fileURLToPath(new URL('../../..',import.meta.url)),optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false,watch:null},esbuild:{jsx:'automatic'}});
+  Sources=(await server.ssrLoadModule('/src/app/components/FisAccommodationRequests.tsx')).FisAccommodationRequests;
   const mod=await server.ssrLoadModule('/src/app/components/DataImport.tsx');Preview=mod.PreviewCard;rows=mod.athleteQuotaRows;nationReviewSelection=mod.nationReviewSelection;PrimaryAction=mod.SessionPrimaryAction;Queue=(await server.ssrLoadModule('/src/app/components/ImportQueue.tsx')).ImportQueue;
 });
 after(async()=>{await server?.close()});
@@ -14,7 +15,7 @@ const check={topLevelDiscipline:'Snowboard',athleteQuotaUsed:40,athleteQuotaLimi
 const preview={people:[],rooms:[],errors:[],warnings:[],quotaChecks:[],athleteQuotaChecks:[check],dispositionAnalysis:{changes:[]}};
 test('four responsive preview tiles show actual family data and open decisions',()=>{
   const html=renderToStaticMarkup(createElement(Preview,{preview,peopleRows:[],roomRows:[],onOpen:()=>{}}));
-  for(const label of ['Personen','Zimmerzuordnungen','Officials &amp; EZ-Quote','Athleten-/Disziplinquote','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
+  for(const label of ['Personen','Zimmerzuordnungen','Officials-Limit und EZ-Planungsbedarf','Athletenquote und Wettbewerbsstarts','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
   assert.match(html,/sm:grid-cols-2 2xl:grid-cols-4/);
   assert.deepEqual(rows(preview)[0],['Snowboard','40 / 36','21 / 20','19 / 20','Gesamtgrenze: 2 · Männer: 1 · Frauen: 0','Gesamtgrenze: 2 · Männer: 0 · Frauen: 0','Offen']);
 });
@@ -165,4 +166,17 @@ test('grouping switch leaves the four canonical tile totals and primary blockers
  const args={canWrite:true,session,preview:{...preview,isValid:false,errors:[{code:'ROOM_PERSON_NOT_FOUND',message:'Unknown partner'}]},files:[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}};
  const blocked=renderToStaticMarkup(createElement(PrimaryAction,args));
  assert.ok(blocked.includes('Prüfung fortsetzen')&&!blocked.includes('>Freigeben<'));
+});
+
+test('confirmed matching FIS source collapses while conflict or required confirmation keeps the action', () => {
+ const request={version:1,roomRows:[],family:'Freestyle',roomType:'Single',arrivalDate:'2027-03-06',departureDate:'2027-03-21'};
+ const operative={accommodationRequirement:'REQUIRED',roomType:'Single',arrivalDate:request.arrivalDate,departureDate:request.departureDate};
+ const render=(requests=[request],confirmationRequired=false)=>renderToStaticMarkup(createElement(Sources,{requests,operative,confirmationRequired,
+   actionLabel:'Vorschlag übernehmen',onSelect:()=>{}}));
+ assert.match(render(),/<summary[^>]*>FIS-Unterkunftsmeldungen/);
+ assert.doesNotMatch(render(),/Vorschlag übernehmen/);
+ assert.match(render([request],true),/Vorschlag übernehmen/);
+ assert.match(render([request,{...request,family:'Snowboard',roomType:'No room'}]),/Vorschlag übernehmen/);
+ assert.match(render([{...request,departureDate:'2027-03-20'}]),/Vorschlag übernehmen/);
+ assert.deepEqual(operative,{accommodationRequirement:'REQUIRED',roomType:'Single',arrivalDate:'2027-03-06',departureDate:'2027-03-21'});
 });
