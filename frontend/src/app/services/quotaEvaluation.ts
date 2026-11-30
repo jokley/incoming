@@ -102,10 +102,14 @@ export const quotaUsageKey = (nation?: string | null, discipline?: string | null
 export const quotaRequiresAction = (row: Pick<OfficialQuotaUsage, 'quotaStatus' | 'openApprovals'>) =>
   row.quotaStatus === 'DECISION_REQUIRED' || row.openApprovals > 0;
 
+export const exceedsOfficialsLimit = (row: Pick<OfficialQuotaUsage, 'registeredOfficials' | 'assignedOfficials' | 'officialQuota'>) =>
+  (row.registeredOfficials ?? row.assignedOfficials) > row.officialQuota;
+
 /** Presentation of existing allocation evidence; arithmetic excess is not a price. */
 export function quotaStatusLabel(row: Pick<OfficialQuotaUsage, 'quotaStatus' | 'openApprovals' | 'singleRoomsPending' | 'quotaExemptSingleRooms' | 'singleRoomAllocations' | 'registeredOfficials' | 'assignedOfficials' | 'officialQuota'>): string {
-  if (quotaRequiresAction(row) || (row.singleRoomsPending ?? 0) > 0) return 'EZ-Entscheidung offen';
-  if ((row.registeredOfficials ?? row.assignedOfficials) > row.officialQuota) return 'Officials-Limit überschritten';
+  const pending = quotaRequiresAction(row) || (row.singleRoomsPending ?? 0) > 0;
+  if (exceedsOfficialsLimit(row)) return pending ? 'Officials-Limit überschritten · EZ-Entscheidung offen' : 'Officials-Limit überschritten';
+  if (pending) return 'EZ-Entscheidung offen';
   if (row.singleRoomAllocations?.some(person => person.status === 'APPROVED_EXTRA')) return 'EZ-Mehrpreis genehmigt';
   if ((row.quotaExemptSingleRooms ?? 0) > 0) return 'Kostenfreie EZ-Ausnahme';
   return 'Quote erfüllt';

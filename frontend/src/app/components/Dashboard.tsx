@@ -120,7 +120,11 @@ export function Dashboard() {
       void api.getAuditEvents(1)
         .then(data => { if (!cancelled) setAuditEvents(data.items.slice(0, 3)); })
         .catch(() => undefined);
-      void api.getAthleteQuotas().then(rows=>{if(!cancelled)setAthleteQuotaStatus(rows.some(r=>r.decisionStatus==='PENDING')?`${rows.filter(r=>r.decisionStatus==='PENDING').length} Athletenquoten mit offener Entscheidung`:'Athletenquote: keine ungedeckte Überschreitung');}).catch(e=>{if(!cancelled)setAthleteQuotaStatus(`Athletenquote nicht verfügbar: ${e.message}`)});
+      void api.getAthleteQuotas().then(rows=>{if(!cancelled)setAthleteQuotaStatus(rows.some(r=>r.athleteQuotaStatus==='INCOMPLETE')?'Athleten-Familien- und Geschlechtsquote: Daten unvollständig'
+        :rows.some(r=>r.decisionStatus==='PENDING')?`${rows.filter(r=>r.decisionStatus==='PENDING').length} Sportfamilien-Kontexte mit offener Athletenquotenentscheidung`
+        :rows.some(r=>r.athleteQuotaStatus==='EXCEEDED' && r.decisionStatus!=='APPROVED')?'Athleten-Familien- und Geschlechtsquote prüfen'
+        :rows.some(r=>r.decisionStatus==='APPROVED')?'Athletenquote: genehmigte Ausnahmen'
+        :rows.length?'Athleten-Familien- und Geschlechtsquote: keine Überschreitung':'Keine aktive Athletenquote');}).catch(e=>{if(!cancelled)setAthleteQuotaStatus(`Athletenquote nicht verfügbar: ${e.message}`)});
       void api.getImportSessions()
         .then(data => { if (!cancelled) setImportSessions(data); })
         .catch(() => undefined);

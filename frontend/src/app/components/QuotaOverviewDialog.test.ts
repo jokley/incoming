@@ -15,7 +15,7 @@ const copy=()=>structuredClone(fixture);
 
 test('officials show context triples in one table with distinct totals and collapsed coverage details',()=>{
  const data=copy(),output=html(data),visible=text(output);
- for(const label of ['14','Officials','0 offene EZ-Kontexte','Erlaubt','Angefragt','nicht abschließend bewertet','5 Mehrfachzugehörigkeiten','Berechnungsbasis EZ'])assert.ok(visible.includes(label),label);
+ for(const label of ['14','Officials','0 offene EZ-Kontexte','EZ-Planungsbedarf','Eingeplant','nicht abschließend bewertet','5 Mehrfachzugehörigkeiten','Berechnungsbasis EZ'])assert.ok(visible.includes(label),label);
  assert.equal((output.match(/<details/g)||[]).length,data.nations[0].groups.length+1);assert.ok(!output.includes(' open=""'));
  assert.ok(!output.includes('Officials ohne reguläre Abdeckung'));
  assert.ok(output.includes('overflow-x-auto')&&output.includes('role="region"')&&output.includes('tabindex="0"'));
@@ -46,7 +46,7 @@ test('EZ approvals and exemptions stay visible without inventing officials cover
  const data=copy(),group=data.nations[0].groups[0];
  group.totals.singleRoomsPending=2;group.totals.singleRoomsApproved=1;group.totals.quotaExemptSingleRooms=1;
  const visible=text(html(data));
- for(const label of ['Ausnahmen','nicht abschließend bewertet','Angefragt','Abweichung'])assert.ok(visible.includes(label));
+ for(const label of ['Ausnahmen','nicht abschließend bewertet','Eingeplant','Offene Entscheidungen'])assert.ok(visible.includes(label));
  assert.ok(!visible.includes('Officials überschritten'));
 });
 test('additional unassigned functions remain visible in the distinct person total',()=>{
@@ -65,7 +65,7 @@ test('only athlete view shows competition hierarchy; officials keep direct exist
   assert.equal((output.match(/Sportliche Meldungen · FIS-Zuteilung nicht bestätigt/g)||[]).length,kind==='athlete'?1:0);
   const hierarchy=output.match(/<table[^>]*><caption[^>]*>Sportliche Meldungen[\s\S]*?<\/table>/)?.[0]??'';
   const rows=[...hierarchy.matchAll(/<tr[^>]*>(.*?)<\/tr>/g)].map(row=>text(row[1]).trim());
-  if(kind==='athlete')assert.deepEqual(rows,['Wettbewerb Gemeldet / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Halfpipe 1 / — 0 / — Bewertung unvollständig','Big Air 1 / — 0 / — Bewertung unvollständig']);
+  if(kind==='athlete')assert.deepEqual(rows,['Wettbewerb Gemeldete Starts / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Halfpipe 1 / — 0 / — Bewertung unvollständig','Big Air 1 / — 0 / — Bewertung unvollständig']);
   if(kind==='officials'){
    for(const group of overview.nations[0].groups)assert.ok(output.includes(`aria-label="Officials ${group.name.replaceAll('&','&amp;')} anzeigen"`));
    assert.ok(output.includes('5 Mehrfachzugehörigkeiten'));
@@ -184,7 +184,7 @@ test('live quota view exposes contextless pending people instead of an empty or 
  const person={personId:'42',name:'Synthetic Official',nationCode:'AUT',status:'PENDING',context:null,reason:'Kein gültiger Quotenkontext zuordenbar'};
  const output=renderToStaticMarkup(createElement(Panel,{...props,unallocated:[person]}));
  const visible=text(output);
- for(const label of ['1 offene EZ-Klärungsfälle','Synthetic Official','Person 42',person.reason,'Handlungsbedarf'])assert.ok(visible.includes(label),label);
+ for(const label of ['1 offene EZ-Klärungsfälle','Synthetic Official','Person 42',person.reason,'Kontexte mit offener EZ-Entscheidung'])assert.ok(visible.includes(label),label);
  assert.ok(!visible.includes('Keine Quoten verfügbar')&&!visible.includes('Quote erfüllt'));
  const flat=renderToStaticMarkup(createElement(Panel,props));
  assert.equal(renderToStaticMarkup(createElement(Panel,{...props,unallocated:[]})),flat);
@@ -304,9 +304,9 @@ test('primary operative quota table exposes only the Officials and EZ triples',(
  nn.planning.operationalQuota.overview.nations[0].groups[0].contexts[0].officialsDeviation=4;
  const output=html(copy(),'officials',{nn});
  const headers=[...output.matchAll(/<th\b[^>]*>(.*?)<\/th>/g)].map(match=>text(match[1]).trim());
- assert.equal(headers.filter(h=>h==='Erlaubt').length,2);
- assert.ok(headers.includes('Vorhanden')&&headers.includes('Angefragt'));
- assert.equal(headers.filter(h=>h==='Abweichung').length,2);
+ assert.equal(headers.filter(h=>h==='Limit').length,2);
+ assert.ok(headers.includes('Gemeldet')&&headers.includes('Eingeplant'));
+ assert.ok(headers.includes('Überschreitung')&&headers.includes('Offene Entscheidungen'));
  assert.ok(!headers.includes('Berechnungsbasis EZ')&&!headers.includes('Genehmigt')&&!headers.includes('Ausnahmen'));
  assert.ok(text(output).includes('+4')&&text(output).includes('+1'));
  assert.ok(!output.includes('Σ M/W'));
@@ -321,11 +321,11 @@ test('disposition uses operative athletes and booked allocations in the same two
   const output=renderToStaticMarkup(createElement(Panel,{...props,rows:[row]})),visible=text(output);
   assert.ok(visible.includes('4 für Unterkunft eingeplant'));
   assert.ok(!visible.includes('9 für Unterkunft eingeplant'));
-  for(const label of ['Erlaubt','Vorhanden','Genutzt','Abweichung'])assert.ok(visible.includes(label),label);
-  assert.equal((visible.match(/Erlaubt/g)||[]).length,2);
+  for(const label of ['Limit','Gemeldet','Tatsächliche EZ-Belegung','Offene Entscheidungen'])assert.ok(visible.includes(label),label);
+  assert.match(visible,/Officials-Limit überschritten/);
   assert.ok(!visible.includes('EZ-Basis')&&!visible.includes('Regulär gedeckt'));
-  assert.match(visible,/Vorhanden 10 Abweichung \+4/);
-  assert.match(visible,new RegExp(`Genutzt 4 Abweichung ${pending?'\\+1':'0'}`));
+  assert.match(visible,/Gemeldet 10 Überschreitung \+4/);
+  assert.match(visible,new RegExp(`Belegt 4 Offene Entscheidungen ${pending?'\\+1':'0'}`));
  }
 });
 
@@ -344,7 +344,7 @@ test('planned athlete column uses the operative basis without falling back to FI
   Object.assign(row,{expectedAthletes:expected,athletesEntered:9,athletes:9,officialsDeviation:4});
   const output=html(copy(),'officials',{nn});
   const headers=[...output.matchAll(/<th\b[^>]*>(.*?)<\/th>/g)].map(match=>text(match[1]).trim());
-  assert.deepEqual(headers.slice(0,4),['Event Group / Gender','Athleten eingeplant','Officials','Einzelzimmer']);
+  assert.deepEqual(headers.slice(0,4),['Event Group / Gender','Athleten eingeplant','Officials','EZ-Planungsbedarf']);
   const context=output.match(/<tr><th scope="row"[^>]*>Männer<\/th>(.*?)<\/tr>/)?.[1]??'';
   const cells=[...context.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(match=>text(match[1]).trim());
   assert.deepEqual(cells,[expected==null?'—':String(expected),'6','10','+4','2','3','+1']);
@@ -361,22 +361,26 @@ test('group header keeps distinct Officials and deduplicates pending allocations
  const header=(output:string)=>output.match(/<tr[^>]*><th scope="rowgroup"[\s\S]*?<\/tr>/)?.[0]??'';
  const output=render(),visible=text(header(output));
  assert.ok(visible.includes('10 eindeutige Officials'));
- assert.ok(visible.includes('Officials: M +4 · W +5'));
- assert.ok(visible.includes('EZ: +1 offen'));
+ assert.ok(visible.includes('Officials-Limit: M +4 · W +5'));
+ assert.ok(visible.includes('Offene EZ-Entscheidungen: 1'));
  assert.ok(!visible.includes('+9')&&!visible.includes('Athleten'));
  assert.ok(header(output).includes('text-[var(--ops-warning)]'));
  // Header-only presentation cannot change the context rows or their values.
  const rows=[...output.matchAll(/<tr><th scope="row"[\s\S]*?<\/tr>/g)].map(m=>m[0]);
- group.coverageReviewRequired=false;for(const c of group.contexts)c.officialsDeviation=0;
+ group.coverageReviewRequired=false;
  for(const p of op.people)p.singleRoomAllocation.status='COVERED';
+ const officialsOnly=text(header(render()));
+ assert.ok(officialsOnly.includes('Officials-Limit: M +4 · W +5'));
+ assert.ok(officialsOnly.includes('Keine offenen EZ-Entscheidungen'));
+ for(const c of group.contexts)c.officialsDeviation=0;
  const resolved=text(header(render()));
- assert.ok(resolved.includes('Officials: 0')&&resolved.includes('EZ: 0'));
+ assert.ok(resolved.includes('Officials-Limit: keine Überschreitung')&&resolved.includes('Keine offenen EZ-Entscheidungen'));
  assert.ok(!resolved.includes('EZ offen'));
  op.people[0].singleRoomAllocation.status='APPROVED_EXTRA';
  op.people[1].singleRoomAllocation.status='EXEMPT';op.people[1].singleRoomQuotaExemptReason='OTHER';
- assert.ok(text(header(render())).includes('EZ: 0'));
+ assert.ok(text(header(render())).includes('Keine offenen EZ-Entscheidungen'));
  op.people[1].singleRoomQuotaExemptReason=null;
- assert.ok(text(header(render())).includes('EZ: Prüfung offen'));
+ assert.ok(text(header(render())).includes('EZ-Prüfung offen'));
  assert.equal(rows.length,2);
  const before=render();group.officials=11;
  assert.deepEqual([...render().matchAll(/<tr><th scope="row"[\s\S]*?<\/tr>/g)].map(m=>m[0]),[...before.matchAll(/<tr><th scope="row"[\s\S]*?<\/tr>/g)].map(m=>m[0]));

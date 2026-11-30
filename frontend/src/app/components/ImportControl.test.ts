@@ -16,7 +16,7 @@ test('hierarchy counts unique athletes per group and competition, combining gend
  const view={...control,competitions:[male,female,air],people:[{personKey:'m',competitions:[male,air]},{personKey:'f',competitions:[female]},{personKey:'a',competitions:[male]},{personKey:'other',competitions:[air]}]};
  const html=renderToStaticMarkup(createElement(CompetitionDistribution,{control:view,preview:{...preview,people},nation:'CAN'}));
  const rows=[...html.matchAll(/<tr[^>]*>(.*?)<\/tr>/g)].map(m=>m[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim());
- assert.deepEqual(rows,['Wettbewerb Gemeldet / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Halfpipe 1 / — 1 / — Bewertung unvollständig','Big Air 1 / — 0 / — Bewertung unvollständig']);
+ assert.deepEqual(rows,['Wettbewerb Gemeldete Starts / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Halfpipe 1 / — 1 / — Bewertung unvollständig','Big Air 1 / — 0 / — Bewertung unvollständig']);
 });
 test('compact person dialog has one closed source section and no note workflow',()=>{
  const html=renderToStaticMarkup(createElement(PersonControlDetails,{person,preview,control}));
@@ -33,7 +33,7 @@ test('five shared SS/BA entrants and an EZ champion exemption do not imply sport
  const view={...control,competitions:[ss,ba],people:people.map(p=>({personKey:p.matchKey,competitions:[ss,ba]}))};
  const html=renderToStaticMarkup(createElement(CompetitionDistribution,{control:view,preview:{...preview,people},nation:'CAN'}));
  const rows=[...html.matchAll(/<tr[^>]*>(.*?)<\/tr>/g)].map(m=>m[1].replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim());
- assert.deepEqual(rows,['Wettbewerb Gemeldet / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Slopestyle 5 / — 0 / — Bewertung unvollständig','Big Air 5 / — 0 / — Bewertung unvollständig']);
+ assert.deepEqual(rows,['Wettbewerb Gemeldete Starts / regulär Bewertung','Männer Frauen','Snowboard Park &amp; Pipe','Slopestyle 5 / — 0 / — Bewertung unvollständig','Big Air 5 / — 0 / — Bewertung unvollständig']);
  assert.ok(html.includes('FIS-Zuteilung nicht bestätigt')&&html.includes('Keine FIS-Startfreigabe'));
  for(const unproven of ['5 erlaubt','+1 Weltmeister','Titel vorhanden','Innerhalb'])assert.ok(!html.includes(unproven),unproven);
 });
