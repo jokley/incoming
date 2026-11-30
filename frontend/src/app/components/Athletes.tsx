@@ -367,12 +367,12 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   </Dialog>;
 }
 
-function DialogSection({ icon, title, subtitle, badge, actions, emphasis = false, children }: { icon: ReactNode; title: string; subtitle: string; badge?: ReactNode; actions?: ReactNode; emphasis?: boolean; children: ReactNode }) {
+function DialogSection({ icon, title, subtitle, badge, actions, emphasis = false, children }: { icon: ReactNode; title: string; subtitle?: string; badge?: ReactNode; actions?: ReactNode; emphasis?: boolean; children: ReactNode }) {
   return <Box component="section" sx={{ overflow: 'hidden', border: '1px solid', borderColor: emphasis ? 'primary.main' : 'divider', borderRadius: 2, bgcolor: 'background.paper', boxShadow: emphasis ? '0 0 0 1px rgba(60, 148, 255, 0.12)' : 'none' }}>
     <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2, px: 2.25, py: 1.75 }}>
       <Stack direction="row" gap={1.25} alignItems="flex-start">
         <Box sx={{ display: 'flex', color: emphasis ? 'primary.main' : 'text.secondary', mt: 0.25 }}>{icon}</Box>
-        <Box><Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{title}</Typography><Typography variant="caption" color="text.secondary">{subtitle}</Typography></Box>
+        <Box><Typography variant="subtitle1" sx={{ fontWeight: 800 }}>{title}</Typography>{subtitle && <Typography variant="caption" color="text.secondary">{subtitle}</Typography>}</Box>
       </Stack>
       {badge && <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 0.75, color: 'text.secondary', fontSize: 11, fontWeight: 800, whiteSpace: 'nowrap' }}>{badge}</Box>}
       {actions}
