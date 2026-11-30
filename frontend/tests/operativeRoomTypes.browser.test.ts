@@ -83,8 +83,8 @@ test('both room selectors retain legacy values and offer only supported new room
   await page.getByRole('button', {name: /^Personen/}).first().click().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); });
   await page.getByRole('button', {name: 'Importdetails Test Person'}).click();
   const dialog = page.getByRole('dialog', {name: 'Test Person'});
-  const select = dialog.getByRole('combobox', {name: 'Zimmertyp', exact: true});
-  assert.equal(await select.innerText(), 'Double single');
+  const select = page.locator('#import-operative-room-type');
+  assert.equal(await select.innerText().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); }), 'Double single');
   assert.equal(await dialog.getByRole('button', {name: 'Speichern', exact: true}).isDisabled(), true);
   await select.click();
   assert.deepEqual(await page.getByRole('option').allTextContents(), ['Keine Angabe', 'Double single', 'Einzelzimmer', 'Doppelzimmer']);

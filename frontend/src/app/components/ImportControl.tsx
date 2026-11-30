@@ -224,7 +224,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       </>}
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}
       roomType={<div className="flex items-center gap-1.5">
-        <TextField select fullWidth size="small" label="Zimmertyp" value={roomTypeValue}
+        <TextField id="import-operative-room-type" select fullWidth size="small" label="Zimmertyp" value={roomTypeValue}
+          slotProps={{select: {SelectDisplayProps: {'aria-label': 'Zimmertyp'}}}}
           disabled={!allowOperative || person.accommodationRequirement !== 'REQUIRED'}
           error={errorField === 'roomType'} helperText={fieldMessage('roomType')}
           FormHelperTextProps={{sx: {color: errorField !== 'roomType' ? 'warning.main' : undefined}}}
