@@ -9,8 +9,29 @@ export function fisAccommodationRequirement(request: FisAccommodationRequest) {
   return undefined;
 }
 
-export function FisAccommodationRequests({requests, actionLabel, selected, onSelect, disabled}: {
+type OperativeWish = {
+  accommodationRequirement?: string | null;
+  roomType?: string | null;
+  sharedWithName?: string | null;
+  arrivalDate?: string | null;
+  departureDate?: string | null;
+};
+
+export function matchesOperativeWish(request: FisAccommodationRequest, operative?: OperativeWish | null) {
+  const normalize = (value?: string | null) => (value ?? '').trim().toLocaleLowerCase('de');
+  const need = fisAccommodationRequirement(request);
+  return Boolean(operative && need && need === (operative.accommodationRequirement ?? 'REQUIRED')
+    && request.matchesDecision !== false
+    && (need === 'NO_ROOM' || (normalize(request.roomType) === normalize(operative.roomType)
+      && normalize(request.partner) === normalize(operative.sharedWithName)))
+    && (request.arrivalDate ?? '').slice(0, 10) === (operative.arrivalDate ?? '').slice(0, 10)
+    && (request.departureDate ?? '').slice(0, 10) === (operative.departureDate ?? '').slice(0, 10));
+}
+
+export function FisAccommodationRequests({requests, operative, confirmationRequired, actionLabel, selected, onSelect, disabled}: {
   requests?: FisAccommodationRequest[];
+  operative?: OperativeWish | null;
+  confirmationRequired?: boolean;
   actionLabel: string;
   selected?: number;
   onSelect?: (request: FisAccommodationRequest, index: number) => void;
@@ -18,13 +39,13 @@ export function FisAccommodationRequests({requests, actionLabel, selected, onSel
 }) {
   if (!requests?.length) return null;
   const date = (value?: string | null) => value ? value.slice(0, 10).split('-').reverse().join('.') : '—';
-  return <Box sx={{mb: 2}}>
-    <Typography variant="subtitle2">FIS-Unterkunftsmeldungen</Typography>
+  const compact = !confirmationRequired && selected === undefined && requests.every(request => matchesOperativeWish(request, operative));
+  const sources =
     <Box sx={{display: 'grid', gridTemplateColumns: {xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))'}, gap: 1.5, mt: 1}}>
       {requests.map((request, index) => {
         const need = fisAccommodationRequirement(request);
         const active = selected === index;
-        return <Box key={index} sx={{border: 1, borderColor: active ? 'primary.main' : 'divider', borderRadius: 1, p: 1.5}}>
+        return <Box key={index} sx={{border: compact ? 0 : 1, borderColor: active ? 'primary.main' : 'divider', borderRadius: 1, p: compact ? 0 : 1.5}}>
           <Typography variant="subtitle2">{request.family === 'Freestyle' ? 'Freestyle / Freeski' : request.family || 'Meldung'}</Typography>
           <Typography variant="body2">{need === 'NO_ROOM' ? 'Kein Zimmer' : need === 'REQUIRED' ? 'Unterkunft benötigt' : 'Unterkunftsbedarf nicht angegeben'}</Typography>
           {need !== 'NO_ROOM' && request.roomType && <Typography variant="body2">{request.roomType}</Typography>}
@@ -40,11 +61,19 @@ export function FisAccommodationRequests({requests, actionLabel, selected, onSel
               {request.roomRows.length > 0 && ` · Room List Zeile ${request.roomRows.join(', ')}`}
             </Typography>
           </details>
-          {onSelect && <Button variant={active ? 'contained' : 'outlined'} size="small" sx={{mt: 1}}
+          {!compact && onSelect && <Button variant={active ? 'contained' : 'outlined'} size="small" sx={{mt: 1}}
             aria-pressed={selected === undefined && actionLabel === 'Zimmerwunsch übernehmen' ? undefined : active}
             disabled={disabled?.(request)} onClick={() => onSelect(request, index)}>{active ? 'Vorschlag ausgewählt' : actionLabel}</Button>}
         </Box>;
       })}
-    </Box>
+    </Box>;
+  return <Box sx={{mb: 2}}>
+    {compact ? <details>
+      <Typography component="summary" variant="body2">FIS-Unterkunftsmeldungen</Typography>
+      {sources}
+    </details> : <>
+      <Typography variant="subtitle2">FIS-Unterkunftsmeldungen</Typography>
+      {sources}
+    </>}
   </Box>;
 }

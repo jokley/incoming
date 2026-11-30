@@ -2,10 +2,10 @@ import { requiresAccommodation } from '../services/accommodationRequirement.ts';
 import { bookingInventoryId, buildHotelRiskRows } from '../services/planningCalculations.ts';
 import {stayWindowDeviationText,stayWindowHotelNote} from '../services/stayWindow.ts';
 import { personAccommodation } from '../services/personAccommodation.ts';
-import { accommodationSurcharge } from '../services/accommodationSurcharge.ts';
+import { accommodationSurchargeEvidence, accommodationSurchargeLabel } from '../services/accommodationSurcharge.ts';
 import type { Athlete, Hotel, RoomBooking } from '../types';
 import type { OfficialQuotaUsage } from '../services/fisRules';
-import { evaluateAllQuotaGroups, isEvaluatedAsSingle, quotaAssignmentsFromBookings, singleRoomSpecialStatusLabel } from '../services/quotaEvaluation.ts';
+import { isEvaluatedAsSingle, singleRoomSpecialStatusLabel } from '../services/quotaEvaluation.ts';
 import { athleteWorkCategory, type WorkCategory } from '../services/workflowStatus.ts';
 import { competitionDisplayList, competitionMembershipList, previewEventGroupLabel } from '../services/competitionPresentation.ts';
 
@@ -159,8 +159,7 @@ export function createHotelContactRows(hotels: Hotel[], bookings: RoomBooking[] 
 
 /** Creates the one shared, read-only projection consumed by every list and export. */
 export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hotels: Hotel[] = [], quotaUsage: OfficialQuotaUsage[] = []): ListRow[] {
-  const activeApprovedExtraPersonIds = new Set(evaluateAllQuotaGroups(quotaUsage, quotaAssignmentsFromBookings(bookings))
-    .flatMap(group => group.people.filter(person => person.additionalCost).map(person => person.personId)));
+  const surchargeEvidence = accommodationSurchargeEvidence(bookings, quotaUsage);
   const inventoriesByHotelAndRoomType = new Map<string, NonNullable<Hotel['roomInventories']>>();
   hotels.forEach(hotel => (hotel.roomInventories || []).forEach(inventory => {
     const key = `${hotel.id}/${inventory.roomType.id}`;
@@ -198,11 +197,8 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
   return athletes.map((athlete) => {
     const personAssignments = assignments.get(athlete.id) || [];
     const segments: ListSegment[] = personAssignments.map(({booking,roommate}) => {
-      const segmentSurcharge = accommodationSurcharge(athlete,
-        Boolean(booking.countsAsSingle) && activeApprovedExtraPersonIds.has(athlete.id));
-      const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') => !segmentSurcharge.applicable ? '—'
-        : reason ? (segmentSurcharge.surchargeReasons.includes(reason) ? 'Ja' : 'Nein')
-          : segmentSurcharge.hasAccommodationSurcharge ? 'Ja' : 'Nein';
+      const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') =>
+        accommodationSurchargeLabel(athlete, booking.countsAsSingle ? surchargeEvidence.get(athlete.id) : undefined, reason);
       const assessment=booking.occupants.find(o=>o.athlete.id===athlete.id)?.athlete.stayWindow;
       const explicit = bookingInventoryId(booking);
       const inventory=inventoriesByHotelAndRoomType.get(`${booking.hotel.id}/${booking.roomType?.id}`)?.find(item =>
@@ -224,11 +220,8 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       };
     });
     const firstSegment = segments[0];
-    const personSurcharge = accommodationSurcharge(athlete,
-      segments.some(segment => segment.approvedExtraSingleSurcharge === 'Ja'));
-    const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') => !personSurcharge.applicable ? '—'
-      : reason ? (personSurcharge.surchargeReasons.includes(reason) ? 'Ja' : 'Nein')
-        : personSurcharge.hasAccommodationSurcharge ? 'Ja' : 'Nein';
+    const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') =>
+      accommodationSurchargeLabel(athlete, surchargeEvidence.get(athlete.id), reason);
     const assessment=segments.length===1?personAssignments[0].booking.occupants.find(o=>o.athlete.id===athlete.id)?.athlete.stayWindow??athlete.stayWindow:athlete.stayWindow;
     return {
       id: athlete.id,
@@ -295,7 +288,7 @@ export function filterListRows(rows: ListRow[], kind: ListKind, filters: ListFil
     if (filters.hint === 'room-change' && !row.roomChanged) return false;
     if (filters.hint === 'fis-deviation' && !row.fisAccommodationDeviation) return false;
     if (filters.hint === 'single-room' && row.quotaEvaluation !== 'EZ' && !row.segments.some(segment=>segment.countsAsSingle) && !row.singleRoomPending) return false;
-    if (filters.hint === 'surcharge' && row.surcharge !== 'Ja') return false;
+    if (filters.hint === 'surcharge' && !row.surcharge.startsWith('Mehrpreis vorhanden')) return false;
     if (filters.hint === 'without-room' && (row.assigned || !requiresAccommodation(row))) return false;
     if (filters.hint === 'no-room' && row.accommodationRequirement!=='NO_ROOM') return false;
     if (filters.movement) {
