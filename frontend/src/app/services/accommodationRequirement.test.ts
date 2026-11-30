@@ -45,3 +45,12 @@ test('historical NO_ROOM booking conflict remains a conflict',()=>{
  const invalid={...person,accommodationCoverage:{...coverage,coverageStatus:'CONFLICT',conflicts:[{code:'NO_ROOM_HAS_BOOKINGS',bookingIds:['1']}]}} as Athlete;
  assert.equal(personAccommodation(invalid).status,'CONFLICT');assert.equal(athleteWorkCategory(invalid),'conflict');
 });
+
+test('new operative room choices use API values and exclude all legacy room types', async () => {
+ const {isOperativeRoomType, operativeRoomTypeOptions} = await import('./accommodationRequirement.ts');
+ assert.deepEqual(operativeRoomTypeOptions, [
+  {value:'Single',label:'Einzelzimmer'}, {value:'Double',label:'Doppelzimmer'},
+ ]);
+ for (const value of ['Single', 'Double']) assert.equal(isOperativeRoomType(value), true);
+ for (const value of ['Double shared', 'Double single', 'Apartment', '', null]) assert.equal(isOperativeRoomType(value), false);
+});

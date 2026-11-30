@@ -1,6 +1,6 @@
 import {FisAccommodationRequests} from './FisAccommodationRequests';
 import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
-import { requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
+import { isOperativeRoomType, operativeRoomTypeOptions, requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import type { AccommodationRequirement } from '../types';
 import { AccommodationRateChip, AccommodationRateField } from './AccommodationRate';
@@ -170,7 +170,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   }, [open, athleteId]);
 
   const booked = Boolean(athlete?.accommodationCoverage?.segments.length || athlete?.assignment?.hasAssignment);
-  const roomTypeOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', stay.roomType].filter(Boolean))];
+  const roomTypeValue = stay.requirement === 'REQUIRED' ? stay.roomType : '';
   const editableWish = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED' && !stay.releaseRequirement;
   const shared = /shared/i.test(stay.roomType);
   const datesChanged = stay.arrivalDate !== (athlete?.arrivalDate || '') || stay.departureDate !== (athlete?.departureDate || '');
@@ -238,9 +238,13 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             disabled={request => saving || booked || !request.roomType}
             onSelect={permissions.canEdit ? request => {
               const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
-              setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
-                roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
-                requirementTouched: true, releaseRequirement: false}));
+              setStay(current => {
+                const canCopyRoom = isOperativeRoomType(request.roomType) || request.roomType === current.roomType;
+                return {...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
+                  roomType: noRoom ? '' : canCopyRoom ? request.roomType || '' : current.roomType,
+                  partner: noRoom ? '' : canCopyRoom ? request.partner || '' : current.partner,
+                  requirementTouched: true, releaseRequirement: false};
+              });
             } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
@@ -274,12 +278,13 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             </TextField>
               {athlete && stay.requirement === athlete.accommodationRequirement && !stay.releaseRequirement && <FisDeviationBadge person={athlete} field="requirement"/>}
             </div>
-            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={roomTypeValue} disabled={!editableWish}
               error={fieldError?.field === 'roomType'} helperText={fieldError?.field === 'roomType' ? fieldError.message : undefined}
               onChange={event => setStay(current => ({...current, roomType: event.target.value,
                 partner: /shared/i.test(event.target.value) ? current.partner : '', requirementTouched: true}))}>
               <MenuItem value="">Keine Angabe</MenuItem>
-              {roomTypeOptions.map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+              {roomTypeValue && !isOperativeRoomType(roomTypeValue) && <MenuItem value={roomTypeValue} disabled>{roomTypeValue}</MenuItem>}
+              {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
             </TextField>
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="roomType"/>
             </div>
