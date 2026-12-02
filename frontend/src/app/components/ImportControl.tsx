@@ -230,7 +230,6 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           error={errorField === 'roomType'} helperText={fieldMessage('roomType')}
           FormHelperTextProps={{sx: {color: errorField !== 'roomType' ? 'warning.main' : undefined}}}
           onChange={event => editOperative('roomType', event.target.value)}>
-          <MenuItem value="" disabled>Keine Angabe</MenuItem>
           {roomTypeValue && !isOperativeRoomType(roomTypeValue) && <MenuItem value={roomTypeValue} disabled>{roomTypeValue}</MenuItem>}
           {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
         </TextField>

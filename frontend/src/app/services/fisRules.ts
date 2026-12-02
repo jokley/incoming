@@ -16,7 +16,7 @@ export interface PersonDispositionStatus {
   matchesContextFilters: boolean;
   accommodation: AccommodationCoverage;
   roomPreference: {
-    reportedValue: string | null; reportedKind: 'SINGLE' | 'DOUBLE' | 'UNKNOWN';
+    reportedValue: string | null; reportedKind: 'SINGLE' | 'DOUBLE' | 'DOUBLE_ALONE' | 'UNKNOWN';
     status: 'MATCH' | 'MISMATCH' | 'UNKNOWN' | 'UNASSIGNED' | 'NOT_APPLICABLE'; hasMismatch: boolean;
     segments: Array<AccommodationCoverage['segments'][number] & {
       capacity: number | null; occupantCount: number;

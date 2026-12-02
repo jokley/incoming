@@ -22,7 +22,7 @@ test('both room selectors retain legacy values and offer only supported new room
   page.setDefaultTimeout(10000);
   const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
   const athlete = {id: '1', firstname: 'Test', lastname: 'Person', nationCode: 'AUT', gender: 'M',
-    function: 'Athlete', accommodationRequirement: 'REQUIRED', roomType: '', competitions: []};
+    function: 'Athlete', accommodationRequirement: 'REQUIRED', roomType: '', sharedWithName: '', competitions: []};
   const source = {family: 'Freestyle', version: 1, roomRows: [], roomType: 'Apartment'};
   const importPerson = {...athlete, matchKey: '1', rowNumber: 2, roomType: 'Double single',
     arrivalDate: '2027-03-09', departureDate: '2027-03-15', reportedAccommodationRequests: [source]};
@@ -56,13 +56,13 @@ test('both room selectors retain legacy values and offer only supported new room
     await dialog.waitFor().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); });
     return dialog;
   };
-  for (const saved of ['Double shared', 'Double single', 'Apartment']) {
+  for (const saved of ['Double', 'Double single', 'Apartment', 'Appartment']) {
     const dialog = await open(saved);
     const select = dialog.getByRole('combobox', {name: 'Gewünschter Zimmertyp'});
     assert.equal(await select.innerText(), saved);
     await select.click();
     const options = page.getByRole('option');
-    assert.deepEqual(await options.allTextContents(), ['Keine Angabe', saved, 'Einzelzimmer', 'Doppelzimmer']);
+    assert.deepEqual(await options.allTextContents(), [saved, 'Einzelzimmer', 'Doppelzimmer gemeinsam', 'Doppelzimmer allein']);
     assert.equal(await page.getByRole('option', {name: saved, exact: true}).isDisabled(), true);
     await page.keyboard.press('Escape');
     await dialog.getByRole('button', {name: 'Speichern', exact: true}).click();
@@ -70,8 +70,8 @@ test('both room selectors retain legacy values and offer only supported new room
     assert.equal(Object.hasOwn(patches.at(-1)!, 'roomType'), false);
     assert.equal(athlete.roomType, saved);
   }
-  for (const [label, value] of [['Einzelzimmer', 'Single'], ['Doppelzimmer', 'Double']]) {
-    const dialog = await open('Double shared');
+  for (const [label, value] of [['Einzelzimmer', 'Single'], ['Doppelzimmer allein', 'Double alone'], ['Doppelzimmer gemeinsam', 'Double shared']]) {
+    const dialog = await open('Double');
     await dialog.getByRole('combobox', {name: 'Gewünschter Zimmertyp'}).click();
     await page.getByRole('option', {name: label, exact: true}).click();
     await dialog.getByRole('button', {name: 'Speichern', exact: true}).click();
@@ -79,6 +79,19 @@ test('both room selectors retain legacy values and offer only supported new room
     assert.equal(patches.at(-1)?.roomType, value);
     assert.equal(source.roomType, 'Apartment');
   }
+  athlete.sharedWithName = 'Zimmer Partner';
+  const sharedDialog = await open('Double shared');
+  await sharedDialog.getByRole('combobox', {name: 'Gewünschter Zimmertyp'}).click();
+  await page.getByRole('option', {name: 'Doppelzimmer allein', exact: true}).click();
+  const save = sharedDialog.getByRole('button', {name: 'Speichern', exact: true});
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await sharedDialog.getByRole('textbox', {name: 'Gewünschter Zimmerpartner'}).inputValue(), 'Zimmer Partner');
+  await sharedDialog.getByRole('button', {name: 'Partnerwunsch entfernen'}).click();
+  await save.click();
+  await sharedDialog.waitFor({state: 'hidden'});
+  assert.equal(patches.at(-1)?.confirmPartnerRemoval, true);
+  assert.equal(patches.at(-1)?.sharedWithName, null);
+
   await page.goto(`${origin}/import?sessionId=1`);
   await page.getByRole('button', {name: /^Personen/}).first().click().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); });
   await page.getByRole('button', {name: 'Importdetails Test Person'}).click();
@@ -87,12 +100,10 @@ test('both room selectors retain legacy values and offer only supported new room
   assert.equal(await select.innerText().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); }), 'Double single');
   assert.equal(await dialog.getByRole('button', {name: 'Speichern', exact: true}).isDisabled(), true);
   await select.click();
-  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Keine Angabe', 'Double single', 'Einzelzimmer', 'Doppelzimmer']);
-  for (const name of ['Keine Angabe', 'Double single']) {
-    assert.equal(await page.getByRole('option', {name, exact: true}).isDisabled(), true);
-  }
-  await page.getByRole('option', {name: 'Doppelzimmer', exact: true}).click();
-  assert.equal(await select.innerText(), 'Doppelzimmer');
+  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Double single', 'Einzelzimmer', 'Doppelzimmer gemeinsam', 'Doppelzimmer allein']);
+  assert.equal(await page.getByRole('option', {name: 'Double single', exact: true}).isDisabled(), true);
+  await page.getByRole('option', {name: 'Doppelzimmer allein', exact: true}).click();
+  assert.equal(await select.innerText(), 'Doppelzimmer allein');
   assert.equal(await dialog.getByRole('button', {name: 'Speichern', exact: true}).isEnabled(), true);
   assert.equal(importPerson.roomType, 'Double single');
 

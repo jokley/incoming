@@ -49,8 +49,8 @@ test('historical NO_ROOM booking conflict remains a conflict',()=>{
 test('new operative room choices use API values and exclude all legacy room types', async () => {
  const {isOperativeRoomType, operativeRoomTypeOptions} = await import('./accommodationRequirement.ts');
  assert.deepEqual(operativeRoomTypeOptions, [
-  {value:'Single',label:'Einzelzimmer'}, {value:'Double',label:'Doppelzimmer'},
+  {value:'Single',label:'Einzelzimmer'}, {value:'Double shared',label:'Doppelzimmer gemeinsam'}, {value:'Double alone',label:'Doppelzimmer allein'},
  ]);
- for (const value of ['Single', 'Double']) assert.equal(isOperativeRoomType(value), true);
- for (const value of ['Double shared', 'Double single', 'Apartment', '', null]) assert.equal(isOperativeRoomType(value), false);
+ for (const value of ['Single', 'Double shared', 'Double alone']) assert.equal(isOperativeRoomType(value), true);
+ for (const value of ['Double', 'Double single', 'Apartment', '', null]) assert.equal(isOperativeRoomType(value), false);
 });

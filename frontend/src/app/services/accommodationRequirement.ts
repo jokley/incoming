@@ -4,7 +4,8 @@ export const requirementSourceLabel = (value?:string) => value==='MANUAL' ? 'Man
 
 export const operativeRoomTypeOptions = [
   {value: 'Single', label: 'Einzelzimmer'},
-  {value: 'Double', label: 'Doppelzimmer'},
+  {value: 'Double shared', label: 'Doppelzimmer gemeinsam'},
+  {value: 'Double alone', label: 'Doppelzimmer allein'},
 ] as const;
 
 export function isOperativeRoomType(value?: string | null): value is typeof operativeRoomTypeOptions[number]['value'] {

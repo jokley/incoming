@@ -1325,13 +1325,17 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
             athletes_by_name.setdefault(name_key, []).append(athlete)
 
     def find_requested_partner(athlete):
+        if _normalize_text(athlete.room_type) == 'double alone':
+            return None
         requested_name = normalized_name(athlete.shared_with_name)
         if not requested_name:
             return None
         same_nation = athletes_by_name_and_nation.get((requested_name, athlete.nation_code or ''), [])
         candidates = same_nation or athletes_by_name.get(requested_name, [])
         candidates = [candidate for candidate in candidates if candidate.id != athlete.id]
-        return candidates[0] if len(candidates) == 1 else None
+        if len(candidates) == 1 and _normalize_text(candidates[0].room_type) != 'double alone':
+            return candidates[0]
+        return None
 
     athletes = [a for a in athletes if a.accommodation_requirement not in NO_BOOKABLE_DEMAND]
     athletes_by_name_and_nation = {k: [a for a in values if a.accommodation_requirement not in NO_BOOKABLE_DEMAND] for k, values in athletes_by_name_and_nation.items()}
@@ -1441,7 +1445,7 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
             'assignedRoomNumber': shared_booking.room_number if shared_booking and is_fully_assigned else None,
             'hasAnyAssigned': has_any_assigned,
             'isFullyAssigned': is_fully_assigned,
-            'allowedRoomTypeLabels': ['single', 'double'] if len(occupants) == 1 else [_room_type_label(room_type)],
+            'allowedRoomTypeLabels': ['single', 'double'] if len(occupants) == 1 and _normalize_text(room_type) != 'double alone' else [_room_type_label(room_type)],
         })
     return units, bookings
 
@@ -3826,11 +3830,15 @@ def _update_athlete_operations(athlete, data):
                     room_type = None
             if room_changes.get('shared_with_name') and not room_type:
                 return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Bitte einen gemeinsamen Zimmertyp wählen.'), 400
-            if room_type and 'shared' not in room_type.casefold():
+            if 'shared' not in (room_type or '').casefold():
                 if room_changes.get('shared_with_name'):
                     return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Ein Wunschpartner ist nur bei gemeinsamer Zimmernutzung möglich.'), 400
-                if 'room_type' in room_changes:
-                    room_changes['shared_with_name'] = None
+                if ('room_type' in room_changes and room_type != athlete.room_type
+                        and athlete.shared_with_name
+                        and not (data.get('confirmPartnerRemoval') is True and 'sharedWithName' in data
+                                 and data['sharedWithName'] is None)):
+                    return jsonify(error='ACCOMMODATION_PARTNER_RESOLUTION_REQUIRED', field='roomType',
+                                   message='Bitte den bestehenden Zimmerpartnerwunsch ausdrücklich klären.'), 409
             if room_changes.get('shared_with_name'):
                 from excel_import import _match_room_partner
                 candidates = [{'firstname': a.firstname, 'lastname': a.lastname, 'nationCode': a.nation_code}

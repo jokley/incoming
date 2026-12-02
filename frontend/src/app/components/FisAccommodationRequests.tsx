@@ -4,7 +4,7 @@ import type {FisAccommodationRequest} from '../types';
 export function fisAccommodationRequirement(request: FisAccommodationRequest) {
   const type = request.roomType?.trim().toLowerCase();
   if (type === 'no room') return 'NO_ROOM';
-  if (type && /^(single|double|double shared|double single|apartment|appartment|ez|dz|ez \/ du|dz \/ du)$/.test(type))
+  if (type && /^(single|double|double shared|double alone|double single|apartment|appartment|ez|dz|ez \/ du|dz \/ du)$/.test(type))
     return 'REQUIRED';
   return undefined;
 }
