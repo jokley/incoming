@@ -493,8 +493,8 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     assert replay_person['departureDate'] == date(2027, 3, 20)
 
     split = client.patch(f'/api/athletes/{athlete.id}', json={'expectedStaySegments': [], 'operativeStaySegments': [
-        dict(checkInDate='2027-03-09', checkOutDate='2027-03-12', roomType='Double shared'),
-        dict(checkInDate='2027-03-15', checkOutDate='2027-03-20', roomType='Double alone'),
+        dict(checkInDate='2027-03-09', checkOutDate='2027-03-12', roomType='Double shared', sharedWithName='Partner Eins'),
+        dict(checkInDate='2027-03-15', checkOutDate='2027-03-20', roomType='Double shared', sharedWithName='Partner Zwei'),
     ]})
     assert split.status_code == 200, split.json
     saved = split.json['operativeStaySegments']
@@ -506,7 +506,9 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     next_import = imports.create_fis_import_preview('entries', 'rooms', event)
     imports.confirm_fis_import(next_import['previewToken'], confirmer='reviewer')
     db.session.commit()
+    db.session.expire_all()
     assert athlete.operative_stay_segments == saved
+    assert [row['sharedWithName'] for row in saved] == ['Partner Eins', 'Partner Zwei']
     assert athlete.departure_date == date(2027, 3, 20)
     assert row['Departure_date'] == '22.03.2027'
     assert RoomBooking.query.count() == 0
@@ -613,6 +615,8 @@ def test_existing_operative_date_audit_requires_matching_event_and_live_value(st
 def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, athlete_stay_client):
     from app import _build_room_booking_units
     from routes.accommodation_segments import coverage_for
+    from routes.athletes import get_athlete
+    from models import ImportApproval
 
     _, people, _, _ = state
     athlete = people[0]
@@ -621,7 +625,7 @@ def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, ath
     path = f'/api/athletes/{athlete.id}'
     rows = [
         dict(checkInDate='2027-03-14', checkOutDate='2027-03-17', roomType='Double shared', sharedWithName='Wunschpartner'),
-        dict(checkInDate='2027-03-19', checkOutDate='2027-03-27', roomType='Double alone'),
+        dict(checkInDate='2027-03-19', checkOutDate='2027-03-27', roomType='Double shared', sharedWithName='Zweiter Wunschpartner'),
     ]
 
     def save(segments, expected=()):
@@ -630,13 +634,26 @@ def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, ath
         })
 
     assert save([rows[0], {**rows[1], 'checkInDate': '2027-03-16'}]).status_code == 400
-    assert save([rows[0], {**rows[1], 'roomType': 'Single'}]).status_code == 409
+    assert save([rows[0], {**rows[1], 'roomType': 'Single', 'sharedWithName': None}]).status_code == 409
     response = save(rows)
     assert response.status_code == 200, response.json
     saved = response.json['operativeStaySegments']
     assert [row['source'] for row in saved] == ['MANUAL', 'MANUAL']
     assert len({row['id'] for row in saved}) == 2
     assert save(rows).status_code == 409
+    db.session.expire_all()
+    with athlete_stay_client.application.test_request_context():
+        reloaded = get_athlete(athlete.id).get_json()
+    assert reloaded['operativeStaySegments'] == saved
+    assert [row['sharedWithName'] for row in saved] == ['Wunschpartner', 'Zweiter Wunschpartner']
+
+    for dates in ({'arrivalDate': '2027-03-15'}, {'departureDate': '2027-03-26'}):
+        rejected = athlete_stay_client.patch(path, json=dates)
+        assert rejected.status_code == 409, rejected.json
+    assert (athlete.arrival_date, athlete.departure_date) == (date(2027, 3, 14), date(2027, 3, 27))
+    assert athlete.operative_stay_segments == saved
+    assert save([{**saved[0], 'checkInDate': '2027-03-13'}, saved[1]], saved).status_code == 400
+    assert athlete.operative_stay_segments == saved
     updated = save([saved[0], {**saved[1], 'checkInDate': '2027-03-20'}], saved)
     assert updated.status_code == 200, updated.json
     assert [row['id'] for row in updated.json['operativeStaySegments']] == [row['id'] for row in saved]
@@ -648,10 +665,35 @@ def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, ath
     assert unit['occupantCount'] == 1
     assert unit['occupants'][0]['operativeStaySegments'] == updated.json['operativeStaySegments']
     assert [row['checkInDate'] for row in coverage_for(athlete)['openIntervals']] == ['2027-03-14', '2027-03-20']
+    session = ImportSession(event_id=athlete.event_id, nation=athlete.nation_code, status='IMPORTED')
+    db.session.add(session)
+    db.session.flush()
+    decision = ImportApproval(session_id=session.id, nation=athlete.nation_code, approval_type='NATION_APPROVED',
+                              decision='APPROVED', description='Genehmigtes zusätzliches EZ', username='reviewer')
+    db.session.add(decision)
+    db.session.flush()
+    athlete.single_room_decision_id = decision.id
+    athlete.single_room_status = 'APPROVED_EXTRA'
+    athlete.single_room_entitlement = 'APPROVED_EXTRA'
+    db.session.commit()
+    before = updated.json['operativeStaySegments']
+    blocked = save(rows, before)
+    assert blocked.status_code == 409 and 'Genehmigung' in blocked.json['message']
+    assert (athlete.single_room_decision_id, athlete.single_room_status, decision.decision) == (decision.id, 'APPROVED_EXTRA', 'APPROVED')
+    assert athlete.operative_stay_segments == before
+    assert RoomBooking.query.count() == 0
+
     from test_accommodation_segments import data, path as segment_path
-    add(state, 14, 17)
+    second = add(state, 20, 27)
+    assert second['accommodationCoverage']['openIntervals'] == [
+        {'checkInDate': '2027-03-14', 'checkOutDate': '2027-03-17'},
+    ]
     assert athlete_stay_client.post(segment_path(athlete), json=data(state, 17, 20)).status_code == 400
-    add(state, 20, 27)
+    first = add(state, 14, 17)
+    assert first['booking']['id'] != second['booking']['id']
     assert coverage_for(athlete)['coverageStatus'] == 'FULLY_ASSIGNED'
-    assert save(rows, updated.json['operativeStaySegments']).status_code == 409
-    assert RoomBooking.query.count() == 2
+    before_bookings = snapshot()
+    booked = save(rows, before)
+    assert booked.status_code == 409 and booked.json['reasonCode'] == 'ACCOMMODATION_STAY_HAS_BOOKINGS'
+    assert snapshot() == before_bookings
+    assert len(before_bookings) == 2
