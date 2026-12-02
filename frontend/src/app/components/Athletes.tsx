@@ -345,8 +345,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             <Button size="small" disabled={dirty} onClick={startSplit}>Aufenthalt teilen</Button>}
           {usesSegments && <>
             <Typography variant="subtitle2">Aufenthaltsabschnitte</Typography>
-            {visibleSegments.map((row, index) => <Box key={row.id ?? index} sx={{mt: 1.5}}>
-              <FieldGrid>
+            {visibleSegments.map((row, index) => <Box key={row.id ?? index} sx={{mt: 2}}>
+              <FieldGrid rowGap={2.5}>
                 <TextField type="date" size="small" label={`Anreise Abschnitt ${index + 1}`} value={row.checkInDate}
                   disabled={segmentDraft === null || saving} slotProps={{inputLabel: {shrink: true}}}
                   onChange={event => changeSegment(index, {checkInDate: event.target.value})}/>
@@ -354,11 +354,13 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
                   disabled={segmentDraft === null || saving} slotProps={{inputLabel: {shrink: true}}}
                   onChange={event => changeSegment(index, {checkOutDate: event.target.value})}/>
                 <TextField select size="small" id={`stay-room-type-${index}`} label="Zimmertyp" value={row.roomType}
+                  slotProps={{inputLabel: {shrink: true}}}
                   disabled={segmentDraft === null || saving} onChange={event => changeSegment(index, {roomType: event.target.value})}>
-                  {row.roomType && !isOperativeRoomType(row.roomType) && <MenuItem value={row.roomType} disabled>{row.roomType}</MenuItem>}
+                  {row.roomType && !isOperativeRoomType(row.roomType) && <MenuItem value={row.roomType} disabled>Historischer Zimmertyp</MenuItem>}
                   {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
                 </TextField>
                 <TextField size="small" label="Zimmerpartnerwunsch" value={row.sharedWithName ?? ''}
+                  slotProps={{inputLabel: {shrink: true}}}
                   disabled={segmentDraft === null || saving || (row.roomType !== 'Double shared' && !row.sharedWithName)}
                   onChange={event => changeSegment(index, {sharedWithName: event.target.value})}/>
               </FieldGrid>
@@ -467,8 +469,8 @@ function DialogSection({ icon, title, subtitle, badge, actions, emphasis = false
   </Box>;
 }
 
-function FieldGrid({ children }: { children: ReactNode }) {
-  return <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, gap: 2 }}>{children}</Box>;
+function FieldGrid({ children, rowGap = 2 }: { children: ReactNode; rowGap?: number }) {
+  return <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' }, columnGap: 2, rowGap }}>{children}</Box>;
 }
 
 function ReadonlyField({ label, value, emptyValue = '—' }: { label: string; value?: string | null; emptyValue?: string }) {
