@@ -8,7 +8,7 @@ import json
 from datetime import date
 from types import SimpleNamespace
 from models import db, RoomBooking, RoomBookingOccupant, HotelRoomInventory
-from accommodation_coverage import person_accommodation_coverage, booking_intervals_overlap
+from accommodation_coverage import athlete_accommodation_coverage, booking_intervals_overlap
 
 
 class SplitError(ValueError):
@@ -109,12 +109,12 @@ def split_plan(booking, ids, split_date):
     for membership in occupants:
         person = membership.athlete
         current = person_bookings(person.id)
-        before = person_accommodation_coverage(person.arrival_date, person.departure_date, current, person.accommodation_requirement)
+        before = athlete_accommodation_coverage(person, current)
         require(before['coverageStatus'] != 'CONFLICT', 'ACCOMMODATION_REVIEW_REQUIRED', 'Aufenthalt prüfen. Teilen ist bei Konflikten nicht möglich.')
         projected = [b for b in current if b.id != booking.id] + [prefix]
         if person.id in remaining:
             projected.append(suffix)
-        coverage = person_accommodation_coverage(person.arrival_date, person.departure_date, projected, person.accommodation_requirement)
+        coverage = athlete_accommodation_coverage(person, projected)
         require(coverage['coverageStatus'] != 'CONFLICT', 'ACCOMMODATION_REVIEW_REQUIRED', 'Aufenthalt prüfen.')
         people.append({'personId': str(person.id), 'name': f'{person.firstname} {person.lastname}'.strip(),
                        'selected': person.id in selected, 'affectedOpenIntervals': [i for i in coverage['openIntervals'] if i['checkInDate'] <= cut.isoformat() < i['checkOutDate']] if person.id in selected else [], 'accommodationCoverage': coverage})
@@ -158,7 +158,7 @@ def apply_split(booking, plan):
     people = []
     for o in booking.occupants:
         p = o.athlete
-        coverage = person_accommodation_coverage(p.arrival_date, p.departure_date, person_bookings(p.id), p.accommodation_requirement)
+        coverage = athlete_accommodation_coverage(p, person_bookings(p.id))
         people.append({'personId': str(p.id), 'name': f'{p.firstname} {p.lastname}'.strip(),
             'selected': str(p.id) in plan['athleteIds'],
             'affectedOpenIntervals': [i for i in coverage['openIntervals'] if i['checkInDate'] <= plan['splitDate'] < i['checkOutDate']] if str(p.id) in plan['athleteIds'] else [],

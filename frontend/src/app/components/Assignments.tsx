@@ -547,10 +547,12 @@ export function Assignments() {
     const bookings = allHotels.find(hotel => hotel.hotelId === hotelId)?.slots.flatMap(slot => slot.bookings) ?? [];
     const joins = bookings.filter(booking => validations.some(v => v.slotId === `booking:${booking.bookingId}` && v.status === 'valid'));
     const unit=unitById.get(unitId);
-    const sharedRequest=unit?.occupants.filter(person=>!athleteIds?.length || athleteIds.includes(person.athleteId)).every(person=>queueRoomRequest(person,unit)==='DZ');
+    const selectedPeople = unit?.occupants.filter(person => !athleteIds?.length || athleteIds.includes(person.athleteId));
+    const segmented = selectedPeople?.some(person => person.operativeStaySegments?.length);
+    const sharedRequest = selectedPeople?.every(person => queueRoomRequest(person, unit) === 'DZ');
     // Fill a unique shared-room target instead of creating another booking.
     // Otherwise keep the existing free-room / join fallback; explicit drops remain unrestricted by wishes.
-    const join = !validSlot
+    const join = segmented ? undefined : !validSlot
       ? (joins[0] ?? bookings.find(booking => validations.some(v => v.slotId === `booking:${booking.bookingId}` && v.status === 'warning')))
       : sharedRequest && joins.length === 1 ? joins[0] : undefined;
     if(join){await handleAssignToExistingBooking(unitId,join,athleteIds);return;}

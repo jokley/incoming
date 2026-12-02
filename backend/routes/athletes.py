@@ -10,7 +10,7 @@ from flask import Blueprint, jsonify, request
 from models import db, Athlete, ImportRun, ImportSession, ImportSessionVersion, ImportSessionEvent, RoomBooking, RoomBookingOccupant
 from stay_window import assess_stay, assess_booked_stay, load_stay_schedule
 from accommodation_scope import accommodation_event_id
-from accommodation_coverage import person_accommodation_coverage
+from accommodation_coverage import athlete_accommodation_coverage
 
 
 athletes = Blueprint('athletes', __name__)
@@ -81,9 +81,7 @@ def get_athletes():
         record_ids = {record.id for record in records}
         data['id'] = str(min(record_ids))
         data['sourceRecordIds'] = [str(value) for value in sorted(record_ids)]
-        data['accommodationCoverage'] = person_accommodation_coverage(
-            a.arrival_date, a.departure_date,
-            [booking for record_id in record_ids for booking in bookings_by_person.get(record_id, [])], a.accommodation_requirement)
+        data['accommodationCoverage'] = athlete_accommodation_coverage(a, [booking for record_id in record_ids for booking in bookings_by_person.get(record_id, [])])
         competitions = {competition.id: competition for record in records for competition in record.competitions}
         actual_bookings = [booking for record_id in record_ids for booking in bookings_by_person.get(record_id, [])]
         data['stayWindow'] = (assess_booked_stay(actual_bookings,list(competitions.values()),schedule,a.accommodation_requirement)
@@ -336,8 +334,7 @@ def get_athlete(athlete_id):
     schedule = load_stay_schedule(athlete.event_id)
     data['stayWindow'] = (assess_booked_stay(bookings,athlete.competitions,schedule,athlete.accommodation_requirement)
         if bookings else assess_stay(athlete.arrival_date,athlete.departure_date,athlete.competitions,schedule,athlete.accommodation_requirement))
-    data['accommodationCoverage'] = person_accommodation_coverage(
-        athlete.arrival_date, athlete.departure_date, bookings, athlete.accommodation_requirement)
+    data['accommodationCoverage'] = athlete_accommodation_coverage(athlete, bookings)
     coverage = data['accommodationCoverage']['coverageStatus']
     data['workflowStatus'] = ('CONFLICT' if athlete.accommodation_requirement in NO_BOOKABLE_DEMAND and coverage == 'CONFLICT' else
         'NO_ROOM' if athlete.accommodation_requirement in NO_BOOKABLE_DEMAND else

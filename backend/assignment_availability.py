@@ -41,7 +41,7 @@ def load_context():
     """Bulk-load only accommodation evidence, without quota/audit projections."""
     from app import _build_virtual_slots
     from models import Athlete, Hotel, HotelRoomInventory, RoomBooking, db
-    from accommodation_coverage import person_accommodation_coverage
+    from accommodation_coverage import athlete_accommodation_coverage
     people = event_query(Athlete).all()
     bookings = event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants),
         db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all()
@@ -55,9 +55,8 @@ def load_context():
     occupants = [{'athleteId':str(person.id),
         'accommodationRequirement':person.accommodation_requirement,
         'single_room_status':person.single_room_status,
-        'roomType':person.room_type,
-        'accommodationCoverage':person_accommodation_coverage(person.arrival_date,
-            person.departure_date,by_person.get(person.id,[]),person.accommodation_requirement)} for person in people]
+        'roomType':person.room_type, 'operativeStaySegments':person.operative_stay_segments or [],
+        'accommodationCoverage':athlete_accommodation_coverage(person, by_person.get(person.id,[]))} for person in people]
     sections = []
     inventories = []
     for hotel in hotels:
@@ -87,6 +86,12 @@ def project(planning, needs, population_ids, loaded=None):
     for b in bookings:
         booking_index.setdefault((str(b.hotel_id), str(b.room_type_id)), []).append(b)
     people = {p['athleteId']: p for u in planning['units']['assigned'] + planning['units']['unassigned'] for p in u['occupants']}
+    def requested_room(identity, start, end):
+        person = people[identity]
+        return next((row['roomType'] for row in person.get('operativeStaySegments', [])
+                     if row['checkInDate'] <= start.isoformat() < end.isoformat() <= row['checkOutDate']),
+                    person.get('roomType'))
+
     validated = []
     seen = set()
     for need in needs:
@@ -309,7 +314,7 @@ def project(planning, needs, population_ids, loaded=None):
                     continue
                 if eligibility(hotel, slot, ids, start, end, valid, extra) is None:
                     single_use = default_counts_as_single(slot['capacity'], len(ids),
-                        single_request=any(_room_type_label(people[i].get('roomType')) == 'single' for i in ids),
+                        single_request=any(_room_type_label(requested_room(i, start, end)) == 'single' for i in ids),
                         approved_extra=any(people[i].get('single_room_status') == 'APPROVED_EXTRA' for i in ids))
                     extra.append(SimpleNamespace(id=-len(extra)-1, room_number=slot['roomNumber'],
                         check_in_date=start, check_out_date=end, capacity=slot['capacity'],

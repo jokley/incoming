@@ -25,9 +25,23 @@ def _interval(start, end):
             'checkOutDate': end.isoformat() if end else None}
 
 
-def person_accommodation_coverage(arrival, departure, bookings, requirement='REQUIRED'):
+def operative_stay_segment(person, start, end):
+    return next((row for row in (getattr(person, 'operative_stay_segments', None) or [])
+                 if row['checkInDate'] <= start.isoformat() < end.isoformat() <= row['checkOutDate']), None)
+
+
+def athlete_accommodation_coverage(person, bookings):
+    return person_accommodation_coverage(person.arrival_date, person.departure_date, bookings,
+                                         person.accommodation_requirement, getattr(person, 'operative_stay_segments', None))
+
+
+def person_accommodation_coverage(arrival, departure, bookings, requirement='REQUIRED', operative_segments=None):
     """Calculate one person's coverage from all their bookings, without writes."""
     start, end = _date(arrival), _date(departure)
+    requested = [(date.fromisoformat(row['checkInDate']), date.fromisoformat(row['checkOutDate']))
+                 for row in operative_segments or []]
+    if requested:
+        start, end = requested[0][0], requested[-1][1]
     if requirement in NO_BOOKABLE_DEMAND:
         records = list(bookings)
         if not records:
@@ -36,11 +50,12 @@ def person_accommodation_coverage(arrival, departure, bookings, requirement='REQ
                     'openIntervals': [], 'conflicts': [{'code': 'ACCOMMODATION_REQUIREMENT_UNRESOLVED', 'bookingIds': []}] if unresolved else [],
                     'coverageStatus': 'CONFLICT' if unresolved else 'NO_ROOM',
                     'accommodationRequirement': requirement}
-        diagnostic = person_accommodation_coverage(arrival, departure, records)
+        diagnostic = person_accommodation_coverage(arrival, departure, records, operative_segments=operative_segments)
         diagnostic.update(coverageStatus='CONFLICT', openIntervals=[], accommodationRequirement=requirement)
         diagnostic['conflicts'].append({'code': f'{requirement}_HAS_BOOKINGS', 'bookingIds': [str(b.id) for b in records]})
         return diagnostic
     overall_valid = bool(start and end and start < end)
+    intervals = requested or ([(start, end)] if overall_valid else [])
     conflicts, segments, candidates, dated = [], [], [], []
 
     def conflict(code, ids=()):
@@ -62,7 +77,7 @@ def person_accommodation_coverage(arrival, departure, bookings, requirement='REQ
             codes.append('BOOKING_MISSING_DATES')
         elif left >= right:
             codes.append('BOOKING_INVALID_RANGE')
-        elif overall_valid and (left < start or right > end):
+        elif overall_valid and not any(a <= left < right <= b for a, b in intervals):
             codes.append('BOOKING_OUTSIDE_PERSON_STAY')
         for code in codes:
             conflict(code, [booking.id])
@@ -98,14 +113,16 @@ def person_accommodation_coverage(arrival, departure, bookings, requirement='REQ
         else:
             covered.append((left, right))
     gaps = []
-    if overall_valid:
-        cursor = start
+    for interval_start, interval_end in intervals:
+        cursor = interval_start
         for left, right in covered:
+            if right <= interval_start or left >= interval_end:
+                continue
             if cursor < left:
                 gaps.append((cursor, left))
-            cursor = max(cursor, right)
-        if cursor < end:
-            gaps.append((cursor, end))
+            cursor = max(cursor, min(right, interval_end))
+        if cursor < interval_end:
+            gaps.append((cursor, interval_end))
     status = ('CONFLICT' if conflicts else 'UNASSIGNED' if not covered else
               'PARTIALLY_ASSIGNED' if gaps else 'FULLY_ASSIGNED')
     return {'overallInterval': _interval(start, end), 'segments': segments,
@@ -144,14 +161,19 @@ def person_disposition_status(person, coverage, bookings, allocation, *, room_re
                     'SOLE_DOUBLE' if capacity == 2 and count == 1 else 'UNKNOWN')
         actual_single = physical == 'SINGLE_ROOM' or (physical == 'SOLE_DOUBLE' and source['countsAsSingle'])
         shared_double = physical == 'SHARED_DOUBLE' and not source['countsAsSingle']
+        kind = room_request_kind
+        for request in person.get('operativeStaySegments', []):
+            if source['checkInDate'] and source['checkOutDate'] and request['checkInDate'] <= source['checkInDate'] < source['checkOutDate'] <= request['checkOutDate']:
+                kind = {'Single': 'single', 'Double shared': 'double', 'Double alone': 'double_alone'}.get(request['roomType'], kind)
+                break
         comparison = 'UNKNOWN'
-        if not source['conflictCodes'] and room_request_kind == 'double_alone' and physical != 'UNKNOWN':
+        if not source['conflictCodes'] and kind == 'double_alone' and physical != 'UNKNOWN':
             comparison = 'MATCH' if physical == 'SOLE_DOUBLE' else 'MISMATCH'
-        elif not source['conflictCodes'] and room_request_kind in {'single', 'double'}:
+        elif not source['conflictCodes'] and kind in {'single', 'double'}:
             if actual_single:
-                comparison = 'MATCH' if room_request_kind == 'single' else 'MISMATCH'
+                comparison = 'MATCH' if kind == 'single' else 'MISMATCH'
             elif shared_double:
-                comparison = 'MATCH' if room_request_kind == 'double' else 'MISMATCH'
+                comparison = 'MATCH' if kind == 'double' else 'MISMATCH'
         segments.append({**source, 'capacity': capacity, 'occupantCount': count,
                          'physicalUsage': physical, 'comparison': comparison})
     mismatch = any(s['comparison'] == 'MISMATCH' for s in segments)

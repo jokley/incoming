@@ -225,6 +225,15 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
             values = values[1:]
         effective, proposed, review = resolve_requirement(existing, values, (overrides or {}).get(person.get('matchKey')))
         person.update(effective)
+        if existing and getattr(existing, 'operative_stay_segments', None):
+            requested = {str(room.get('roomType') or '').strip().casefold() for room in related_rooms}
+            if not requested:
+                requested = {str(person.get('roomType') or '').strip().casefold()}
+            if (effective['accommodationRequirement'] != existing.accommodation_requirement
+                    or ('single' in requested) != ((existing.room_type or '').strip().casefold() == 'single')):
+                issues.append({'code': 'ACCOMMODATION_REQUIREMENT_SEGMENTS_PROTECTED',
+                    'message': 'Die neue Meldung ändert den Unterkunfts- oder EZ-Bedarf. Gespeicherte Aufenthaltsabschnitte zuerst prüfen.',
+                    'details': {'personKey': person['matchKey']}})
         if effective['accommodationRequirement'] == 'UNRESOLVED':
             if person.get('roomType') or person.get('sharedWithName'):
                 person.setdefault('entryAccommodationSource', {
@@ -432,3 +441,73 @@ def apply_operative_accommodation(preview, people, rooms, context):
                               'nationCode': person['nationCode'], 'roomType': values['roomType'],
                               'checkInDate': start, 'checkOutDate': end})
     return ([adjusted.get(id(r), r) for r in rooms] + additions if adjusted or additions else rooms), issues
+
+
+def save_operative_stay_segments(athlete, data):
+    from datetime import date
+    from uuid import uuid4
+
+    from flask import g, jsonify
+    from accommodation_coverage import booking_intervals_overlap
+    from accommodation_mutations import lock_accommodation_writes
+    from auth import current_user
+    from models import db
+    from routes.athletes import get_athlete, reported_accommodation_requests
+
+    lock_accommodation_writes()
+    db.session.refresh(athlete)
+    old = athlete.operative_stay_segments or []
+    if data.get('expectedStaySegments') != old:
+        return jsonify(message='Aufenthaltsabschnitte wurden geändert. Bitte den Dialog erneut öffnen.'), 409
+    if athlete.accommodation_requirement != 'REQUIRED':
+        return jsonify(message='Unterkunftsbedarf bitte zuerst klären.'), 409
+    ensure_no_bookings(athlete, 'ACCOMMODATION_STAY')
+    if athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA' or athlete.accommodation_rate_approval_id:
+        return jsonify(message='Für diese Unterkunft besteht eine Genehmigung. Bitte zuerst die Genehmigung klären.'), 409
+
+    rows = data['operativeStaySegments']
+    if not isinstance(rows, list) or not (not rows and old or 2 <= len(rows) <= 30):
+        return jsonify(message='Bitte zwei bis 30 Aufenthaltsabschnitte angeben.'), 400
+    known_ids = {row['id'] for row in old}
+    seen_ids, parsed = set(), []
+    for row in rows:
+        try:
+            if not isinstance(row, dict):
+                raise ValueError
+            start, end = [date.fromisoformat(row[key]) for key in ('checkInDate', 'checkOutDate')]
+            if not athlete.arrival_date or not athlete.departure_date or not athlete.arrival_date <= start < end <= athlete.departure_date:
+                raise ValueError
+            room_type = row['roomType']
+            if room_type not in {'Single', 'Double shared', 'Double alone', athlete.room_type} or not room_type or source_requirement([room_type])[0] != 'REQUIRED':
+                raise ValueError
+            partner = (row.get('sharedWithName') or '').strip()
+            if len(partner) > 200 or partner and room_type != 'Double shared':
+                raise ValueError
+            identity = row.get('id')
+            if identity is not None and (identity not in known_ids or identity in seen_ids):
+                raise ValueError
+            identity = identity or str(uuid4())
+            seen_ids.add(identity)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return jsonify(message='Abschnitt prüfen: gültige Daten innerhalb des Aufenthalts und Partnerwunsch nur bei gemeinsamem Doppelzimmer.'), 400
+        parsed.append((start, end, room_type, partner, identity))
+    parsed.sort()
+    if any(booking_intervals_overlap(a[0], a[1], b[0], b[1]) for a, b in zip(parsed, parsed[1:])):
+        return jsonify(message='Aufenthaltsabschnitte dürfen sich nicht überschneiden.'), 400
+
+    from app import _room_type_label
+    if parsed and (any(_room_type_label(row[2]) == 'single' for row in parsed) != (_room_type_label(athlete.room_type) == 'single')
+                   or any(row[2].strip().casefold() == 'single' for row in parsed) != ((athlete.room_type or '').strip().casefold() == 'single')):
+        return jsonify(message='Die Teilung darf den bestehenden Einzelzimmerbedarf nicht ändern. Bitte den Zimmertyp vor dem Teilen klären.'), 409
+    g.audit_snapshot = athlete.to_dict()
+    sources = reported_accommodation_requests(athlete)
+    revisions = sorted({row['reviewVersionId'] for row in sources if row.get('reviewVersionId')})
+    value = [dict(id=identity, checkInDate=start.isoformat(), checkOutDate=end.isoformat(),
+                  roomType=room_type, sharedWithName=partner or None, source='MANUAL')
+             for start, end, room_type, partner, identity in parsed]
+    if value != old:
+        athlete.operative_stay_segments = value or None
+        record_operative_accommodation(athlete, {'staySegments': {'old': old, 'new': value,
+            'sourceRevisionIds': revisions}}, getattr(current_user(), 'username', None), revision=revisions[0] if len(revisions) == 1 else None)
+        db.session.commit()
+    return get_athlete(athlete.id)

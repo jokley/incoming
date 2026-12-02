@@ -2204,21 +2204,24 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
     athlete.present = person.get('present', False)
     athlete.wc_sbx_w = person.get('wcSbxW', False)
     athlete.wc_sbx_m = person.get('wcSbxM', False)
-    athlete.arrival_date = person.get('arrivalDate')
+    segmented = bool(getattr(athlete, 'operative_stay_segments', None))
+    if not segmented:
+        athlete.arrival_date = person.get('arrivalDate')
     athlete.arrival_time = person.get('arrivalTime')
     athlete.arrival_by = person.get('arrivalBy')
     athlete.arrival_airport = person.get('arrivalAirport')
     athlete.arrival_airport_name = person.get('arrivalAirportName')
     athlete.arrival_flight_no = person.get('arrivalFlightno')
     athlete.arrival_need_transportation = person.get('arrivalNeedTransportation', False)
-    athlete.departure_date = person.get('departureDate')
+    if not segmented:
+        athlete.departure_date = person.get('departureDate')
     athlete.departure_time = person.get('departureTime')
     athlete.departure_by = person.get('departureBy')
     athlete.departure_airport = person.get('departureAirport')
     athlete.departure_airport_name = person.get('departureAirportName')
     athlete.departure_flight_no = person.get('departureFlightno')
     athlete.departure_need_transportation = person.get('departureNeedTransportation', False)
-    if 'roomType' in person.get('operativeAccommodationFields', ()) or athlete.accommodation_requirement_source != 'MANUAL':
+    if not segmented and ('roomType' in person.get('operativeAccommodationFields', ()) or athlete.accommodation_requirement_source != 'MANUAL'):
         if not preserve_missing_roomlist or person.get('roomType') or 'roomType' in person.get('operativeAccommodationFields', ()):
             athlete.room_type = person.get('roomType')
         if not person.get('sourceOnlyPartner') and (not preserve_missing_roomlist or person.get('sharedWithName')):

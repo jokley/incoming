@@ -155,6 +155,15 @@ export interface AccommodationInterval {
   checkInDate: string | null;
   checkOutDate: string | null;
 }
+export interface OperativeStaySegment {
+  id?: string;
+  checkInDate: string;
+  checkOutDate: string;
+  roomType: string;
+  sharedWithName?: string | null;
+  source?: 'MANUAL';
+}
+
 export interface AccommodationCoverage {
   overallInterval: AccommodationInterval;
   segments: Array<AccommodationInterval & {
@@ -190,6 +199,7 @@ export interface FisAccommodationRequest {
 }
 
 export interface Athlete extends AccommodationRateFields, AccommodationRequirementFields {
+  operativeStaySegments?: OperativeStaySegment[];
   operativeAccommodationDeviations?: OperativeAccommodationDeviations;
   accommodationDecisionLabel?: string;
   reportedAccommodationRequests?: FisAccommodationRequest[];
@@ -327,6 +337,8 @@ export interface RoomBooking {
 }
 
 export interface RoomBookingUnitOccupant extends AccommodationRateFields, AccommodationRequirementFields {
+  operativeStaySegments?: OperativeStaySegment[];
+  sharedWithName?: string | null;
   provisionalAccommodation?: boolean;
   provisionalWorldChampion?: boolean;
   accommodationCoverage?: AccommodationCoverage;

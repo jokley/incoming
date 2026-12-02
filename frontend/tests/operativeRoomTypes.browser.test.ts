@@ -93,6 +93,27 @@ test('both room selectors retain legacy values and offer only supported new room
   assert.equal(patches.at(-1)?.confirmPartnerRemoval, true);
   assert.equal(patches.at(-1)?.sharedWithName, null);
 
+  Object.assign(athlete, {arrivalDate: '2027-03-09', departureDate: '2027-03-15'});
+  const splitDialog = await open('Double shared');
+  await splitDialog.getByRole('button', {name: 'Aufenthalt teilen', exact: true}).click();
+  await splitDialog.getByLabel('Anreise Abschnitt 2').fill('2027-03-11');
+  assert.match(await splitDialog.innerText(), /Lücke ohne Unterkunftsbedarf/);
+  const partnerFields = splitDialog.getByRole('textbox', {name: 'Zimmerpartnerwunsch'});
+  await partnerFields.nth(0).fill('Partner Eins');
+  await partnerFields.nth(1).fill('Partner Zwei');
+  await splitDialog.getByRole('button', {name: 'Speichern', exact: true}).click();
+  await splitDialog.waitFor({state: 'hidden'});
+  assert.deepEqual(patches.at(-1)?.operativeStaySegments, [
+    {checkInDate: '2027-03-09', checkOutDate: '2027-03-10', roomType: 'Double shared', sharedWithName: 'Partner Eins'},
+    {checkInDate: '2027-03-11', checkOutDate: '2027-03-15', roomType: 'Double shared', sharedWithName: 'Partner Zwei'},
+  ]);
+  const reopened = await open('Double shared');
+  assert.equal(await reopened.getByLabel('Anreise Abschnitt 2').inputValue(), '2027-03-11');
+  assert.match(await reopened.innerText(), /Lücke ohne Unterkunftsbedarf/);
+  const reloadedPartners = reopened.getByRole('textbox', {name: 'Zimmerpartnerwunsch'});
+  assert.equal(await reloadedPartners.nth(0).inputValue(), 'Partner Eins');
+  assert.equal(await reloadedPartners.nth(1).inputValue(), 'Partner Zwei');
+
   await page.goto(`${origin}/import?sessionId=1`);
   await page.getByRole('button', {name: /^Personen/}).first().click().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); });
   await page.getByRole('button', {name: 'Importdetails Test Person'}).click();

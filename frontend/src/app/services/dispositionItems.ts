@@ -1,3 +1,4 @@
+import { explicitRoomRequest } from './assignmentPresentation.ts';
 import { requiresAccommodation } from './accommodationRequirement.ts';
 import type { AccommodationInterval, AssignmentGridHotel, RoomBookingUnit, RoomBookingUnitOccupant } from '../types.ts';
 
@@ -14,17 +15,27 @@ export function dispositionItems(units:RoomBookingUnit[],hotels:AssignmentGridHo
   const add=(ids:string[],period:AccommodationInterval,canAssign=true)=>{
     const records=ids.map(id=>people.get(id)!);
     if(records.some(value=>!value))return;
-    const occupants=records.map(value=>value.person);
+    const occupants=records.map(({person})=>{
+      const section=person.operativeStaySegments?.find(row=>period.checkInDate && period.checkOutDate
+        && row.checkInDate<=period.checkInDate && period.checkOutDate<=row.checkOutDate);
+      return section ? {...person,roomType:section.roomType,sharedWithName:section.sharedWithName,
+        arrivalDate:period.checkInDate,departureDate:period.checkOutDate} : person;
+    });
     const base=records[0].unit;
+    const splitRoomType = occupants[0].operativeStaySegments?.length ? occupants[0].roomType : undefined;
+    const category = explicitRoomRequest(splitRoomType);
+    const roomCategory = category === 'EZ' ? 'ez' : category === 'DZ' ? 'dz' : undefined;
     const previous=Array.from(new Set(occupants.flatMap(p=>p.accommodationCoverage?.segments.map(s=>`${periodLabel(s)} · ${s.hotelName ?? '—'}`) ?? [])));
     items.push({...base,unitId:dispositionItemId(ids,period),sourceRowKey:base.unitId,occupants,
+      ...(splitRoomType ? {roomType:splitRoomType, roomCategoryLabel:roomCategory,
+        roomTypeLabel:roomCategory === 'ez' ? 'single' : roomCategory === 'dz' ? 'double' : 'unknown'} : {}),
       checkInDate:period.checkInDate,checkOutDate:period.checkOutDate,openPeriod:period,canAssign,previous,
       occupantCount:ids.length,isFullyAssigned:false,assignedBookingId:null,
       assignmentWarnings:canAssign ? [] : base.assignmentWarnings});
     ids.forEach(id=>used.add(dispositionItemId([id],period)));
   };
   const common=(ids:string[],start?:string|null)=>{
-    if(ids.some(id=>!people.has(id)))return;
+    if(ids.some(id=>!people.has(id) || people.get(id)?.person.operativeStaySegments?.length))return;
     const first=people.get(ids[0])?.person.accommodationCoverage;
     if(!first || ids.length!==2 || ids.some(id=>people.get(id)?.person.accommodationCoverage?.coverageStatus==='CONFLICT'))return;
     first.openIntervals.forEach(period=>{
