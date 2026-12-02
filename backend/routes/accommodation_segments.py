@@ -4,7 +4,7 @@ from accommodation_requirements import require_assignable
 from datetime import datetime
 from flask import Blueprint, jsonify, request, g
 from models import db, Athlete, RoomBooking, RoomBookingOccupant, Hotel
-from accommodation_coverage import person_accommodation_coverage
+from accommodation_coverage import athlete_accommodation_coverage
 from accommodation_mutations import lock_accommodation_writes
 from accommodation_split import SplitError
 
@@ -23,7 +23,7 @@ def bookings_for(person_id):
 
 
 def coverage_for(person):
-    return person_accommodation_coverage(person.arrival_date, person.departure_date, bookings_for(person.id), person.accommodation_requirement)
+    return athlete_accommodation_coverage(person, bookings_for(person.id))
 
 
 def _require(condition, code, message):
@@ -68,7 +68,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
 
         require_assignable(person)
         other_bookings = [b for b in bookings_for(person.id) if not existing or b.id != existing.id]
-        other_coverage = person_accommodation_coverage(person.arrival_date, person.departure_date, other_bookings, person.accommodation_requirement)
+        other_coverage = athlete_accommodation_coverage(person, other_bookings)
         _require(other_coverage['coverageStatus'] != 'CONFLICT', 'ACCOMMODATION_REVIEW_REQUIRED',
                  'Bestehende Aufenthaltskonflikte müssen zuerst geklärt werden.')
         try:
@@ -77,8 +77,9 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
         except (KeyError, TypeError, ValueError):
             raise InvalidSegment('INVALID_DATES', 'Gültige Anreise und Abreise angeben.')
         _require(start < end, 'INVALID_DATES', 'Anreise muss vor Abreise liegen.')
-        _require(person.arrival_date and person.departure_date and
-                 person.arrival_date <= start < end <= person.departure_date,
+        from accommodation_coverage import operative_stay_segment
+        _require(operative_stay_segment(person, start, end) if person.operative_stay_segments else
+                 person.arrival_date and person.departure_date and person.arrival_date <= start < end <= person.departure_date,
                  'SEGMENT_OUTSIDE_PERSON_STAY', 'Zuweisung muss innerhalb des Gesamtaufenthalts liegen.')
 
         target = event_get(RoomBooking, int(data['joinBookingId']), required=True) if data.get('joinBookingId') else None

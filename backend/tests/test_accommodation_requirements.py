@@ -492,6 +492,25 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     assert replay_person['roomType'] == 'Apartment'
     assert replay_person['departureDate'] == date(2027, 3, 20)
 
+    split = client.patch(f'/api/athletes/{athlete.id}', json={'expectedStaySegments': [], 'operativeStaySegments': [
+        dict(checkInDate='2027-03-09', checkOutDate='2027-03-12', roomType='Double shared'),
+        dict(checkInDate='2027-03-15', checkOutDate='2027-03-20', roomType='Double alone'),
+    ]})
+    assert split.status_code == 200, split.json
+    saved = split.json['operativeStaySegments']
+    row['Departure_date'] = '22.03.2027'
+    for room_source in fixture['rooms']:
+        if room_source.get('Firstname') == row['Firstname'] and room_source.get('Lastname') == row['Lastname']:
+            room_source['Room_type'] = 'Double alone'
+            room_source['Single'] = None
+    next_import = imports.create_fis_import_preview('entries', 'rooms', event)
+    imports.confirm_fis_import(next_import['previewToken'], confirmer='reviewer')
+    db.session.commit()
+    assert athlete.operative_stay_segments == saved
+    assert athlete.departure_date == date(2027, 3, 20)
+    assert row['Departure_date'] == '22.03.2027'
+    assert RoomBooking.query.count() == 0
+
 
 def test_athlete_room_type_uses_quota_and_does_not_auto_approve(state, athlete_stay_client):
     _, people, _, _ = state
@@ -589,3 +608,50 @@ def test_existing_operative_date_audit_requires_matching_event_and_live_value(st
     assert load_operative_accommodation(people) == {
         accepted.id: {'arrivalDate': {'new': '2027-03-14', 'source': None, 'legacy': True}},
     }
+
+
+def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, athlete_stay_client):
+    from app import _build_room_booking_units
+    from routes.accommodation_segments import coverage_for
+
+    _, people, _, _ = state
+    athlete = people[0]
+    athlete.room_type = 'Double shared'
+    db.session.commit()
+    path = f'/api/athletes/{athlete.id}'
+    rows = [
+        dict(checkInDate='2027-03-14', checkOutDate='2027-03-17', roomType='Double shared', sharedWithName='Wunschpartner'),
+        dict(checkInDate='2027-03-19', checkOutDate='2027-03-27', roomType='Double alone'),
+    ]
+
+    def save(segments, expected=()):
+        return athlete_stay_client.patch(path, json={
+            'operativeStaySegments': segments, 'expectedStaySegments': list(expected),
+        })
+
+    assert save([rows[0], {**rows[1], 'checkInDate': '2027-03-16'}]).status_code == 400
+    assert save([rows[0], {**rows[1], 'roomType': 'Single'}]).status_code == 409
+    response = save(rows)
+    assert response.status_code == 200, response.json
+    saved = response.json['operativeStaySegments']
+    assert [row['source'] for row in saved] == ['MANUAL', 'MANUAL']
+    assert len({row['id'] for row in saved}) == 2
+    assert save(rows).status_code == 409
+    updated = save([saved[0], {**saved[1], 'checkInDate': '2027-03-20'}], saved)
+    assert updated.status_code == 200, updated.json
+    assert [row['id'] for row in updated.json['operativeStaySegments']] == [row['id'] for row in saved]
+    assert AuditEvent.query.filter(AuditEvent.changes_json.contains('staySegments')).count() >= 2
+    assert RoomBooking.query.count() == 0
+    with athlete_stay_client.application.test_request_context():
+        units, _ = _build_room_booking_units()
+    unit = next(unit for unit in units if any(p['athleteId'] == str(athlete.id) for p in unit['occupants']))
+    assert unit['occupantCount'] == 1
+    assert unit['occupants'][0]['operativeStaySegments'] == updated.json['operativeStaySegments']
+    assert [row['checkInDate'] for row in coverage_for(athlete)['openIntervals']] == ['2027-03-14', '2027-03-20']
+    from test_accommodation_segments import data, path as segment_path
+    add(state, 14, 17)
+    assert athlete_stay_client.post(segment_path(athlete), json=data(state, 17, 20)).status_code == 400
+    add(state, 20, 27)
+    assert coverage_for(athlete)['coverageStatus'] == 'FULLY_ASSIGNED'
+    assert save(rows, updated.json['operativeStaySegments']).status_code == 409
+    assert RoomBooking.query.count() == 2

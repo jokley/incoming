@@ -177,6 +177,9 @@ def build_plan(preview, read_context, *, version=None):
         people['update' if drop else 'unchanged'].append(identity)
         member_changes['remove'] += [{**identity,'competitionId':cid} for cid in sorted(drop)]
         member_changes['unchanged'] += [{**identity,'competitionId':cid} for cid in sorted(memberships[i]-drop)]
+    if any(old[i].get('operative_stay_segments') for i in removed):
+        raise ImportValidationError('OPERATIVE_STAY_SEGMENTS_PROTECTED',
+            'Der Import würde eine Person mit manuell gepflegten Aufenthaltsabschnitten entfernen.')
     affected_bookings = {o['room_booking_id'] for o in snapshot['occupants'] if o['athlete_id'] in removed}
     empty_bookings = {bid for bid in affected_bookings if all(o['athlete_id'] in removed for o in snapshot['occupants'] if o['room_booking_id']==bid)}
     removed_occupants = [o for o in snapshot['occupants'] if o['athlete_id'] in removed]
