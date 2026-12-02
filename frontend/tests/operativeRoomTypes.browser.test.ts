@@ -95,7 +95,18 @@ test('both room selectors retain legacy values and offer only supported new room
 
   Object.assign(athlete, {arrivalDate: '2027-03-09', departureDate: '2027-03-15'});
   const splitDialog = await open('Double shared');
+  assert.equal(await splitDialog.getByLabel('Anreise', {exact: true}).inputValue(), '2027-03-09');
+  assert.equal(await splitDialog.getByRole('combobox', {name: 'Gewünschter Zimmertyp'}).innerText(), 'Doppelzimmer');
   await splitDialog.getByRole('button', {name: 'Aufenthalt teilen', exact: true}).click();
+  const sectionLabels = splitDialog.locator('label').filter({hasText: /^(Anreise Abschnitt|Abreise Abschnitt|Zimmertyp|Zimmerpartnerwunsch)/});
+  assert.equal(await sectionLabels.count(), 8);
+  assert.deepEqual(await sectionLabels.evaluateAll(labels => labels.map(label => label.getAttribute('data-shrink'))), Array(8).fill('true'));
+  const sectionType = splitDialog.locator('#stay-room-type-0');
+  assert.equal(await sectionType.innerText(), 'Doppelzimmer');
+  await sectionType.click();
+  assert.deepEqual(await page.getByRole('option').allTextContents(), ['Einzelzimmer', 'Doppelzimmer', 'Doppelzimmer (Einzelbelegung)']);
+  await page.keyboard.press('Escape');
+
   await splitDialog.getByLabel('Anreise Abschnitt 2').fill('2027-03-11');
   assert.match(await splitDialog.innerText(), /Lücke ohne Unterkunftsbedarf/);
   const partnerFields = splitDialog.getByRole('textbox', {name: 'Zimmerpartnerwunsch'});
@@ -113,6 +124,9 @@ test('both room selectors retain legacy values and offer only supported new room
   const reloadedPartners = reopened.getByRole('textbox', {name: 'Zimmerpartnerwunsch'});
   assert.equal(await reloadedPartners.nth(0).inputValue(), 'Partner Eins');
   assert.equal(await reloadedPartners.nth(1).inputValue(), 'Partner Zwei');
+  const savedLabels = reopened.locator('label').filter({hasText: /^(Anreise Abschnitt|Abreise Abschnitt|Zimmertyp|Zimmerpartnerwunsch)/});
+  assert.deepEqual(await savedLabels.evaluateAll(labels => labels.map(label => label.getAttribute('data-shrink'))), Array(8).fill('true'));
+
 
   await page.goto(`${origin}/import?sessionId=1`);
   await page.getByRole('button', {name: /^Personen/}).first().click().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); });
