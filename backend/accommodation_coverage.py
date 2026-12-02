@@ -124,7 +124,9 @@ def person_disposition_status(person, coverage, bookings, allocation, *, room_re
     """
     # A source label such as "Double single" does not establish a shared-DZ wish.
     # Keep the original label and leave this ambiguous preference unevaluated.
-    if room_request_kind == 'double' and 'single' in str(person.get('roomRequest') or '').casefold():
+    if str(person.get('roomRequest') or '').strip().casefold() == 'double alone':
+        room_request_kind = 'double_alone'
+    elif room_request_kind == 'double' and 'single' in str(person.get('roomRequest') or '').casefold():
         room_request_kind = None
     unique = {str(b.id): b for b in bookings}
     segments = []
@@ -143,7 +145,9 @@ def person_disposition_status(person, coverage, bookings, allocation, *, room_re
         actual_single = physical == 'SINGLE_ROOM' or (physical == 'SOLE_DOUBLE' and source['countsAsSingle'])
         shared_double = physical == 'SHARED_DOUBLE' and not source['countsAsSingle']
         comparison = 'UNKNOWN'
-        if not source['conflictCodes'] and room_request_kind in {'single', 'double'}:
+        if not source['conflictCodes'] and room_request_kind == 'double_alone' and physical != 'UNKNOWN':
+            comparison = 'MATCH' if physical == 'SOLE_DOUBLE' else 'MISMATCH'
+        elif not source['conflictCodes'] and room_request_kind in {'single', 'double'}:
             if actual_single:
                 comparison = 'MATCH' if room_request_kind == 'single' else 'MISMATCH'
             elif shared_double:
@@ -170,7 +174,7 @@ def person_disposition_status(person, coverage, bookings, allocation, *, room_re
         'quotaContexts': [list(c) for c in sorted(quota_contexts)],
         'accommodation': coverage,
         'roomPreference': {'reportedValue': person.get('roomRequest'),
-                           'reportedKind': room_request_kind.upper() if room_request_kind in {'single', 'double'} else 'UNKNOWN',
+                           'reportedKind': room_request_kind.upper() if room_request_kind in {'single', 'double', 'double_alone'} else 'UNKNOWN',
                            'status': preference, 'hasMismatch': mismatch and preference != 'NOT_APPLICABLE',
                            'segments': segments},
         'singleRoom': {'hasSingleUse': single, 'status': status, 'context': context,

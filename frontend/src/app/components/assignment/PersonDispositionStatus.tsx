@@ -6,7 +6,7 @@ import {accommodationStatusText,preferenceStatusText,singleStatusText,personStat
 import {periodLabel} from '../../services/dispositionItems';
 import {sportAreaLabel} from '../../services/competitionPresentation';
 
-const reportedRoomLabels:Record<string,string>={'single':'Einzelzimmer','double':'Doppelzimmer','double shared':'Doppelzimmer (geteilt)','twin':'Zweibettzimmer'};
+const reportedRoomLabels:Record<string,string>={'single':'Einzelzimmer','double':'Doppelzimmer','double shared':'Doppelzimmer (geteilt)','double alone':'Doppelzimmer allein','twin':'Zweibettzimmer'};
 
 export const PersonDispositionContext=createContext<{people:Map<string,PersonDispositionStatus>;ready:boolean;onOpen:(id:string)=>void}|null>(null);
 

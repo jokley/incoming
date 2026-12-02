@@ -1,7 +1,7 @@
 import {FisAccommodationRequests, fisAccommodationRequirement} from './FisAccommodationRequests';
 import {AccommodationRequirementField, FisDeviationBadge} from './AccommodationRequirementField';
 import type {AccommodationRateCategory, AccommodationRequirement, OperativeAccommodationChanges, OperativeAccommodationField, FisAccommodationRequest} from '../types';
-import { requirementLabel } from '../services/accommodationRequirement';
+import { isOperativeRoomType, operativeRoomTypeOptions, requirementLabel } from '../services/accommodationRequirement';
 import {MenuItem,TextField,Tooltip} from '@mui/material';
 import type {NNPlanningControls} from '../types';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
@@ -169,7 +169,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         if (request.departureDate !== person.departureDate) changes.departureDate = request.departureDate;
       }
       const type = request.roomType;
-      if (current === 'REQUIRED' && requested === 'REQUIRED' && type && type !== person.roomType)
+      if (current === 'REQUIRED' && requested === 'REQUIRED' && isOperativeRoomType(type) && type !== person.roomType)
         changes.roomType = type;
       choose(Object.keys(changes).length ? {field: 'operative', value: changes} : null);
     } else {
@@ -207,7 +207,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       <FisDeviationBadge person={person} field={field}/>
     </div>;
   };
-  const roomOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', person.roomType, operative.roomType].filter(Boolean))];
+  const roomTypeValue = operative.roomType ?? person.roomType ?? '';
   const rateProtected = person.accommodationRateSource === 'APPROVAL'
     || person.accommodationRateApprovalId != null || Boolean(person.accommodationRateApprovalIds?.length)
     || ['NO_DISPO', 'NO_ROOM', 'UNRESOLVED'].includes(person.accommodationRequirement ?? '');
@@ -224,13 +224,14 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       </>}
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}
       roomType={<div className="flex items-center gap-1.5">
-        <TextField select fullWidth size="small" label="Zimmertyp" value={operative.roomType ?? person.roomType ?? ''}
+        <TextField id="import-operative-room-type" select fullWidth size="small" label="Zimmertyp" value={roomTypeValue}
+          slotProps={{select: {SelectDisplayProps: {'aria-label': 'Zimmertyp'}}}}
           disabled={!allowOperative || person.accommodationRequirement !== 'REQUIRED'}
           error={errorField === 'roomType'} helperText={fieldMessage('roomType')}
           FormHelperTextProps={{sx: {color: errorField !== 'roomType' ? 'warning.main' : undefined}}}
           onChange={event => editOperative('roomType', event.target.value)}>
-          <MenuItem value="" disabled>Keine Angabe</MenuItem>
-          {roomOptions.map(option => <MenuItem key={option} value={option}>{option === 'Single' ? 'Einzelzimmer' : option === 'Double' ? 'Doppelzimmer' : option}</MenuItem>)}
+          {roomTypeValue && !isOperativeRoomType(roomTypeValue) && <MenuItem value={roomTypeValue} disabled>{roomTypeValue}</MenuItem>}
+          {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
         </TextField>
         <FisDeviationBadge person={person} field="roomType"/>
       </div>}

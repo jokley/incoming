@@ -1,6 +1,6 @@
 import {FisAccommodationRequests} from './FisAccommodationRequests';
 import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
-import { requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
+import { isOperativeRoomType, operativeRoomTypeOptions, requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
 import type { AccommodationRequirement } from '../types';
 import { AccommodationRateChip, AccommodationRateField } from './AccommodationRate';
@@ -170,9 +170,11 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   }, [open, athleteId]);
 
   const booked = Boolean(athlete?.accommodationCoverage?.segments.length || athlete?.assignment?.hasAssignment);
-  const roomTypeOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', stay.roomType].filter(Boolean))];
+  const roomTypeValue = stay.requirement === 'REQUIRED' ? stay.roomType : '';
   const editableWish = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED' && !stay.releaseRequirement;
   const shared = /shared/i.test(stay.roomType);
+  const partnerNeedsResolution = editableWish && stay.roomType !== (athlete?.roomType || '')
+    && !shared && Boolean(stay.partner.trim());
   const datesChanged = stay.arrivalDate !== (athlete?.arrivalDate || '') || stay.departureDate !== (athlete?.departureDate || '');
   const invalidStay = datesChanged && !!stay.arrivalDate && !!stay.departureDate && stay.departureDate <= stay.arrivalDate;
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
@@ -188,7 +190,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     && [personName(p.firstname + ' ' + p.lastname), personName(p.lastname + ' ' + p.firstname)].includes(personName(stay.partner)));
   const partnerOpen = partnerCandidates.length === 1 && partnerCandidates[0].accommodationRequirement === 'UNRESOLVED';
   const save = async (advance = false) => {
-    if (!athlete || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
+    if (!athlete || invalidStay || partnerNeedsResolution || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
     setSaving(true);
     setSaveError(null);
     setFieldError(undefined);
@@ -199,6 +201,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
         ...(stay.note !== (athlete.internalNote || '') ? {internalNote: stay.note || null} : {}),
         ...(stay.releaseRequirement ? {returnToFis: true} : stay.requirementTouched || roomChanged ? {accommodationRequirement: stay.requirement} : {}),
         ...(!stay.releaseRequirement && editableWish && roomChanged ? {roomType: stay.roomType || null, sharedWithName: shared ? stay.partner || null : null} : {}),
+        ...(!stay.releaseRequirement && editableWish && roomChanged && !shared && athlete.sharedWithName && !stay.partner
+          ? {confirmPartnerRemoval: true} : {}),
         ...(stay.rate !== (athlete.accommodationRateCategory || 'STANDARD') ? {accommodationRateCategory: stay.rate} : {}),
       });
       onUpdate(updated);
@@ -238,9 +242,13 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             disabled={request => saving || booked || !request.roomType}
             onSelect={permissions.canEdit ? request => {
               const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
-              setStay(current => ({...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
-                roomType: noRoom ? '' : request.roomType || '', partner: noRoom ? '' : request.partner || '',
-                requirementTouched: true, releaseRequirement: false}));
+              setStay(current => {
+                const canCopyRoom = isOperativeRoomType(request.roomType) || request.roomType === current.roomType;
+                return {...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
+                  roomType: noRoom ? '' : canCopyRoom ? request.roomType || '' : current.roomType,
+                  partner: current.partner || (!noRoom && canCopyRoom && /shared/i.test(request.roomType ?? '') ? request.partner || '' : ''),
+                  requirementTouched: true, releaseRequirement: false};
+              });
             } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
@@ -274,19 +282,22 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             </TextField>
               {athlete && stay.requirement === athlete.accommodationRequirement && !stay.releaseRequirement && <FisDeviationBadge person={athlete} field="requirement"/>}
             </div>
-            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={stay.requirement === 'REQUIRED' ? stay.roomType : ''} disabled={!editableWish}
+            <div className="flex items-center gap-1.5"><TextField fullWidth id="athlete-accommodation-room-type" select size="small" label="Gewünschter Zimmertyp" slotProps={{select: {SelectDisplayProps: {'aria-label': 'Gewünschter Zimmertyp'}}}} value={roomTypeValue} disabled={!editableWish}
               error={fieldError?.field === 'roomType'} helperText={fieldError?.field === 'roomType' ? fieldError.message : undefined}
-              onChange={event => setStay(current => ({...current, roomType: event.target.value,
-                partner: /shared/i.test(event.target.value) ? current.partner : '', requirementTouched: true}))}>
-              <MenuItem value="">Keine Angabe</MenuItem>
-              {roomTypeOptions.map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
+              onChange={event => setStay(current => ({...current, roomType: event.target.value, requirementTouched: true}))}>
+              {roomTypeValue && !isOperativeRoomType(roomTypeValue) && <MenuItem value={roomTypeValue} disabled>{roomTypeValue}</MenuItem>}
+              {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
             </TextField>
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="roomType"/>
             </div>
-            <TextField size="small" label="Gewünschter Zimmerpartner" value={stay.requirement === 'REQUIRED' && shared ? stay.partner : ''} disabled={!editableWish || !shared}
+            <TextField size="small" label="Gewünschter Zimmerpartner" value={stay.requirement === 'REQUIRED' ? stay.partner : ''} disabled={!editableWish || !shared}
               onChange={event => setStay(current => ({...current, partner: event.target.value, requirementTouched: true}))}
               helperText={stay.requirement === 'REQUIRED' && shared && partnerOpen ? 'Unterkunftsbedarf dieser Person ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.' : undefined}
               slotProps={{htmlInput: {maxLength: 200}}} />
+            {partnerNeedsResolution && <Box>
+              <Typography variant="body2" color="warning.main">Für diesen Zimmertyp zuerst den bestehenden Partnerwunsch klären.</Typography>
+              <Button size="small" onClick={() => setStay(current => ({...current, partner: ''}))}>Partnerwunsch entfernen</Button>
+            </Box>}
             {stay.requirement === 'REQUIRED' && <AccommodationRateField compact decision={athlete ?? undefined} value={stay.rate} disabled={!permissions.canEdit || saving}
               onChange={rate=>setStay(current=>({...current,rate}))}/>}
           </FieldGrid>
@@ -360,9 +371,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, flexWrap: 'wrap' }}>
       <Button onClick={close} disabled={saving}>Abbrechen</Button>
       {permissions.canEdit && <Button variant={position ? 'outlined' : 'contained'} onClick={() => void save()}
-        disabled={saving || invalidStay || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
+        disabled={saving || invalidStay || partnerNeedsResolution || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
       {permissions.canEdit && position && <Button variant="contained" onClick={() => void save(true)}
-        disabled={saving || invalidStay || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
+        disabled={saving || invalidStay || partnerNeedsResolution || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
     </DialogActions>
   </Dialog>;
 }

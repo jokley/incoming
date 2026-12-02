@@ -10,7 +10,7 @@ DEFERABLE_REQUIREMENT_ERRORS = frozenset({
 })
 
 
-NORMAL_REQUESTS = {'single', 'double', 'double shared', 'double single', 'appartment', 'apartment', 'ez', 'dz', 'ez / du', 'dz / du'}
+NORMAL_REQUESTS = {'single', 'double', 'double shared', 'double alone', 'double single', 'appartment', 'apartment', 'ez', 'dz', 'ez / du', 'dz / du'}
 
 
 class RequirementConflict(ValueError):
@@ -298,7 +298,7 @@ OPERATIVE_AUDIT_CATEGORY = 'Operative Unterkunft'
 OPERATIVE_ROOM_TYPES = {
     'single': 'Single', 'ez': 'Single', 'ez / du': 'Single',
     'double': 'Double', 'dz': 'Double', 'dz / du': 'Double',
-    'double shared': 'Double shared', 'double single': 'Double single',
+    'double shared': 'Double shared', 'double alone': 'Double alone', 'double single': 'Double single',
     'apartment': 'Apartment', 'appartment': 'Apartment',
 }
 
@@ -387,7 +387,8 @@ def apply_operative_accommodation(preview, people, rooms, context):
         if person['accommodationRequirement'] in NO_BOOKABLE_DEMAND:
             continue
         paired = (any(r.get('person2Key') or r.get('sharedWithRawName') for r in related)
-                  or bool(person.get('sharedWithName')))
+                  or bool(person.get('sharedWithName'))
+                  or bool(staged.get('roomType') and existing and existing.shared_with_name))
         if paired:
             # Keep the original pairing intact. Never create a solo projection
             # by editing one member of a shared accommodation request.

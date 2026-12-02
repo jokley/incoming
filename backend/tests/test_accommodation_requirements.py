@@ -396,6 +396,8 @@ def test_athlete_stay_change_protects_existing_booking(state, athlete_stay_clien
     })
     assert response.status_code == 409
     assert response.json['reasonCode'] == 'ACCOMMODATION_STAY_HAS_BOOKINGS'
+    room_change = athlete_stay_client.patch(f'/api/athletes/{athlete.id}', json={'roomType': 'Double alone'})
+    assert room_change.status_code == 409, room_change.json
     assert snapshot() == before
 
 
@@ -439,7 +441,7 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     client = app.test_client()
     path = f'/requirements/{session.id}/{key}'
     protected = {'versionId': version.id, 'planDigest': reviewed['_workflow']['plan']['digest']}
-    changes = {'arrivalDate': '2027-03-08', 'departureDate': '2027-03-20', 'roomType': 'Double'}
+    changes = {'arrivalDate': '2027-03-08', 'departureDate': '2027-03-20', 'roomType': 'Double alone'}
     stored = client.patch(path, json={**protected, 'operativeAccommodation': changes})
     assert stored.status_code == 200, stored.json
     stored_preview = stored.json['preview']
@@ -460,13 +462,13 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     athlete = Athlete.query.filter_by(competitor_id=target['competitorId']).one()
     assert athlete.arrival_date == date(2027, 3, 8)
     assert athlete.departure_date == date(2027, 3, 20)
-    assert athlete.room_type == 'Double'
+    assert athlete.room_type == 'Double alone'
     same = imports.create_fis_import_preview('entries', 'rooms', event)
     same_raw = imports.PREVIEW_STORE[same['previewToken']]
     imports.recalculate_fis_import_preview(same_raw)
     same_person = next(p for p in same_raw['people'] if p['matchKey'] == key)
     assert {field for field in changes if not same_person['operativeAccommodationDeviations'][field]['reviewRequired']} == set(changes)
-    assert same_person['roomType'] == 'Double'
+    assert same_person['roomType'] == 'Double alone'
     # A newly reported source date follows the source path through a fresh parse.
     row = next(r for r in fixture['entries'] if str(r['Competitorid/Staff ID']) == target['competitorId'])
     row.update(Arrival_date='2027-03-13', Departure_date='2027-03-21', Room_type='Apartment')
@@ -476,7 +478,7 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     changed_person = next(p for p in changed_raw['people'] if p['matchKey'] == key)
     assert changed_person['arrivalDate'] == date(2027, 3, 8)
     assert changed_person['departureDate'] == date(2027, 3, 20)
-    assert changed_person['roomType'] == 'Double'
+    assert changed_person['roomType'] == 'Double alone'
     assert all(changed_person['operativeAccommodationDeviations'][field]['reviewRequired'] for field in changes)
     assert RoomBooking.query.count() == 0
 
@@ -504,11 +506,49 @@ def test_athlete_room_type_uses_quota_and_does_not_auto_approve(state, athlete_s
 
     athlete.single_room_status = 'APPROVED_EXTRA'  # Existing decision status is protected.
     db.session.commit()
-    blocked = athlete_stay_client.patch(path, json={'roomType': 'Double'})
+    blocked = athlete_stay_client.patch(path, json={'roomType': 'Double alone'})
     assert blocked.status_code == 409
     assert blocked.json['field'] == 'roomType'
     assert athlete.room_type == 'Single'
     assert athlete.single_room_status == 'APPROVED_EXTRA'
+
+
+def test_athlete_double_room_wishes_require_explicit_partner_resolution(state, athlete_stay_client):
+    _, people, _, _ = state
+    athlete, partner = people[:2]
+    partner.nation_code = athlete.nation_code
+    partner_name = f'{partner.firstname} {partner.lastname}'
+    db.session.commit()
+    path = f'/api/athletes/{athlete.id}'
+    client = athlete_stay_client
+    for payload in ({'roomType': 'Double shared'}, {'roomType': 'Double shared', 'sharedWithName': partner_name}):
+        response = client.patch(path, json=payload)
+        assert response.status_code == 200, response.json
+        db.session.expire_all()
+        assert athlete.room_type == 'Double shared'
+        assert athlete.shared_with_name == payload.get('sharedWithName')
+    for payload in ({'roomType': 'Double alone'}, {'roomType': 'Double alone', 'sharedWithName': None}):
+        blocked = client.patch(path, json=payload)
+        assert blocked.status_code == 409, blocked.json
+        assert blocked.json['error'] == 'ACCOMMODATION_PARTNER_RESOLUTION_REQUIRED'
+        db.session.expire_all()
+        assert athlete.shared_with_name == partner_name
+    result = client.patch(path, json={'roomType': 'Double alone', 'sharedWithName': None, 'confirmPartnerRemoval': True})
+    assert result.status_code == 200, result.json
+    db.session.expire_all()
+    assert athlete.room_type == 'Double alone'
+    assert athlete.shared_with_name is None
+    assert athlete.single_room_status == 'NONE'
+    assert athlete.single_room_decision_id is None
+    assert RoomBooking.query.count() == 0
+    from app import _build_room_booking_units
+    partner.shared_with_name = f'{athlete.firstname} {athlete.lastname}'
+    db.session.commit()
+    with client.application.test_request_context():
+        units, _ = _build_room_booking_units()
+    unit = next(unit for unit in units if any(p['athleteId'] == str(athlete.id) for p in unit['occupants']))
+    assert unit['occupantCount'] == 1
+    assert unit['allowedRoomTypeLabels'] == ['double']
 
 
 def test_room_type_only_does_not_extend_room_list_stay():
