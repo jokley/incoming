@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Popover } from '@mui/material';
 import { api } from '../services/api';
 import { importHintCategories } from '../services/importHints';
-import { AlertCircle, Clock3, Search, Trash2 } from 'lucide-react';
+import { AlertCircle, Search, Trash2 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { ContentCard, EmptyState, SectionHeader, StatusChip } from '../design-system';
 import { closedImportStatuses, completedImportStatuses, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession, type ImportSessionStatus } from '../data/importSessions';
@@ -18,12 +18,12 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
   const closed = filtered.filter(session => closedImportStatuses.has(session.status));
   const openSessions = active.filter(session => (!completedImportStatuses.has(session.status)||session.hasOpenSubmissions));
   const completedSessions = active.filter(session => completedImportStatuses.has(session.status)&&!session.hasOpenSubmissions);
-  return <ContentCard surface="raised" className="flex shrink-0 flex-col overflow-hidden xl:min-h-0 xl:w-[23rem]">
+  return <ContentCard surface="raised" className="flex shrink-0 flex-col overflow-hidden xl:min-h-0 xl:w-[20rem]">
     <div className="shrink-0 border-b border-[var(--ops-divider)] p-4">
-      <SectionHeader title={`Importwarteschlange (${sessions.filter(s=>!closedImportStatuses.has(s.status)).length})`} subtitle="Offene Arbeit zuerst · Nation auswählen" />
-      <label className="mt-4 flex items-center gap-2 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-3 py-2">
+      <SectionHeader title={`Nationen (${sessions.filter(s=>!closedImportStatuses.has(s.status)).length})`} />
+      <label className="mt-3 flex items-center gap-2 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-3 py-2 focus-within:ring-2 focus-within:ring-[var(--ops-primary)]">
         <Search className="h-4 w-4 text-[var(--ops-text-subtle)]" />
-        <input value={search} onChange={event => setSearch(event.target.value)} className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--ops-text-subtle)]" placeholder="Importsession, Nation oder Benutzer" aria-label="Importwarteschlange durchsuchen" />
+        <input value={search} onChange={event => setSearch(event.target.value)} className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--ops-text-subtle)]" placeholder="Nation suchen …" aria-label="Importwarteschlange durchsuchen" />
       </label>
 
     </div>
@@ -40,10 +40,13 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
 function SessionGroup({ title, sessions, selectedId, onSelect, className = '', busy = false, onClose }: { title: string; sessions: ImportQueueSession[]; selectedId: string | null; onSelect: (session: ImportQueueSession) => void; onClose?: (session: ImportQueueSession) => void; className?: string; busy?:boolean }) {
   return <section className={className}>
     <div className="mb-2 flex items-center justify-between px-1 text-[11px] font-extrabold uppercase tracking-[0.14em] text-[var(--ops-text-subtle)]"><span>{title}</span><span>{sessions.length}</span></div>
-    <div className="space-y-2">
-      {sessions.map(session => { const needsAction = session.errors > 0 || session.pendingDecisions > 0; return <div key={session.id} className="relative"><button type="button" disabled={busy} onClick={() => onSelect(session)} className={clsx('w-full rounded-xl border p-3 text-left transition-colors hover:bg-[var(--ops-surface-elevated)]', selectedId === session.id ? 'border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)] ring-1 ring-[var(--ops-primary)]' : needsAction ? 'border-[var(--ops-tone-warning-border)] bg-[var(--ops-surface)]' : 'border-[var(--ops-border)] bg-[var(--ops-surface)]')}>
-        <div className="flex items-start justify-between gap-2 pr-7"><div><div className="font-extrabold">{session.nation}</div><div className="mt-0.5 font-mono text-[11px] text-[var(--ops-text-subtle)]">IS-{session.id} · v{session.version}</div></div><StatusChip tone={statusTone[session.status]}>{session.status==='IMPORTED'&&session.hasOpenSubmissions?'Teilweise importiert':IMPORT_SESSION_STATUS[session.status]}</StatusChip></div>
-        <div className="mt-3 flex flex-col gap-2 text-xs text-[var(--ops-text-muted)]"><div className="space-y-1"><div className="flex items-center gap-1.5"><Clock3 className="h-3.5 w-3.5" />{session.uploadedAt}</div><div>von {session.uploadedBy}</div></div><div className="flex flex-wrap gap-1.5 pr-5"><StatusChip tone="info">{session.warnings} Hinweise</StatusChip><StatusChip tone={session.pendingDecisions > 0 ? 'warning' : 'neutral'}>{session.pendingDecisions} offen</StatusChip><StatusChip tone={session.errors ? 'error' : 'neutral'}>{session.errors} Fehler</StatusChip></div></div>
+    <div className="space-y-1">
+      {sessions.map(session => { const needsAction = session.errors > 0 || session.pendingDecisions > 0; return <div key={session.id} className="relative"><button type="button" disabled={busy} onClick={() => onSelect(session)} aria-current={selectedId === session.id ? 'true' : undefined} title={`IS-${session.id} · Prüfstand ${session.version} · ${session.uploadedAt} · ${session.uploadedBy}`} className={clsx('w-full rounded-lg border p-3 text-left transition-colors hover:bg-[var(--ops-surface-elevated)]', selectedId === session.id ? 'border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)] ring-1 ring-[var(--ops-primary)]' : needsAction ? 'border-[var(--ops-tone-warning-border)] bg-[var(--ops-surface)]' : 'border-[var(--ops-border)] bg-[var(--ops-surface)]')}>
+        <div className="flex items-center justify-between gap-2 pr-7"><strong className="text-base">{session.nation}</strong><StatusChip tone={statusTone[session.status]}>{session.status==='IMPORTED'&&session.hasOpenSubmissions?'Teilweise importiert':IMPORT_SESSION_STATUS[session.status]}</StatusChip></div>
+        <p className="mt-1 pr-5 text-xs text-[var(--ops-text-muted)]">
+          {needsAction ? <span className="font-semibold text-[var(--ops-text)]">{[session.errors ? `${session.errors} Fehler` : '', session.pendingDecisions ? `${session.pendingDecisions} Entscheidungen offen` : ''].filter(Boolean).join(' · ')}</span> : session.hasOpenSubmissions ? 'Aktueller Entwurf' : IMPORT_SESSION_STATUS[session.status]}
+          {session.warnings > 0 && <span> · {session.warnings} Hinweise</span>}
+        </p>
       </button>{onClose&&<button type="button" disabled={busy} title="Importsession aus Warteschlange entfernen" aria-label={`Importsession ${session.nation} aus Warteschlange entfernen`} onClick={event=>{event.stopPropagation();onClose(session);}} className="absolute right-2 top-2 rounded p-1 text-[var(--ops-text-muted)] hover:text-[var(--ops-error)] disabled:opacity-40"><Trash2 className="h-4 w-4"/></button>}<QueueHintDetails session={session}/></div>})}
     </div>
   </section>;

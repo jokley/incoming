@@ -15,7 +15,7 @@ const check={topLevelDiscipline:'Snowboard',athleteQuotaUsed:40,athleteQuotaLimi
 const preview={people:[],rooms:[],errors:[],warnings:[],quotaChecks:[],athleteQuotaChecks:[check],dispositionAnalysis:{changes:[]}};
 test('four responsive preview tiles show actual family data and open decisions',()=>{
   const html=renderToStaticMarkup(createElement(Preview,{preview,peopleRows:[],roomRows:[],onOpen:()=>{}}));
-  for(const label of ['Personen','Zimmerzuordnungen','Officials-Limit und EZ-Planungsbedarf','Athletenquote und Wettbewerbsstarts','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
+  for(const label of ['Personen','Zimmerzuordnungen','Officials &amp; EZ','Athletenquote &amp; Wettbewerbsstarts','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
   assert.match(html,/sm:grid-cols-2 2xl:grid-cols-4/);
   assert.deepEqual(rows(preview)[0],['Snowboard','40 / 36','21 / 20','19 / 20','Gesamtgrenze: 2 · Männer: 1 · Frauen: 0','Gesamtgrenze: 2 · Männer: 0 · Frauen: 0','Offen']);
 });
@@ -136,7 +136,7 @@ test('closed sessions ignore historical open submissions and never auto-recheck'
 test('queue excludes closed sessions from normal count and keeps collapsed history',()=>{
  const sessions=['PROFESSIONALLY_REVIEWED','IMPORTED','ARCHIVED','CANCELLED'].map((status,i)=>({...sourceSession,id:String(i),nation:['ARG','ITA','JPN','CAN'][i],status,submissions:[],errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false}));
  const html=renderToStaticMarkup(createElement(Queue,{sessions,selectedId:null,onSelect:()=>{},onClose:()=>{}}));
- assert.ok(html.includes('Importwarteschlange (2)'));
+ assert.ok(html.includes('Nationen (2)'));
  const open=html.slice(html.indexOf('Offene Nationen'),html.indexOf('Importierte Nationen'));
  assert.ok(open.includes('ARG')&&!open.includes('JPN')&&!open.includes('CAN'));
  const imported=html.slice(html.indexOf('Importierte Nationen'),html.indexOf('<details'));

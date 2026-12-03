@@ -47,11 +47,12 @@ export function PersonControlDetails({person, preview, control, findings, requir
     : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
       ? 'text-sm text-[var(--ops-warning)]' : 'text-sm text-[var(--ops-text-muted)]'}>{message}</p>);
   const source = person.entryAccommodationSource ?? person.operativeAccommodationSource;
-  return <div className="space-y-4 [overflow-wrap:anywhere]">
+  return <div className="ops-import-ui space-y-4 [overflow-wrap:anywhere]">
     <p className="text-sm text-[var(--ops-text-muted)]">{[person.nationCode, person.function,
       row?.competitions.map(competition => competition.name).join(', ') || disciplineDisplayName(person.discipline ?? '')].filter(Boolean).join(' · ')}</p>
     {suggestions}
-    <section aria-label="Aufenthalt und Unterkunft" className="space-y-2">
+    <section aria-label="Aufenthalt und Unterkunft" className="space-y-3 border-t border-[var(--ops-divider)] pt-3">
+      {dates && <h3 className="text-sm font-bold">Operative Entscheidung</h3>}
       {dates ?? <dl className="grid gap-2 sm:grid-cols-2">
         <Fact label="Anreise">{value(person.arrivalDate)}</Fact>
         <Fact label="Abreise">{value(person.departureDate)}</Fact>
@@ -218,7 +219,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     <PersonControlDetails person={person} preview={preview} control={session?.importControl} findings={findings}
       suggestions={<>
         <FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
-          confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag übernehmen"
+          confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag ins Formular übernehmen"
           selected={selectedSuggestion} onSelect={canWrite ? selectSuggestion : undefined} disabled={() => busy}/>
         {suggestionNotice && <p role="status" className="text-sm text-[var(--ops-warning)]">{suggestionNotice}</p>}
       </>}
@@ -322,7 +323,7 @@ export function CompetitionDistribution({grouped=false,control,preview,nation,on
    {genders.map(({competition,reported,entry},i)=>{
     const aboveRegular=entry&&entry.regularMax!=null&&entry.status!=='INCOMPLETE'&&entry.status!=='TEAM_RULE'&&(entry.aboveRegular??0)>0;
     return <td key={i} className="whitespace-nowrap px-1 py-1 text-right tabular-nums sm:px-2">
-    {onPeople&&nation&&entry?<button type="button" className="font-bold text-[var(--ops-primary)] underline decoration-dotted" style={{fontSize:'inherit'}} aria-label={`${competition?.name}: ${reported} Athleten anzeigen`} onClick={()=>onPeople({nation,role:'athletes',personKeys:entry.personKeys,competition:competition?.name})}>{reported}</button>:reported} / {aboveRegular?<Tooltip title={`${reported} gemeldet, ${entry.regularMax} regulär erlaubt. ${entry.status==='TITLE_COVERED'?'Verifiziertes Weltmeisterrecht berücksichtigt.':'Sportliche Übermeldung prüfen.'}`}><span tabIndex={0} className="font-semibold text-[var(--ops-warning)]">{entry.regularMax}</span></Tooltip>:entry?.regularMax??'—'}
+    {onPeople&&nation&&entry?<button type="button" className="ops-import-link" style={{fontSize:'inherit'}} aria-label={`${competition?.name}: ${reported} Athleten anzeigen`} onClick={()=>onPeople({nation,role:'athletes',personKeys:entry.personKeys,competition:competition?.name})}>{reported}</button>:reported} / {aboveRegular?<Tooltip title={`${reported} gemeldet, ${entry.regularMax} regulär erlaubt. ${entry.status==='TITLE_COVERED'?'Verifiziertes Weltmeisterrecht berücksichtigt.':'Sportliche Übermeldung prüfen.'}`}><span tabIndex={0} className="font-semibold text-[var(--ops-warning)]">{entry.regularMax}</span></Tooltip>:entry?.regularMax??'—'}
 
    </td>;})}
    <td className="ops-table-wrap px-1 py-1 sm:px-2 [&_svg]:hidden sm:[&_svg]:block" title={hint}>{chip}</td>

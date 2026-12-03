@@ -14,7 +14,7 @@ const numberCell='px-1 py-2 text-right tabular-nums sm:px-3';
 const genderName=(value:string)=>value==='M'?'Männer':['W','F'].includes(value)?'Frauen':`Unbekannt (${value||'—'})`;
 
 function PeopleCount({count,filter,onPeople,label}:{count:number;filter:QuotaPeopleFilter;onPeople?:Navigate;label:string}) {
- return onPeople?<button type="button" onClick={()=>onPeople(filter)} aria-label={label} style={{fontSize:'inherit'}} className="font-bold text-[var(--ops-primary)] underline decoration-dotted underline-offset-4">{count}</button>:<strong>{count}</strong>;
+ return onPeople?<button type="button" onClick={()=>onPeople(filter)} aria-label={label} style={{fontSize:'inherit'}} className="ops-import-link">{count}</button>:<strong>{count}</strong>;
 }
 function AthleteState({row,incomplete}:{row:Family;incomplete:boolean}) {
  if(incomplete||row.athleteQuotaStatus==='INCOMPLETE')return <StatusChip tone="warning">Fachlich prüfen</StatusChip>;
@@ -140,7 +140,7 @@ function OfficialsOverview({displayFamily,nn,grouped=false,nation,fixed,onPeople
 }
 export function QuotaOverviewContent({displayFamily,nn,grouped=false,overview,kind,control,preview,onPeople,focusSport}:{displayFamily?:string;nn?:NNPlanningControls;grouped?:boolean;overview:QuotaOverview;kind:'athlete'|'officials';control?:ImportControl;preview?:FisImportPreview;onPeople?:Navigate;focusSport?:boolean}) {
  const ruleEvent=kind==='officials'?nn?.planning.operationalQuota?.overview?.event??overview.event:overview.event;
- return <div className="space-y-4"><div className="flex flex-wrap gap-2 text-xs"><span>{ruleEvent.isWorldChampionship?'WM-Quotenregel':'Event-Quotenregel (Nicht-WM)'} · Revision {ruleEvent.rulesRevision} · {ruleEvent.rulesFixed?'fixiert':'Entwurf'}</span></div>
+ return <div className="ops-import-ui space-y-4"><div className="flex flex-wrap gap-2 text-xs"><span>{ruleEvent.isWorldChampionship?'WM-Quotenregel':'Event-Quotenregel (Nicht-WM)'} · Revision {ruleEvent.rulesRevision} · {ruleEvent.rulesFixed?'fixiert':'Entwurf'}</span></div>
   {overview.nations.map(nation=><section key={nation.nationCode} className="space-y-2" aria-label={`Nation ${nation.nationCode}`}><h3 className="text-sm font-extrabold">Nation {nation.nationCode||'unbekannt'}</h3>{kind==='athlete'?<AthleteOverview nn={nn} grouped={grouped} nation={displayFamily&&displayFamily!=='all'?{...nation,athleteFamilies:nation.athleteFamilies.filter(row=>sportAreaValue(row.topLevelDiscipline)===displayFamily)}:nation} fixed={ruleEvent.rulesFixed} control={control} preview={preview} onPeople={onPeople} focusSport={focusSport}/>:<OfficialsOverview displayFamily={displayFamily} nn={nn} grouped={grouped} nation={nation} fixed={ruleEvent.rulesFixed} onPeople={onPeople} preview={preview} control={control}/>}</section>)}
  </div>;
 }
