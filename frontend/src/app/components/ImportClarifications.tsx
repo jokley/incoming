@@ -3,7 +3,7 @@ import {FisDeviationBadge,fisDeviationLabel} from './AccommodationRequirementFie
 import {requirementLabel} from '../services/accommodationRequirement';
 import type {FisImportPreview,FisImportPreviewPerson} from '../types';
 import type {ImportSession} from '../data/importSessions';
-import {familyLabel,findingFamilies,findingNextStep,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
+import {familyLabel,findingFamilies,findingNextStep,findingField,findingSummary,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {OpsButton} from '../design-system';
 
 export function FindingEvidence({finding,preview,session}:{finding:ImportFinding;preview:FisImportPreview;session?:ImportSession}){
@@ -59,7 +59,7 @@ export function ImportClarifications({familyScoped=false,visiblePeople,preview,s
     </div>)}
     {items.filter(f=>f.kind!=='error'||!f.personKeys.some(key=>byKey.has(key))).map(f=><details key={f.id} data-finding-code={f.code} data-finding-kind={f.kind} className="border-b border-[var(--ops-divider)] text-sm [overflow-wrap:anywhere]">
     <summary><span><strong>{f.personKeys.length ? f.personKeys.map(key=>{const p=byKey.get(key);return p?`${p.firstname} ${p.lastname}`:'';}).filter(Boolean).join(', ') || 'Nationsmeldung' : 'Nationsmeldung / Quelldaten'}</strong>
-      <span className="block text-sm font-normal">{findingField(f) === 'Meldedaten' ? f.message : findingField(f)} · {f.kind==='error'?'Blockierend':f.kind==='clarification'?'Klären':'Informativ'} · Details</span></span></summary>
+      <span className="block text-sm font-normal">{findingSummary(f)} · {f.kind==='error'?'Blockierend':f.kind==='clarification'?'Klären':'Informativ'} · Details</span></span></summary>
     <div className="space-y-2 px-3 pb-3">
      <p>{f.message}</p>
      {f.personKeys.map(key=>{const p=byKey.get(key);return p?<button key={key} type="button" className="ops-import-link mr-2" onClick={()=>onPerson(key)}>{p.firstname} {p.lastname} · Öffnen</button>:null;})}

@@ -13,7 +13,7 @@ import type {ImportSession} from '../data/importSessions';
 import {ContentCard,EnterpriseDialog,EnterpriseDialogActions,OpsButton,SectionHeader} from '../design-system';
 import {disciplineDisplayName,sportAreaLabel} from '../services/competitionPresentation';
 import {stayWindowNights} from '../services/stayWindow';
-import {importFindings,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
+import {importFindings,findingField, findingSummary,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {AccommodationRateField} from './AccommodationRate';
 
 export const visibleControlIssues=(control:ImportControl)=>control.issues.filter(issue=>issue.code!=='MULTIPLE_MEMBERSHIPS');
@@ -44,7 +44,7 @@ export function PersonControlDetails({person, preview, control, findings, requir
   const otherIssues = issues.filter(issue => !requirementIssues.includes(issue) && !stayIssues.includes(issue) && !partnerIssues.includes(issue) && !typeIssues.includes(issue));
   const messages = (items: ImportFinding[]) => [...new Set(items.map(item => item.code === 'IMPORT_SHARED_STAY_SECTIONS'
     ? 'Die Meldungen enthalten getrennte Aufenthalte. Diese können hier noch nicht gemeinsam korrigiert werden.'
-    : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
+    : item.category === 'technical' ? findingSummary(item) : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
       ? 'text-sm text-[var(--ops-warning)]' : 'text-sm text-[var(--ops-text-muted)]'}>{message}</p>);
   const source = person.entryAccommodationSource ?? person.operativeAccommodationSource;
   return <div className="ops-import-ui space-y-4 [overflow-wrap:anywhere]">
@@ -63,11 +63,11 @@ export function PersonControlDetails({person, preview, control, findings, requir
       {suggestions && requirementIssues.length
         ? <p className="text-sm text-[var(--ops-warning)]">Unterkunftsbedarf klären.</p>
         : messages(requirementIssues)}
-      <dl className="grid gap-2 sm:grid-cols-2">
-        {roomType ?? <Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact>}
-        <Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
-          ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact>
-      </dl>
+      <div className="grid items-start gap-3 sm:grid-cols-2">
+        {roomType ?? <dl><Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact></dl>}
+        <dl className="min-w-0"><Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
+          ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact></dl>
+      </div>
       {suggestions && otherIssues.length
         ? <p className="text-sm text-[var(--ops-warning)]">Weitere Prüfpunkte stehen in den Details.</p>
         : messages(otherIssues)}
@@ -78,7 +78,7 @@ export function PersonControlDetails({person, preview, control, findings, requir
       <p className="mt-2">Entries List · {person.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${person.rowNumber}`}</p>
       <p>{value(source ? source.roomType : person.roomType)} · {value(source ? source.arrivalDate : person.arrivalDate)} – {value(source ? source.departureDate : person.departureDate)}</p>
       {rooms.map((room, index) => <p key={index}>Room List · {room.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${room.rowNumber}`} · {room.roomType} · {value(room.checkInDate)} – {value(room.checkOutDate)} · {value(room.sharedWithRawName)}</p>)}
-      {issues.map(issue=><p key={issue.id}>{issue.message}</p>)}
+      {issues.map(issue=><p key={issue.id}>{issue.message} · {issue.code}</p>)}
       {issues.flatMap(issue => sourceComparison(issue, preview)).map((entry, index) =>
         <p key={index}>{entry.family} · Zeile {entry.row ?? '–'} · {entry.requirement} · {entry.arrival} – {entry.departure}</p>)}
       <p>EZ-Status · {entitlement(person.singleRoomEntitlement)}{person.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' && ' · Weltmeister-EZ-Ausnahme'}</p>
@@ -226,7 +226,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}
       roomType={<div className="flex items-center gap-1.5">
         <TextField id="import-operative-room-type" select fullWidth size="small" label="Zimmertyp" value={roomTypeValue}
-          slotProps={{select: {SelectDisplayProps: {'aria-label': 'Zimmertyp'}}}}
+          slotProps={{inputLabel: {shrink: true}, select: {notched: true, SelectDisplayProps: {'aria-label': 'Zimmertyp'}}}}
           disabled={!allowOperative || person.accommodationRequirement !== 'REQUIRED'}
           error={errorField === 'roomType'} helperText={fieldMessage('roomType')}
           FormHelperTextProps={{sx: {color: errorField !== 'roomType' ? 'warning.main' : undefined}}}

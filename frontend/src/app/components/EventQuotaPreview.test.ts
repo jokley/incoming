@@ -133,19 +133,20 @@ test('closed sessions ignore historical open submissions and never auto-recheck'
  }
 });
 
-test('queue excludes closed sessions from normal count and keeps collapsed history',()=>{
- const sessions=['PROFESSIONALLY_REVIEWED','IMPORTED','ARCHIVED','CANCELLED'].map((status,i)=>({...sourceSession,id:String(i),nation:['ARG','ITA','JPN','CAN'][i],status,submissions:[],errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false}));
+test('queue groups the current draft with the last import and only shows actionable nations by default',()=>{
+ const row={...sourceSession,uploadedAt:'2026-12-01T10:00:00Z',errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false};
+ const sessions=[
+  {...row,id:'1',nation:'AUT',status:'IMPORTED',importedAt:'2026-12-01T10:00:00Z'},
+  {...row,id:'2',nation:'AUT',status:'DRAFT',hasOpenSubmissions:true},
+  {...row,id:'3',nation:'JPN',status:'IMPORTED',unresolvedAccommodationCount:2},
+  {...row,id:'4',nation:'CAN',status:'IMPORTED',warnings:4},
+ ];
  const html=renderToStaticMarkup(createElement(Queue,{sessions,selectedId:null,onSelect:()=>{},onClose:()=>{}}));
- assert.ok(html.includes('Nationen (2)'));
- const open=html.slice(html.indexOf('Offene Nationen'),html.indexOf('Importierte Nationen'));
- assert.ok(open.includes('ARG')&&!open.includes('JPN')&&!open.includes('CAN'));
- const imported=html.slice(html.indexOf('Importierte Nationen'),html.indexOf('<details'));
- assert.ok(imported.includes('ITA')&&!imported.includes('JPN')&&!imported.includes('CAN'));
- assert.match(html,/<details class="mt-5 text-sm"><summary/);
- assert.ok(html.includes('Geschlossene Importsessions (2)'));
+ assert.match(html,/Nationen \(3\)/);
+ assert.equal((html.match(/<strong>AUT<\/strong>/g)??[]).length,1);
+ for(const text of ['Letzter Import','Teilmeldung offen','Weitere Importsessions (1)','Unterkunft im Bestand offen']) assert.ok(html.includes(text),text);
+ assert.ok(!html.includes('<strong>CAN</strong>'));
  assert.equal((html.match(/title="Importsession aus Warteschlange entfernen"/g)??[]).length,2);
- const readonly=renderToStaticMarkup(createElement(Queue,{sessions,selectedId:null,onSelect:()=>{}}));
- assert.ok(!readonly.includes('Importsession aus Warteschlange entfernen'));
 });
 
 test('read-only users can inspect the import but cannot upload, recheck, release or confirm',()=>{
