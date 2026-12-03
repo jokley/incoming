@@ -106,10 +106,14 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  const date='2026-11-15T12:00:00Z';
  const approval={id:'decision',sessionId:'2',nation:'ITA',type:'QUOTA',description:'Synthetic quota decision',decision:'APPROVED',timestamp:date,user:'Synthetic'};
  const secondSession={...session,id:'2',nation:'ITA',approvals:[approval],preview:{...preview,planStale:true},nationClarifications:{subjects:[],items:[{id:'q',state:'OPEN',required:true,createdAt:date,comment:'Synthetic accommodation question',subject:{label:'Aufenthalt prüfen',people:['Snow Synthetic'],personKeys:['snow']},replies:[]}]}};
+ const oldImport={...session,id:'3',status:'IMPORTED',importedAt:'2026-11-14T10:00:00Z',uploadedAt:'2026-11-14T10:00:00Z',errors:0,hasOpenSubmissions:false};
+ const live={...oldImport,id:'4',nation:'JPN',submissions:[],unresolvedAccommodationCount:1,
+  unresolvedAccommodationPeople:[{id:'99',name:'Imported Synthetic'}]};
+ const hintsOnly={...oldImport,id:'5',nation:'CAN',warnings:4};
  const decision={...approval,importSession:{id:'2',nation:'ITA'},people:[]};
  const requests:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
  t.after(()=>assert.deepEqual(errors,[]));
- await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':[session,secondSession],'/import/sessions/1':session,'/import/sessions/2':secondSession,'/import/approvals/decision':decision};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
+ await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':[session,secondSession,oldImport,live,hintsOnly],'/import/sessions/1':session,'/import/sessions/2':secondSession,'/import/sessions/4':live,'/import/approvals/decision':decision};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
  await page.goto(`${origin}/import?sessionId=1`);
  const grouping=page.getByRole('group',{name:'Gruppieren:'});await grouping.waitFor();
  await page.getByText(/Zimmerbedarf \(vorläufig\) · 02\.03\.: 1 bekannt · 1 DZ · 0 EZ/).waitFor();
@@ -122,6 +126,20 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await area('Import').click();
  await page.screenshot({path:'/tmp/incoming-workspace-import-desktop.png',animations:'disabled'});
  const initialRequests=[...requests];
+ const filter=page.getByRole('combobox',{name:'Nationen filtern'});
+ const nationRow=(nation:string)=>page.getByRole('button',{name:new RegExp(`^${nation} `)});
+ assert.equal(await nationRow('AUT').count(),1);
+ assert.match(await nationRow('AUT').innerText(),/Letzter Import/);
+ await nationRow('JPN').waitFor();
+ assert.equal(await nationRow('CAN').count(),0);
+ await filter.selectOption('Nicht vollständig importiert');
+ assert.equal(await nationRow('JPN').count(),0);
+ await nationRow('AUT').waitFor();
+ await filter.selectOption('Alle Nationen');
+ await nationRow('CAN').waitFor();
+ await filter.selectOption('Offene Aufgaben');
+ assert.deepEqual(requests,initialRequests);
+
  const card=page;
  await card.getByRole('button',{name:/^Personen/}).first().click();let dialog=page.getByRole('dialog');await dialog.waitFor();
  assert.equal(await dialog.getByRole('button',{name:/^Importdetails /}).count(),3);
@@ -216,9 +234,9 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  Object.assign(preview,{errors:[],isValid:true});
  await page.reload();
  await area('Aufgaben').click();
- await page.getByRole('button',{name:'2 Personen · Unterkunft offen',exact:true}).waitFor();
+ await page.getByRole('button',{name:'2 Personen · Unterkunft im Entwurf offen',exact:true}).waitFor();
  await page.getByRole('group',{name:'Sportfamilie anzeigen'}).getByRole('button',{name:'Freestyle / Freeski',exact:true}).click();
- await page.getByRole('button',{name:'1 Person · Unterkunft offen',exact:true}).click();
+ await page.getByRole('button',{name:'1 Person · Unterkunft im Entwurf offen',exact:true}).click();
  const unresolved=page.getByRole('dialog',{name:'Personen der Importvorschau'});
  await unresolved.getByRole('button',{name:'Importdetails Both Synthetic',exact:true}).waitFor();
  assert.equal(await unresolved.getByRole('button',{name:/^Importdetails /}).count(),1);
@@ -271,6 +289,11 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await decisionDialog.getByText('Genehmigt',{exact:true}).waitFor();
  await decisionDialog.getByRole('button',{name:'Schließen',exact:true}).click();
  assert.equal(await area('Übersicht').getAttribute('aria-pressed'),'true');
+ await nationRow('JPN').click();
+ const athlete=page.getByRole('link',{name:'Imported Synthetic · Athletendetail'});
+ await athlete.waitFor();
+ assert.equal(await athlete.getAttribute('href'),'/athletes?nation=JPN&athleteId=99');
+ assert.equal(await page.getByRole('button',{name:/Unterkunft im Entwurf offen/}).count(),0);
 });
 
 
@@ -539,9 +562,8 @@ test('automatic person selection is shared by athlete and Officials quota views 
  assert.deepEqual(writes,[...Array(2).fill('/import/sessions/1/accommodation-requirements/p2'),...Array(2).fill('/import/sessions/1/accommodation-requirements/p5'),'/import/sessions/1/recheck','/athletes/3']);
  detailRequests.length=0;
  await page.goto(`${origin}/import`);
- await page.getByText('Geschlossene Importsessions (1)',{exact:true}).waitFor();
+ await page.getByRole('combobox',{name:'Nationen filtern'}).selectOption('Alle Nationen');
  assert.deepEqual(detailRequests,[]);
- await page.getByText('Geschlossene Importsessions (1)',{exact:true}).click();
  await page.getByRole('button',{name:/^ITA /}).click();
  await page.getByText('Importsession geschlossen',{exact:true}).waitFor();
  assert.deepEqual(detailRequests,['/import/sessions/2']);

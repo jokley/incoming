@@ -135,6 +135,15 @@ test('both room selectors retain legacy values and offer only supported new room
   const select = page.locator('#import-operative-room-type');
   assert.equal(await select.innerText().catch(async error => { throw new Error(await page.locator('body').innerText(), {cause: error}); }), 'Double single');
   assert.equal(await dialog.getByRole('button', {name: 'Speichern', exact: true}).isDisabled(), true);
+  const label = dialog.locator('label[for="import-operative-room-type"]');
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({width, height: 844});
+    assert.equal(await label.getAttribute('data-shrink'), 'true');
+    const labelBounds = await label.boundingBox();
+    const valueBounds = await select.boundingBox();
+    assert.ok(labelBounds && valueBounds && labelBounds.y + labelBounds.height < valueBounds.y + 12);
+    await dialog.locator('dt').getByText('Zimmerpartner', {exact: true}).waitFor();
+  }
   await select.click();
   assert.deepEqual(await page.getByRole('option').allTextContents(), ['Double single', 'Einzelzimmer', 'Doppelzimmer', 'Doppelzimmer (Einzelbelegung)']);
   assert.equal(await page.getByRole('option', {name: 'Double single', exact: true}).isDisabled(), true);

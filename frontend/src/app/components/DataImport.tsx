@@ -123,8 +123,17 @@ export function DataImport() {
 
   const updateQueue = (updated: ImportSession) => {
     const summary = importQueueSession(updated);
-    setSessions(rows => rows.some(row => row.id === summary.id)
-      ? rows.map(row => row.id === summary.id ? summary : row) : [summary, ...rows]);
+    setSessions(rows => {
+      const current = rows.find(row => row.id === summary.id);
+      const next = {...summary,
+        importedAt: summary.importedAt ?? current?.importedAt,
+        unresolvedAccommodationCount: summary.unresolvedAccommodationCount ?? current?.unresolvedAccommodationCount,
+        matchesDecision: current?.matchesDecision};
+      const updatedRows = rows.map(row => row.id === next.id ? next
+        : row.nation === next.nation && summary.unresolvedAccommodationCount !== undefined
+          ? {...row, unresolvedAccommodationCount: summary.unresolvedAccommodationCount} : row);
+      return current ? updatedRows : [next, ...updatedRows];
+    });
   };
   useEffect(() => { setSessions([]); }, [eventId]);
   const loadedSessionId = useRef<string | null>(null);
@@ -190,13 +199,17 @@ export function DataImport() {
       routeBlocker.reset();
     }
   }, [routeBlocker, navigationBusy, editorOpen]);
-  const chooseSession = (session: ImportQueueSession) => {
-    if (navigationBusy || editorOpen || session.id === selected?.id) return;
+  const chooseSession = (session: ImportQueueSession, area?: 'Aufgaben') => {
+    if (navigationBusy || editorOpen) return;
+    if (session.id === selected?.id) {
+      if (area) switchArea(area);
+      return;
+    }
     if (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Nation wechseln?')) return;
-    void selectSession(session, true);
+    void selectSession(session, true, area);
   };
 
-  const selectSession = async (session: Pick<ImportQueueSession, 'id'>, remember = false) => {
+  const selectSession = async (session: Pick<ImportQueueSession, 'id'>, remember = false, area?: 'Aufgaben') => {
     setLoading(true);
     try {
       const full = await api.getImportSession(session.id, 'workspace');
@@ -204,7 +217,7 @@ export function DataImport() {
       loadedSessionId.current = full.id;
       if (remember) {
         acceptedAreaChange.current = true;
-        setSearchParams({sessionId:full.id}, {replace:true});
+        setSearchParams({sessionId:full.id, ...(area ? {area} : {})}, {replace:true});
         acceptedAreaChange.current = false;
       }
       setDetail(null);
@@ -555,13 +568,20 @@ export function DataImport() {
               {preview && sportFilter}
               {selected.status==='IMPORTED'&&<Link className="text-sm font-semibold text-[var(--ops-primary)] underline"
                 to={`/athletes?nation=${encodeURIComponent(selected.nation)}`}>Operative Personen bearbeiten</Link>}
-              {unresolvedPeople.length > 0 &&
+              {Boolean(selected.unresolvedAccommodationPeople?.length) && <section aria-label="Offene Unterkunft im Bestand" className="border-t border-[var(--ops-divider)] pt-2">
+                <h3 className="text-sm font-bold">Unterkunft im Bestand klären</h3>
+                <ul className="mt-1 space-y-1">
+                  {selected.unresolvedAccommodationPeople?.map(person => <li key={person.id}>
+                    <Link className="ops-import-link text-sm" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&athleteId=${encodeURIComponent(person.id)}`}>{person.name} · Athletendetail</Link>
+                  </li>)}
+                </ul>
+              </section>}
+              {unresolvedPeople.length > 0 && (selected.status !== 'IMPORTED' || hasOpenSubmissions(selected)) &&
                 <div className="border-l-2 border-[var(--ops-info)] pl-3 text-sm">
                   <button type="button" className="ops-import-link text-left" onClick={()=>showPeople(unresolvedPeople.map(person=>person.matchKey))}>
-                    {unresolvedPeople.length} {unresolvedPeople.length === 1 ? 'Person' : 'Personen'} · Unterkunft offen
+                    {unresolvedPeople.length} {unresolvedPeople.length === 1 ? 'Person' : 'Personen'} · Unterkunft im Entwurf offen
                   </button>
-                  <p className="text-xs text-[var(--ops-text-muted)]">Offener Bedarf allein blockiert den Import nicht · bis zur Klärung keine Disposition.</p>
-                  {selected.status==='IMPORTED'&&<Link className="ops-import-link" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&status=accommodation-clarification`}>Unterkunft klären</Link>}
+                  <p className="text-xs text-[var(--ops-text-muted)]">Disposition erst nach der Klärung möglich.</p>
                 </div>}
               {sharedAccommodationBlocked&&<p role="alert" className="border-l-2 border-[var(--ops-error)] pl-3 text-sm font-semibold">
                 Gemeinsame Unterkunft ungeklärt · Import gesperrt. Betroffene Personen unten bearbeiten.

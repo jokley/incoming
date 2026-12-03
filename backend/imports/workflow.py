@@ -73,14 +73,18 @@ def import_queue_rows(event_id, decision_id=None):
     from collections import defaultdict
     from types import SimpleNamespace
     from sqlalchemy import case, cast, column, func, JSON, true
-    from models import ImportApproval, ImportSession, ImportSessionEvent
+    from models import Athlete, ImportApproval, ImportSession, ImportSessionEvent
 
     session, version, history, approval = ImportSession, ImportSessionVersion, ImportSessionEvent, ImportApproval
     sessions = (db.session.query(session.id, session.nation, session.status, session.discipline,
-                                 session.created_at, session.current_version_id)
+                                 session.created_at, session.current_version_id, session.imported_at)
                 .filter(session.event_id == event_id).order_by(session.created_at.desc()).all())
     if not sessions:
         return []
+
+    unresolved_by_nation = dict(db.session.query(Athlete.nation_code, func.count(Athlete.id))
+        .filter(Athlete.event_id == event_id, Athlete.accommodation_requirement == 'UNRESOLVED')
+        .group_by(Athlete.nation_code).all())
 
     preview = func.json_to_record(cast(func.nullif(version.preview_json, ''), JSON)).table_valued(
         column('replacementScope', JSON), column('submissionSources', JSON),
@@ -135,6 +139,8 @@ def import_queue_rows(event_id, decision_id=None):
             errors=(current_version.errors or 0) if current_version else 0,
             warnings=(current_version.warnings or 0) if current_version else 0,
             pendingDecisions=pending[row.id], hasOpenSubmissions=any(item.id not in imported for item in heads.values()),
+            importedAt=row.imported_at.isoformat() + 'Z' if row.imported_at else None,
+            unresolvedAccommodationCount=unresolved_by_nation.get(row.nation, 0),
             **({'matchesDecision': True} if row.id == decision_session_id else {})))
     return result
 

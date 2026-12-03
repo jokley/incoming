@@ -1067,9 +1067,20 @@ def test_compact_import_queue_scopes_metadata_and_preserves_workflow(events):
 
     owner, other_event = events
     target_id = None
+    from datetime import datetime
+    imported_at = datetime(2026, 12, 1, 10)
+    db.session.add_all([
+        Athlete(event_id=owner.id, nation_code='N01', firstname='Needs', lastname='Review',
+                accommodation_requirement='UNRESOLVED'),
+        Athlete(event_id=owner.id, nation_code='N01', firstname='Room', lastname='Known',
+                accommodation_requirement='REQUIRED'),
+        Athlete(event_id=other_event.id, nation_code='N01', firstname='Other', lastname='Event',
+                accommodation_requirement='UNRESOLVED'),
+    ])
     for i in range(24):
         status = ('IMPORTED', 'DRAFT', 'ARCHIVED', 'CANCELLED')[i % 4]
-        session = ImportSession(event_id=owner.id, nation=f'N{i:02}', status=status)
+        session = ImportSession(event_id=owner.id, nation=f'N{i:02}', status=status,
+                                imported_at=imported_at if i == 1 else None)
         db.session.add(session)
         db.session.flush()
         for revision in range(1, 7):
@@ -1109,11 +1120,16 @@ def test_compact_import_queue_scopes_metadata_and_preserves_workflow(events):
     assert response.status_code == 200, response.json
     assert len(statements) <= 9
     assert b'PRIVATE_MARKER' not in response.data
-    assert len(response.data) < 10000
+    assert len(response.data) < 12000
     rows = response.json
     assert len(rows) == 24 and {row['status'] for row in rows} == {'IMPORTED', 'ARCHIVED', 'DRAFT', 'CANCELLED'}
     assert not any({'versions', 'history', 'preview', 'approvals'} & row.keys() for row in rows)
     assert [row['nation'] for row in rows if row.get('matchesDecision')] == ['N00']
+    draft = next(row for row in rows if row['nation'] == 'N01')
+    assert draft['importedAt'] == '2026-12-01T10:00:00Z' and draft['status'] == 'DRAFT'
+    assert draft['unresolvedAccommodationCount'] == 1 and draft['hasOpenSubmissions']
+    assert all(row['unresolvedAccommodationCount'] == 0 for row in rows if row['nation'] != 'N01')
+    assert b'Needs Review' not in response.data
     assert not any(row.get('matchesDecision') for row in client.get(f'/api/import/sessions?view=queue&decisionId={hidden_id}').json)
     previous = {row['id']: row for row in client.get('/api/import/sessions').json}
     for row in rows:
@@ -1122,6 +1138,23 @@ def test_compact_import_queue_scopes_metadata_and_preserves_workflow(events):
         assert row['pendingDecisions'] == sum(a['decision'] == 'PENDING' for a in old['approvals'])
         assert row['hasOpenSubmissions'] == (old['status'] not in {'ARCHIVED', 'CANCELLED'}
                                              and any(item['status'] != 'IMPORTED' for item in old['submissions']))
+
+
+def test_workspace_projects_live_unresolved_people_for_selected_nation(events):
+    owner, other_event = events
+    draft = upload(owner)
+    db.session.add_all([
+        Athlete(event_id=owner.id, nation_code='JPN', firstname='Needs', lastname='Review',
+                accommodation_requirement='UNRESOLVED'),
+        Athlete(event_id=owner.id, nation_code='AUT', firstname='Other', lastname='Nation',
+                accommodation_requirement='UNRESOLVED'),
+        Athlete(event_id=other_event.id, nation_code='JPN', firstname='Other', lastname='Event',
+                accommodation_requirement='UNRESOLVED'),
+    ])
+    db.session.commit()
+    response = app.test_client().get(f"/api/import/sessions/{draft['session']['id']}?view=workspace")
+    assert response.status_code == 200
+    assert [person['name'] for person in response.json['unresolvedAccommodationPeople']] == ['Needs Review']
 
 
 def test_guided_correction_resolves_source_error_with_audited_reason_and_rejects_stale_review(events):

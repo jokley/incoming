@@ -41,6 +41,8 @@ export interface ImportSession {
   status: ImportSessionStatus; warnings: number; errors: number; version: number;
   currentVersionId?: string | null;
   currentVersion: {id:string;version:number;uploadedBy:string;uploadedAt:string;errors:number;warnings:number;entriesFile?:string|null;roomFile?:string|null} | null;
+  importedAt?: string | null;
+  unresolvedAccommodationPeople?: Array<{id:string;name:string}>;
   approvedAt?: string | null; approvals: ImportApproval[]; preview?: FisImportPreview | null;
   versions: Array<{id:string;version:number;uploadedBy?:string;uploadedAt?:string;errors?:number;warnings?:number}>;
   history: Array<{id:string;versionId?:string|null;type:string;title:string;description?:string;user:string;timestamp:string;decisionId?:string|null}>;
@@ -53,16 +55,18 @@ export const hasOpenSubmissions = (session:{status?:string;submissions?:Readonly
 
 export interface ImportQueueSession extends Pick<ImportSession,
   'id' | 'nation' | 'discipline' | 'status' | 'version' | 'uploadedAt' | 'uploadedBy' |
-  'currentVersionId' | 'errors' | 'warnings'> {
+  'currentVersionId' | 'errors' | 'warnings' | 'importedAt'> {
   pendingDecisions: number;
   hasOpenSubmissions: boolean;
+  unresolvedAccommodationCount?: number;
   matchesDecision?: boolean;
 }
 
 export function importQueueSession(session: ImportSession): ImportQueueSession {
-  const { id, nation, discipline, status, currentVersionId, uploadedAt, uploadedBy, errors, warnings } = session;
-  return { id, nation, discipline, status, currentVersionId, uploadedAt, uploadedBy, errors, warnings,
+  const { id, nation, discipline, status, currentVersionId, uploadedAt, uploadedBy, errors, warnings, importedAt } = session;
+  return { id, nation, discipline, status, currentVersionId, uploadedAt, uploadedBy, errors, warnings, importedAt,
     version: session.currentVersion?.version ?? session.version,
     pendingDecisions: session.approvals.filter(approval => approval.decision === 'PENDING').length,
-    hasOpenSubmissions: hasOpenSubmissions(session) };
+    hasOpenSubmissions: hasOpenSubmissions(session),
+    unresolvedAccommodationCount: session.unresolvedAccommodationPeople?.length };
 }

@@ -2616,6 +2616,12 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             from imports.read_context import ImportReadContext
             from import_control import build_import_control
             payload['importControl']=build_import_control(payload['preview'],ImportReadContext(session.event_id))
+    if include_preview and read_context is not None:
+        payload['unresolvedAccommodationPeople'] = [
+            {'id': str(person.id), 'name': f'{person.firstname} {person.lastname}'}
+            for person in read_context.athletes
+            if person.nation_code == session.nation and person.accommodation_requirement == 'UNRESOLVED'
+        ]
     return payload
 
 
@@ -2626,8 +2632,15 @@ def get_import_session(session_id):
     view = request.args.get('view')
     if view == 'history':
         return jsonify(history=[event.to_dict() for event in session.history])
-    return jsonify(_current_session_payload(session, include_preview=True, share_detail_context=True,
-                                            include_history=view != 'workspace'))
+    payload = _current_session_payload(session, include_preview=True, share_detail_context=True,
+                                       include_history=view != 'workspace')
+    if view == 'workspace' and 'unresolvedAccommodationPeople' not in payload:
+        people = db.session.query(Athlete.id, Athlete.firstname, Athlete.lastname).filter_by(
+            event_id=session.event_id, nation_code=session.nation, accommodation_requirement='UNRESOLVED')
+        payload['unresolvedAccommodationPeople'] = [
+            {'id': str(person.id), 'name': f'{person.firstname} {person.lastname}'} for person in people
+        ]
+    return jsonify(payload)
 
 
 def check_import_correction(session, preview, data):
