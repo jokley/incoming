@@ -15,7 +15,7 @@ const session={approvals:[{id:'decision',decision:'PENDING',description:'Bestehe
 function render(canWrite:boolean){return renderToStaticMarkup(createElement(Panel,{preview,session,findings:importFindings(preview),canWrite,onPerson:()=>assert.fail('render must not navigate'),onPeople:()=>assert.fail('render must not navigate'),onQuestion:()=>assert.fail('render must not write'),onDecision:()=>assert.fail('render must not decide'),onExistingQuestion:()=>{}}));}
 test('overview counts actual severities, shows clickable people and both source periods without mutation',()=>{
  const before=JSON.stringify({preview,session});const html=render(true);
- for(const text of ['Klärungsübersicht','1 Importfehler','1 offene Entscheidungen','Sample Official','Snowboard (SB)','Freestyle/Freeski (FS)','2027-03-05','2027-03-08','korrigierte Excel-Meldung','nur ein Aufenthaltsfenster'])assert.ok(html.includes(text),text);
+ for(const text of ['Klärungsübersicht','Importfehler (1)','Entscheidung offen','Sample Official','Snowboard (SB)','Freestyle/Freeski (FS)','2027-03-05','2027-03-08','korrigierte Excel-Meldung','nur ein Aufenthaltsfenster'])assert.ok(html.includes(text),text);
  assert.equal((html.match(/data-finding-kind="error"/g)||[]).length,1);
  assert.equal((html.match(/data-finding-kind="info"/g)||[]).length,1);
  assert.equal(JSON.stringify({preview,session}),before);
@@ -33,6 +33,6 @@ test('editors can use the existing decision and clarification routes',()=>{
 test('a warning alone remains informative and does not create a blocker or decision',()=>{
  const p={...preview,errors:[]};const s={...session,approvals:[]};
  const html=renderToStaticMarkup(createElement(Panel,{preview:p,session:s,findings:importFindings(p),canWrite:false,onPerson:()=>{},onPeople:()=>{},onQuestion:()=>{},onDecision:()=>{},onExistingQuestion:()=>{}}));
- assert.ok(html.includes('0 Importfehler'));assert.ok(html.includes('0 offene Entscheidungen'));
+ assert.ok(html.includes('Keine offenen Befunde'));assert.ok(!html.includes('Entscheidung offen'));
  assert.ok(!html.includes('data-finding-kind="error"'));
 });
