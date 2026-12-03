@@ -4,7 +4,7 @@ import {requirementLabel} from '../services/accommodationRequirement';
 import type {FisImportPreview,FisImportPreviewPerson} from '../types';
 import type {ImportSession} from '../data/importSessions';
 import {familyLabel,findingFamilies,findingNextStep,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
-import {OpsButton,StatusChip} from '../design-system';
+import {OpsButton} from '../design-system';
 
 export function FindingEvidence({finding,preview,session}:{finding:ImportFinding;preview:FisImportPreview;session?:ImportSession}){
  const comparison=sourceComparison(finding,preview,session);
@@ -48,16 +48,21 @@ export function ImportClarifications({familyScoped=false,visiblePeople,preview,s
    <summary className="cursor-pointer font-bold">{title} ({items.length})</summary>
    <div className="mt-2 space-y-2">
     {title==='Importfehler'&&personErrors.map(({key,errors,person})=>person&&<div key={key} className="border-b border-[var(--ops-divider)] py-2 text-sm">
-      <button type="button" className="font-bold text-[var(--ops-primary)] underline" onClick={()=>onPerson(key)}>{person.firstname} {person.lastname}</button>
-      <span className="ml-2 text-[var(--ops-error)]">Prüfen: {[...new Set(errors.map(findingField))].join(', ')}</span>
+      <button type="button" className="ops-import-action" onClick={()=>onPerson(key)}>
+        <strong>{person.firstname} {person.lastname}</strong>
+        <span className="block text-sm">{[...new Set(errors.map(findingField))].join(', ')} · <span className="text-[var(--ops-error)]">Blockierend</span> · {canWrite?'Bearbeiten':'Ansehen'}</span>
+      </button>
       <details className="mt-1"><summary className="cursor-pointer text-xs">Befunde und Quellen</summary>
         {errors.map(finding=><div key={finding.id} data-finding-kind={finding.kind} data-finding-code={finding.code} className="mt-2 text-sm"><p>{finding.message}</p><p className="text-xs text-[var(--ops-text-muted)]">{finding.code}</p><FindingEvidence finding={finding} preview={preview} session={session}/></div>)}
         <OpsButton disabled={!canWrite} onClick={()=>onQuestion([key])}>Rückfrage dokumentieren</OpsButton>
       </details>
     </div>)}
-    {items.filter(f=>f.kind!=='error'||!f.personKeys.some(key=>byKey.has(key))).map(f=><details key={f.id} data-finding-code={f.code} data-finding-kind={f.kind} className="rounded border border-[var(--ops-divider)] p-2 text-sm [overflow-wrap:anywhere]">
-    <summary className="cursor-pointer"><StatusChip tone={f.kind==='error'?'error':f.kind==='clarification'?'warning':'info'}>{f.kind==='error'?'Blockierend':f.kind==='clarification'?'Klären':'Informativ'}</StatusChip> <strong>{f.message}</strong><span className="mt-1 block">{f.personKeys.length?f.personKeys.map(key=>{const p=byKey.get(key);return p?<button key={key} type="button" className="mr-3 text-left font-bold text-[var(--ops-primary)] underline" onClick={e=>{e.preventDefault();e.stopPropagation();onPerson(key);}}>{p.firstname} {p.lastname}</button>:null;}):'Nationsmeldung / Quelldaten'}</span></summary>
-    <div className="mt-2 space-y-2">
+    {items.filter(f=>f.kind!=='error'||!f.personKeys.some(key=>byKey.has(key))).map(f=><details key={f.id} data-finding-code={f.code} data-finding-kind={f.kind} className="border-b border-[var(--ops-divider)] text-sm [overflow-wrap:anywhere]">
+    <summary><span><strong>{f.personKeys.length ? f.personKeys.map(key=>{const p=byKey.get(key);return p?`${p.firstname} ${p.lastname}`:'';}).filter(Boolean).join(', ') || 'Nationsmeldung' : 'Nationsmeldung / Quelldaten'}</strong>
+      <span className="block text-sm font-normal">{findingField(f) === 'Meldedaten' ? f.message : findingField(f)} · {f.kind==='error'?'Blockierend':f.kind==='clarification'?'Klären':'Informativ'} · Details</span></span></summary>
+    <div className="space-y-2 px-3 pb-3">
+     <p>{f.message}</p>
+     {f.personKeys.map(key=>{const p=byKey.get(key);return p?<button key={key} type="button" className="ops-import-link mr-2" onClick={()=>onPerson(key)}>{p.firstname} {p.lastname} · Öffnen</button>:null;})}
      <p className="text-xs text-[var(--ops-text-muted)]">{findingFamilies(f,preview,session).join(' / ')||f.source||'Aktueller Prüfstand'}{f.row?` · Zeile ${f.row}`:''} · {f.code}</p>
      <FindingEvidence finding={f} preview={preview} session={session}/>
      <div className="flex flex-wrap gap-2">{f.personKeys.length>0&&<OpsButton onClick={()=>onPeople(f.personKeys)}>Betroffene Personen ({f.personKeys.length})</OpsButton>}{f.kind!=='info'&&<OpsButton disabled={!canWrite} onClick={()=>onQuestion(f.personKeys)}>Rückfrage dokumentieren</OpsButton>}</div>
