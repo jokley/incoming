@@ -84,10 +84,10 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  const vite=await createServer({root,configFile:`${root}vite.config.ts`,envFile:false,define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')},base:'/',cacheDir:await mkdtemp(`${tmpdir()}/incoming-import-browser-`),server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
  t.after(()=>vite.close());await vite.listen();
  const browser=await chromium.launch({headless:true,executablePath:'/usr/bin/chromium'});t.after(()=>browser.close());
- const page=await browser.newPage();const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+ const page=await browser.newPage();page.setDefaultTimeout(10000);const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
  const people=[['snow','Snow',['Snowboard'],['Configured Snow Group']],['ski','Ski',['Freestyle'],['Configured Ski Group','Second Ski Group']],['both','Both',['Snowboard','Freestyle'],['Configured Snow Group','Configured Ski Group']]].map(([matchKey,firstname,athleteQuotaFamilies,quotaDisciplines],i)=>({matchKey,firstname,athleteQuotaFamilies,quotaDisciplines,lastname:'Synthetic',nationCode:'AUT',rowNumber:i+2,function:'Athlete',gender:'M',roomType:'Double shared',accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',competitionMemberships:[]}));
  const rooms=[{sourceRowKey:'joint',rowNumber:2,checkInDate:'2027-03-02',checkOutDate:'2027-03-04',person1Key:'snow',person1Name:'Snow Synthetic',person2Key:'ski',person2Name:'Ski Synthetic',roomType:'Double shared',sourceRows:[{versionId:10,version:1,row:2},{versionId:20,version:2,row:2}]},{sourceRowKey:'unknown',rowNumber:3,person1Key:'both',person1Name:'Both Synthetic',person2Key:null,roomType:'Double shared',sourceRows:[{versionId:10,version:1,row:3}]}];
- const preview={eventId:'1',people,rooms,errors:[{code:'ROOM_PERSON_NOT_FOUND',message:'Unresolved original Room List row',details:{row:9}}],warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:false,submissionSources:{Snowboard:10,Freestyle:20},replacementScope:{kind:'SPORT_FAMILY'},changePlan:{digest:'frozen-plan',people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},dispositionAnalysis:{changes:[],categories:Object.fromEntries(['removedAthletes','dispositionAffected'].map(name=>[name,{records:[]}]))}};
+ const preview={eventId:'1',people,rooms,errors:[{code:'ROOM_PERSON_NOT_FOUND',message:'Unresolved original Room List row',details:{row:9}}],warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:false,submissionSources:{Snowboard:10,Freestyle:20},replacementScope:{kind:'SPORT_FAMILY'},changePlan:{digest:'frozen-plan',people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},dispositionAnalysis:{changes:[],categories:Object.fromEntries(['removedAthletes','dispositionAffected','quotaAffected'].map(name=>[name,{records:[]}]))}};
  const session={id:'1',nation:'AUT',status:'PROFESSIONALLY_REVIEWED',errors:1,warnings:0,version:3,currentVersionId:'30',uploadedAt:'2026-11-15T12:00:00Z',uploadedBy:'Synthetic',currentVersion:null,versions:[],history:[],approvals:[],preview,submissions:[{family:'Snowboard',versionId:'10',people:2,status:'DRAFT'},{family:'Freestyle',versionId:'20',people:2,status:'DRAFT'}],importControl:{people:people.map(p=>({personKey:p.matchKey,competitions:[],quotaContexts:[]})),issues:[],competitions:[]}};
  const context=(discipline:string,pending:number)=>({discipline,gender:'M',athletes:2,expectedAthletes:2,
    officials:3,officialQuota:4,singleRoomsPending:pending,singleRoomsAllowed:2,singleRoomsRequested:2+pending,singleRoomsApproved:0});
@@ -103,14 +103,23 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  }});
  Object.assign(session.importControl,{quotaGroups:[{name:snow.discipline,family:'Snowboard'},{name:ski.discipline,family:'Freestyle'}]});
  const event={id:'1',name:'Synthetic grouping event',active:true,year:2027,planningPeriods:[]};
+ const date='2026-11-15T12:00:00Z';
+ const approval={id:'decision',sessionId:'2',nation:'ITA',type:'QUOTA',description:'Synthetic quota decision',decision:'APPROVED',timestamp:date,user:'Synthetic'};
+ const secondSession={...session,id:'2',nation:'ITA',approvals:[approval],preview:{...preview,planStale:true},nationClarifications:{subjects:[],items:[{id:'q',state:'OPEN',required:true,createdAt:date,comment:'Synthetic accommodation question',subject:{label:'Aufenthalt prüfen',people:['Snow Synthetic'],personKeys:['snow']},replies:[]}]}};
+ const decision={...approval,importSession:{id:'2',nation:'ITA'},people:[]};
  const requests:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
- await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':[session],'/import/sessions/1':session};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
+ t.after(()=>assert.deepEqual(errors,[]));
+ await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':[session,secondSession],'/import/sessions/1':session,'/import/sessions/2':secondSession,'/import/approvals/decision':decision};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
  await page.goto(`${origin}/import?sessionId=1`);
  const grouping=page.getByRole('group',{name:'Gruppieren:'});await grouping.waitFor();
  await page.getByText(/Zimmerbedarf \(vorläufig\) · 02\.03\.: 1 bekannt · 1 DZ · 0 EZ/).waitFor();
  assert.equal(await grouping.getByRole('button',{name:'Ein',exact:true}).getAttribute('aria-pressed'),'true');
+ const area=(name:string)=>page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name,exact:true});
+ await area('Aufgaben').click();
  const findings=page.getByRole('region',{name:'Klärungsübersicht'});
  assert.match(await findings.innerText(),/Blockierend.*Unresolved original Room List row/);
+ await area('Import').click();
+ await page.screenshot({path:'/tmp/incoming-workspace-import-desktop.png',animations:'disabled'});
  const initialRequests=[...requests];
  const card=page;
  await card.getByRole('button',{name:/^Personen/}).first().click();let dialog=page.getByRole('dialog');await dialog.waitFor();
@@ -141,7 +150,7 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'hidden'});assert.equal(await grouping.getByRole('button',{name:'Ein',exact:true}).getAttribute('aria-pressed'),'true');assert.equal(await page.getByRole('button',{name:'Freigeben',exact:true}).count(),0);
  await grouping.getByRole('button',{name:'Aus',exact:true}).click();await card.getByRole('button',{name:/^Personen/}).first().click();dialog=page.getByRole('dialog');await dialog.waitFor();assert.equal(await dialog.getByRole('button',{name:/^Importdetails /}).count(),3);assert.equal(await dialog.locator('th[scope="rowgroup"]').count(),0);
  await page.keyboard.press('Escape');await page.getByRole('dialog').waitFor({state:'hidden'});
- const sport=page.getByRole('group',{name:'Sportfamilie anzeigen'});
+ const sport=page.getByRole('region',{name:'Import',exact:true}).getByRole('group',{name:'Sportfamilie anzeigen'});
  await grouping.getByRole('button',{name:'Ein',exact:true}).click();
  for(const [label,rooms,open,used,context] of [
   ['Freestyle / Freeski',1,0,3,ski.discipline],['Snowboard',2,1,2,snow.discipline],
@@ -149,9 +158,10 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
   await sport.getByRole('button',{name:label,exact:true}).click();
   assert.match(await page.getByRole('button',{name:/^Personen/}).first().innerText(),/2 Personen/);
   assert.match(await page.getByRole('button',{name:/^Zimmerzuordnungen/}).innerText(),new RegExp(`${rooms} Zimmerangaben`));
-  const officials=page.getByRole('button',{name:/^Officials & EZ-Quote/});
+  await area('Übersicht').click();
+  const officials=page.getByRole('button',{name:/^Officials-Limit und EZ-Planungsbedarf/});
   assert.match(await officials.innerText(),new RegExp(`${open} EZ-Kontexte offen`));
-  const athletes=page.getByRole('button',{name:/^Athleten-\/Disziplinquote/});
+  const athletes=page.getByRole('button',{name:/^Athletenquote und Wettbewerbsstarts/});
   assert.match(await athletes.innerText(),new RegExp(`${used} / 10`));
   assert.doesNotMatch(await athletes.innerText(),new RegExp(`${5-used} / 10`));
   await officials.click();
@@ -167,18 +177,28 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
   assert.equal(await athleteDialog.getByRole('rowheader',{name:new RegExp(label)}).count(),1);
   await athleteDialog.getByRole('button',{name:'Dialog schließen',exact:true}).click();
   await athleteDialog.waitFor({state:'hidden'});
+  await area('Import').click();
   await page.getByRole('button',{name:/^Zimmerzuordnungen/}).click();
   const roomDialog=page.getByRole('dialog',{name:'Zimmer der Importvorschau'});
   assert.equal(await roomDialog.locator('tbody tr:has(td)').count(),rooms);
   await roomDialog.getByRole('button',{name:'Dialog schließen',exact:true}).click();
   await roomDialog.waitFor({state:'hidden'});
-  assert.equal(await page.getByText(/Weitere Importfehler im Prüfstand/).count(),1);
+  await area('Aufgaben').click();
+  await page.getByText(/Weitere Importfehler im Prüfstand/).waitFor();
+  await area('Import').click();
  }
  await sport.getByRole('button',{name:'Gesamt',exact:true}).click();
  assert.match(await page.getByRole('button',{name:/^Personen/}).first().innerText(),/3 Personen/);
  assert.match(await page.getByRole('button',{name:/^Zimmerzuordnungen/}).innerText(),/2 Zimmerangaben/);
  await page.setViewportSize({width:390,height:844});
  await page.evaluate(()=>document.documentElement.classList.add('dark'));
+ await area('Aufgaben').click();
+ await findings.waitFor();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth));
+ await page.screenshot({path:'/tmp/incoming-workspace-tasks-mobile.png',animations:'disabled'});
+ await area('Übersicht').click();
+ await page.getByRole('heading',{name:'Quoten',exact:true}).waitFor();
+ await area('Import').click();
  await grouping.getByRole('button',{name:'Ein',exact:true}).click();
  await card.getByRole('button',{name:/^Zimmerzuordnungen/}).click();
  await page.getByRole('dialog').waitFor();
@@ -193,6 +213,7 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  Object.assign(people[2],{accommodationRequirement:'UNRESOLVED'});
  Object.assign(preview,{errors:[],isValid:true});
  await page.reload();
+ await area('Aufgaben').click();
  await page.getByText('Unterkunft nach dem Import klären',{exact:true}).waitFor();
  assert.equal(await page.getByText('Gemeinsame Unterkunft klären',{exact:true}).count(),0);
 
@@ -202,14 +223,45 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
   await page.reload();
   await page.getByText('Gemeinsame Unterkunft klären',{exact:true}).waitFor();
   const findings=page.getByRole('region',{name:'Klärungsübersicht'});
-  await findings.getByText('Gemeinsamer Konflikt in den Quelldaten',{exact:true}).waitFor();
+  await findings.getByRole('button',{name:'Both Synthetic',exact:true}).waitFor();
   await page.getByRole('group',{name:'Sportfamilie anzeigen'}).getByRole('button',{name:'Freestyle / Freeski',exact:true}).click();
   await page.getByText('Gemeinsame Unterkunft klären',{exact:true}).waitFor();
-  assert.equal(await findings.getByText('Gemeinsamer Konflikt in den Quelldaten',{exact:true}).count(),0);
+  assert.equal(await findings.getByRole('button',{name:'Both Synthetic',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Freigeben',exact:true}).count(),0);
  }
  assert.ok(requests.every(request=>request.startsWith('GET ')||request==='POST /auth/me'));
  assert.deepEqual(errors,[]);
+ await page.goto(`${origin}/import?sessionId=1&personKey=snow`);
+ const person=page.getByRole('dialog',{name:'Snow Synthetic',exact:true});
+ await person.waitFor();
+ assert.equal(await page.locator('nav[aria-label=Arbeitsbereiche] button').filter({hasText:'Übersicht'}).isEnabled(),false);
+ await person.getByRole('button',{name:'Schließen',exact:true}).click();
+ await area('Übersicht').click();
+ await page.getByRole('heading',{name:'Quoten',exact:true}).waitFor();
+ const italy=page.getByRole('button',{name:/^ITA\b/});
+ const beforeUpload=[...requests];
+ await page.locator('#fis-files-input').setInputFiles({name:'entry.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('test')});
+ await area('Import').click();
+ await page.getByText('entry.xlsx',{exact:true}).waitFor();
+ await area('Aufgaben').click();
+ page.once('dialog',dlg=>dlg.dismiss());
+ await italy.click();
+ await area('Import').click();
+ await page.getByText('entry.xlsx',{exact:true}).waitFor();
+ assert.deepEqual(requests,beforeUpload);
+ page.once('dialog',dlg=>dlg.accept());
+ await italy.click();
+ await page.getByRole('alert').filter({hasText:'Prüfstand veraltet'}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'Importieren',exact:true}).count(),0);
+ await area('Aufgaben').click();
+ await page.getByRole('button',{name:'Rückfrage ansehen',exact:true}).click();
+ await page.getByText('Synthetic accommodation question').waitFor();
+ assert.equal(await area('Übersicht').getAttribute('aria-pressed'),'true');
+ await page.goto(`${origin}/import?nation=ITA&decisionId=decision&sessionId=2&area=%C3%9Cbersicht`);
+ const decisionDialog=page.getByRole('dialog').filter({hasText:'Entscheidung anzeigen'});
+ await decisionDialog.getByText('Genehmigt',{exact:true}).waitFor();
+ await decisionDialog.getByRole('button',{name:'Schließen',exact:true}).click();
+ assert.equal(await area('Übersicht').getAttribute('aria-pressed'),'true');
 });
 
 
@@ -315,6 +367,8 @@ test('automatic person selection is shared by athlete and Officials quota views 
   {rowNumber:5,sourceRowKey:'unknown',person1Key:'p8',person1Name:'Athlete8 Synthetic',person2Key:null,sharedWithRawName:'Unknown partner',roomType:'Double shared'},
  ];
  await page.goto(`${origin}/import?sessionId=1`);
+ const area=(name:string)=>page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name,exact:true});
+ await area('Übersicht').click();
  const history=page.locator('summary').filter({has:page.getByRole('heading',{name:'Historie',exact:true})});
  await history.waitFor();
  assert.equal(historyRequests,0);
@@ -322,7 +376,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.getByText('Historischer Eintrag',{exact:true}).waitFor();
  assert.equal(historyRequests,1);
  await history.click();
- const openPeople=async()=>{await page.getByRole('button',{name:/^Personen/}).first().click();await page.getByRole('dialog',{name:'Personen der Importvorschau'}).waitFor();};
+ const openPeople=async()=>{await area('Import').click();await page.getByRole('button',{name:/^Personen/}).first().click();await page.getByRole('dialog',{name:'Personen der Importvorschau'}).waitFor();};
  await openPeople();let list=page.getByRole('dialog',{name:'Personen der Importvorschau'});
  assert.equal(await list.getByRole('button',{name:/^Importdetails/}).count(),9);
  assert.equal(await list.locator('tr[data-provisional-planning="deferred"]').count(),0);
@@ -334,7 +388,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await list.getByLabel('Person suchen').fill('');
  await page.screenshot({path:'/workspace/artifacts/preview-person-selection-dark.png',animations:'disabled'});
  await page.keyboard.press('Escape');
- const openRooms=async()=>{await page.getByRole('button',{name:/^Zimmerzuordnungen/}).click();await page.getByRole('dialog',{name:'Zimmer der Importvorschau'}).waitFor();};
+ const openRooms=async()=>{await area('Import').click();await page.getByRole('button',{name:/^Zimmerzuordnungen/}).click();await page.getByRole('dialog',{name:'Zimmer der Importvorschau'}).waitFor();};
  await openRooms();list=page.getByRole('dialog',{name:'Zimmer der Importvorschau'});
  assert.equal(await list.locator('tbody tr:has(td)').count(),4);
  assert.equal(await list.locator('tr[data-provisional-planning="deferred"]').count(),2);
@@ -346,7 +400,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.keyboard.press('Escape');
  await page.getByRole('button',{name:'Helles Theme verwenden',exact:true}).click();await openRooms();
  await page.screenshot({path:'/workspace/artifacts/preview-room-selection-light.png',animations:'disabled'});await page.keyboard.press('Escape');
- const openAthletes=async()=>{await page.getByRole('button',{name:/^Athleten-\/Disziplinquote/}).click();await page.getByRole('dialog',{name:'Athleten-/Disziplinquote'}).waitFor();};
+ const openAthletes=async()=>{await area('Übersicht').click();await page.getByRole('button',{name:/^Athletenquote und Wettbewerbsstarts/}).click();await page.getByRole('dialog',{name:'Athleten-/Disziplinquote'}).waitFor();};
  await openAthletes();
  let dialog=page.getByRole('dialog');
  assert.equal(await dialog.getByText(/für Unterkunft eingeplant/).count(),0);
@@ -361,17 +415,18 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.screenshot({path:'/workspace/artifacts/preview-quota-excess-light.png',animations:'disabled'});
  await dialog.getByRole('button',{name:'Schließen',exact:true}).click();
  const officials=async(cap:string,rooms:string)=>{
-  await page.getByRole('button',{name:/^Officials & EZ-Quote/}).click();
+  await area('Übersicht').click();
+  await page.getByRole('button',{name:/^Officials-Limit und EZ-Planungsbedarf/}).click();
   const dlg=page.getByRole('dialog',{name:'Officials & EZ-Quote'});
   const context=dlg.getByRole('rowheader',{name:'Männer',exact:true}).locator('..');
   const summary=dlg.locator('span[aria-label$="· Quotenübersicht"]');
-  assert.match(await summary.innerText(),new RegExp(`Officials: M \\+${cap==='6'?4:3}`));
-  assert.match(await summary.innerText(),rooms==='2'?/EZ: \+1 offen/:/EZ: 0/);
+  assert.match(await summary.innerText(),new RegExp(`Officials-Limit: M \\+${cap==='6'?4:3}`));
+  assert.match(await summary.innerText(),rooms==='2'?/Offene EZ-Entscheidungen: 1/:/Keine offenen EZ-Entscheidungen/);
   assert.ok(!(await summary.innerText()).includes('Athleten'));
   const cells=await context.locator('td').allTextContents();
   assert.deepEqual(cells,[cap==='6'?'4':'5',cap,'10',cap==='6'?'+4':'+3',rooms,'3',rooms==='2'?'+1':'0']);
-  assert.equal(await dlg.getByRole('columnheader',{name:'Erlaubt',exact:true}).count(),2);
-  assert.equal(await dlg.getByRole('columnheader',{name:'Abweichung',exact:true}).count(),2);
+  assert.equal(await dlg.getByRole('columnheader',{name:'Limit',exact:true}).count(),2);
+  assert.equal(await dlg.getByRole('columnheader',{name:'Überschreitung',exact:true}).count(),1);
   assert.equal(await dlg.getByText('Σ M/W',{exact:true}).count(),0);
   await page.screenshot({path:`/workspace/artifacts/operative-official-ez-${cap}-light.png`,animations:'disabled'});
   await dlg.locator('summary').filter({hasText:'Deckung und Genehmigungen'}).click();
@@ -472,7 +527,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  detailRequests.length=0;
  await page.goto(`${origin}/import?decisionId=42`);
  await page.getByText('Historical decision',{exact:true}).waitFor();
- await page.getByText(/FIN –/).waitFor({state:'attached'});
+ await page.locator('#nation-workspace h2').filter({hasText:/^FIN/}).waitFor({state:'attached'});
  assert.deepEqual(detailRequests,['/import/sessions/1']);
  Object.assign(people[2], {
   accommodationRequirement:'UNRESOLVED',
@@ -484,8 +539,9 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.goto(`${origin}/athletes`);
  await personRow.getByText('Unterkunftsbedarf offen',{exact:true}).first().waitFor();
  await personRow.click();
- await personDialog.getByText(/Double shared · Beispiel Partner/).waitFor();
+ await personDialog.getByText('Zimmerpartnerwunsch · Beispiel Partner',{exact:true}).waitFor();
  await personDialog.getByText('Snowboard',{exact:true}).waitFor();
+ await personDialog.locator('summary').filter({hasText:/^Quelle$/}).first().click();
  await personDialog.getByText(/Room List Zeile 12/).waitFor();
  await page.screenshot({path:'/workspace/artifacts/unterkunft-entscheidung-desktop.png',animations:'disabled'});
  await page.setViewportSize({width:780,height:740});
