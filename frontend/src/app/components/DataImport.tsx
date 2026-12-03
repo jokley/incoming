@@ -403,6 +403,7 @@ export function DataImport() {
   },[preview,displayFamily,control,peopleInView,roomsInView,scopedFindings]);
   const accommodationCounts={REQUIRED:0,NO_ROOM:0,NO_DISPO:0,UNRESOLVED:0};
   for (const person of peopleInView) accommodationCounts[person.accommodationRequirement??'REQUIRED']++;
+  const unresolvedPeople = useMemo(() => [...peopleInView].filter(person => person.accommodationRequirement === 'UNRESOLVED'), [peopleInView]);
   const roomDemandLabel=usePreviewRoomDemand(preview,selected?.nnPlanning);
 
   const canEditPreview=importAllowed&&!savingTask&&!loading&&!confirming&&Boolean(selected)&&!['APPROVED','IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status);
@@ -554,10 +555,10 @@ export function DataImport() {
               {preview && sportFilter}
               {selected.status==='IMPORTED'&&<Link className="text-sm font-semibold text-[var(--ops-primary)] underline"
                 to={`/athletes?nation=${encodeURIComponent(selected.nation)}`}>Operative Personen bearbeiten</Link>}
-              {preview?.people.some(person => person.accommodationRequirement === 'UNRESOLVED') &&
+              {unresolvedPeople.length > 0 &&
                 <div className="border-l-2 border-[var(--ops-info)] pl-3 text-sm">
-                  <button type="button" className="ops-import-link text-left" onClick={()=>showPeople(preview.people.filter(p=>p.accommodationRequirement==='UNRESOLVED').map(p=>p.matchKey))}>
-                    {preview.people.filter(p=>p.accommodationRequirement==='UNRESOLVED').length} Personen · Unterkunft offen
+                  <button type="button" className="ops-import-link text-left" onClick={()=>showPeople(unresolvedPeople.map(person=>person.matchKey))}>
+                    {unresolvedPeople.length} {unresolvedPeople.length === 1 ? 'Person' : 'Personen'} · Unterkunft offen
                   </button>
                   <p className="text-xs text-[var(--ops-text-muted)]">Offener Bedarf allein blockiert den Import nicht · bis zur Klärung keine Disposition.</p>
                   {selected.status==='IMPORTED'&&<Link className="ops-import-link" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&status=accommodation-clarification`}>Unterkunft klären</Link>}
