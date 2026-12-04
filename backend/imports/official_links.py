@@ -71,7 +71,7 @@ def source_view(source, family, context):
     for room in source.get('rooms',[]):
         for key in ('person1Key','person2Key'):
             if room.get(key) in aliases:room[key]=aliases[room[key]]
-    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
+    for field in ('accommodationRateOverrides','accommodationRequirementOverrides','operativeAccommodationOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
         if field in source:source[field]={aliases.get(k,k):v for k,v in source[field].items()}
     return source
 

@@ -7,7 +7,7 @@ from test_import_event_identity import events
 from test_event_quota_rules import bind,housing_revision
 from test_safe_reimport import run, review, booking
 from app import app
-from models import db, Athlete, ImportSession, ImportApproval
+from models import db, Athlete, ImportSession, ImportSessionVersion, ImportApproval
 from imports.change_plan import input_fingerprint
 pytestmark=[pytest.mark.explicit_event_ownership,pytest.mark.quota_rule_lifecycle]
 CODES={'SB':'WSC_HP_M_6174','FS':'WSC_HP_M_8171'}
@@ -581,3 +581,69 @@ def test_detail_reuses_same_read_context_without_changing_review(owner, monkeypa
         assert response.json[key] == composed.json[key]
     assert session.current_version.preview_json == saved
     assert db.session.get(type(retained), retained.id) is not None
+
+
+def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(owner):
+    sb, fs = rows('SB'), rows('FS')
+    for row in sb + fs:
+        row['Room_type'] = 'Double alone'
+    upload(owner, 'SB', sb)
+    second = upload(owner, 'FS', fs)
+    current = compose(second, owner).json
+    sid, key = current['id'], sb[0]['Fiscode']
+    client = app.test_client()
+    rate = client.patch(f'/api/import/sessions/{sid}/accommodation-rates/{key}', json={
+        'accommodationRateCategory': 'SPECIAL', 'versionId': current['currentVersionId'],
+        'planDigest': current['preview']['changePlan']['digest']})
+    assert rate.status_code == 200, rate.json
+    corrected = client.patch(f'/api/import/sessions/{sid}/accommodation-requirements/{key}', json={
+        'operativeAccommodation': {'arrivalDate': '2027-03-05'}, 'versionId': rate.json['currentVersionId'],
+        'planDigest': rate.json['preview']['changePlan']['digest']})
+    assert corrected.status_code == 200, corrected.json
+    before = corrected.json['preview']
+    source_ids = before['submissionSources'].values()
+    sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
+    repeated = compose({'session': corrected.json}, owner)
+    assert repeated.status_code == 200, repeated.json
+    after = repeated.json['preview']
+    for field in ('accommodationRateOverrides', 'operativeAccommodationOverrides'):
+        assert key in before[field] and after[field] == before[field]
+    person = next(p for p in after['people'] if p['matchKey'] == key)
+    assert person['accommodationRateCategory'] == 'SPECIAL'
+    from email.utils import parsedate_to_datetime
+    assert parsedate_to_datetime(person['arrivalDate']).date().isoformat() == '2027-03-05'
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
+    assert Athlete.query.count() == 0
+
+    # A changed source digest must not silently replay the former draft command.
+    fs[0]['Departure_date'] = '23.03.2027'
+    changed = upload(owner, 'FS', fs)
+    fresh = compose(changed, owner)
+    assert fresh.status_code == 200, fresh.json
+    for field in ('accommodationRateOverrides', 'operativeAccommodationOverrides'):
+        assert key not in fresh.json['preview'].get(field, {})
+    assert Athlete.query.count() == 0
+
+
+@pytest.mark.parametrize('nation,field,new_value', [('SUI', 'Function', 'NSA Professional'), ('NZL', 'Arrival_date', '06.03.2027')])
+def test_joint_conflict_reports_actual_source_values_without_unsafe_merge(owner, nation, field, new_value):
+    sb, fs = rows('SB'), shared_fs()
+    for row in sb + fs:
+        row['Nationcode'] = nation
+    if field == 'Function':
+        sb[0]['Function'] = fs[0]['Function'] = 'NSA Coach'
+        sb[0]['Fiscode'] = fs[0]['Fiscode'] = None
+    fs[0][field] = new_value
+    upload(owner, 'SB', sb)
+    second = upload(owner, 'FS', fs)
+    failed = compose(second, owner)
+    assert failed.status_code == 409, failed.json
+    assert failed.json['error'] == 'IMPORT_SHARED_PERSON_CONFLICT'
+    details = failed.json['details']
+    assert details['personName'] == 'SyntheticSB0 Partial'
+    actual_field = {'Function': 'function', 'Arrival_date': 'arrivalDate'}[field]
+    assert actual_field in details['fields']
+    sources = {s['family']: s for s in details['sources']}
+    assert set(sources) == {'Snowboard', 'Freestyle'}
+    assert sources['Snowboard']['values'][actual_field] != sources['Freestyle']['values'][actual_field]
+    assert details['nextAction'] and Athlete.query.count() == 0

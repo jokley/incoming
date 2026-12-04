@@ -3481,7 +3481,12 @@ def recheck_import_session(session_id):
             previous = load_version_preview(session.current_version)
             if (previous.get('submissionSources') == composed['submissionSources']
                     and previous.get('submissionSourceDigests') == composed['submissionSourceDigests']):
-                composed['accommodationRequirementOverrides'].update(previous.get('accommodationRequirementOverrides', {}))
+                # A recheck of precisely the same source versions must not discard
+                # staged corrections. Recalculation still validates each command
+                # against the current operational state and original evidence.
+                for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
+                              'operativeAccommodationOverrides'):
+                    composed[field].update(previous.get(field, {}))
         source_version=versions[0]
     if data.get('sourceVersionId') is not None:
         from imports.workflow import submission_heads

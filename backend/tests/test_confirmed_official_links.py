@@ -995,14 +995,14 @@ def test_explicit_shared_stay_deferral_imports_one_person_without_fabricating_da
     assert Athlete.query.count() == 1
 
 
-def fra_style_workbooks(owner, room_type):
+def fra_style_workbooks(owner, room_type, nation='FRA'):
     """Two synthetic officials, explicitly linked across sports."""
     def source(part, wish):
         people = []
         for i in range(2):
             person = staff(part, wish)[0]
-            person.update(Firstname=f'Synthetic{i}', Nationcode='FRA')
-            person['Competitorid/Staff ID'] = f'fra-{part}-{i}'
+            person.update(Firstname=f'Synthetic{i}', Nationcode=nation)
+            person['Competitorid/Staff ID'] = f'{nation.lower()}-{part}-{i}'
             people.append(person)
         return people
 
@@ -1019,8 +1019,10 @@ def fra_style_workbooks(owner, room_type):
 
 
 @pytest.mark.parametrize('room_type', ['Single', 'Double alone'])
-def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimport(owner, room_type):
-    fs, sb, snowboard, workbooks = fra_style_workbooks(owner, room_type)
+@pytest.mark.parametrize('nation', ['FRA', 'SUI', 'NZL', 'AUS'])
+def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimport(owner, room_type, nation):
+    # Synthetic cross-nation cases, not the live review versions.
+    fs, sb, snowboard, workbooks = fra_style_workbooks(owner, room_type, nation)
     source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs, sb)]
     sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
     joint = compose(sb, owner)
@@ -1176,3 +1178,36 @@ def test_fra_saves_reported_stay_when_resolving_legacy_open_person(owner):
         '2027-03-06', '2027-03-21', 'NO_ROOM')
     assert RoomBooking.query.count() == 0
     assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
+
+
+def test_aus_october_reference_pair_reports_role_and_stay_conflict(owner):
+    """Historical repository fixture only, not the current AUS review 19."""
+    def upload_reference(name):
+        source = json.loads((Path(__file__).parent / 'fixtures' / 'real_entries' / f'{name}.json').read_text())
+        files = {}
+        for field, part, filename in [('entries', 'entriesList', 'sourceEntries'), ('rooms', 'roomListDetailed', 'sourceRooms')]:
+            stream = io.BytesIO()
+            pd.DataFrame(source[field]).to_excel(stream, index=False, sheet_name='Data')
+            stream.seek(0)
+            files[part] = (stream, source[filename])
+        return app.test_client().post('/api/import/fis/preview', data={'eventId': str(owner.id), 'createSession': 'true', **files})
+
+    sb = upload_reference('AUS')
+    assert sb.status_code == 200 and len(sb.json['people']) == 58
+    proposal = upload_reference('AUS_FREESTYLE')
+    assert proposal.status_code == 422 and proposal.json['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert len(proposal.json['details']['candidates']) == 21
+    assert confirm(proposal.json).status_code == 201  # Isolated fixture consent, not a live identity decision.
+    fs = upload_reference('AUS_FREESTYLE')
+    assert fs.status_code == 200 and len(fs.json['people']) == 61
+    versions = [int(p.json['session']['currentVersionId']) for p in (sb, fs)]
+    saved = {i: db.session.get(ImportSessionVersion, i).preview_json for i in versions}
+    result = compose(fs.json, owner)
+    assert result.status_code == 409 and result.json['error'] == 'IMPORT_SHARED_PERSON_CONFLICT'
+    details = result.json['details']
+    assert details['personName'] and set(details['fields']) == {'function', 'arrivalDate', 'roomType', 'accommodationRequirement'}
+    values = {s['family']: s['values'] for s in details['sources']}
+    assert values['Freestyle']['function'] == 'NSA Coach' and values['Snowboard']['function'] == 'NSA Professional'
+    assert values['Freestyle']['accommodationRequirement'] == 'REQUIRED' and values['Snowboard']['accommodationRequirement'] == 'NO_ROOM'
+    assert Athlete.query.count() == RoomBooking.query.count() == 0
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in versions} == saved
