@@ -2761,6 +2761,11 @@ def stage_accommodation_requirement(session_id, person_key):
                                for issue in preview.get('sharedAccommodationIssues', [])))
         if requested == 'UNRESOLVED':
             from accommodation_requirements import DEFERABLE_REQUIREMENT_ERRORS
+            from imports.shared_accommodation import requires_stay_clarification
+            if any(requires_stay_clarification(issue) and issue['details'].get('personKey') == person_key
+                   for issue in preview.get('sharedAccommodationIssues', [])):
+                return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
+                               message='Die Aufenthaltsdaten dieser Person widersprechen sich. Bitte zuerst die Daten klären.'), 409
             if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
                     or not (shared_deferral or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS

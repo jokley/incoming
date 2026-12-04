@@ -225,39 +225,65 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False):
         key = person['matchKey']
         rooms = [r for r in source.get('rooms', []) if key in (r.get('person1Key'), r.get('person2Key'))]
-        if any(parse_date(r.get('checkInDate')) != start or parse_date(r.get('checkOutDate')) != end for r in rooms):
-            return False
         paired = [r for r in rooms if r.get('person2Key') or r.get('sharedWithRawName')]
         if not paired:
-            return not person.get('sharedWithName')
-        if len(rooms) != 1 or normalize_string(person.get('roomType')) != 'double shared':
+            return not person.get('sharedWithName') and all(
+                (parse_date(r.get('checkInDate')), parse_date(r.get('checkOutDate'))) == (start, end) for r in rooms)
+        if len(rooms) != len(paired) or len(paired) > 2 or normalize_string(person.get('roomType')) != 'double shared':
             return False
         room = paired[0]
-        if (normalize_string(room.get('roomType')) != 'double shared'
-                or any(room.get(field) and parse_date(room[field]) != expected
-                       for field, expected in (('sharedArrivalSource', start), ('sharedDepartureSource', end)))):
-            return False
         members = [next((p for p in source['people'] if p['matchKey'] == room.get(field)), None)
                    for field in ('person1Key', 'person2Key')]
-        if (not all(members) or members[0]['matchKey'] == members[1]['matchKey']
-                or _match_room_partner(room.get('sharedWithRawName'), person['nationCode'], source['people']) is not members[1]):
+        if not all(members) or members[0]['matchKey'] == members[1]['matchKey']:
             return False
+        people_by_key = {member['matchKey']: member for member in members}
+        periods = {member['matchKey']: (parse_date(member.get('arrivalDate')), parse_date(member.get('departureDate')))
+                   for member in members}
+        if (periods[key] != (start, end) or any(not first or not last or first >= last for first, last in periods.values())
+                or max(first for first, _ in periods.values()) >= min(last for _, last in periods.values())):
+            return False
+        staggered = len(set(periods.values())) > 1
+
+        # A Room List row dates its primary person. Partner dates, when
+        # reported, refer to the partner's own stay, even when it differs.
+        primary_keys = set()
+        for row in paired:
+            primary, partner = row.get('person1Key'), row.get('person2Key')
+            if ({primary, partner} != people_by_key.keys() or primary in primary_keys
+                    or normalize_string(row.get('roomType')) != 'double shared'
+                    or _match_room_partner(row.get('sharedWithRawName'), person['nationCode'], source['people']) is not people_by_key[partner]
+                    or (parse_date(row.get('checkInDate')), parse_date(row.get('checkOutDate'))) != periods[primary]
+                    or any(row.get(field) and parse_date(row[field]) != expected
+                           for field, expected in zip(('sharedArrivalSource', 'sharedDepartureSource'), periods[partner]))):
+                return False
+            primary_keys.add(primary)
+
         for member, other in (members, members[::-1]):
+            member_key = member['matchKey']
             evidence = member.get('entryAccommodationSource') or member
             named = evidence.get('sharedWithName')
             if (member['nationCode'] != person['nationCode']
                     or not (member.get('fisCode') or member.get('competitorId'))
-                    or parse_date(member.get('arrivalDate')) != start or parse_date(member.get('departureDate')) != end
                     or normalize_string(evidence.get('roomType')) != 'double shared'
                     or (named and _match_room_partner(named, person['nationCode'], source['people']) is not other)
-                    or member['matchKey'] in source.get('accommodationRequirementOverrides', {})
-                    or any(r is not room and member['matchKey'] in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
+                    or (staggered and member_key not in primary_keys and not named
+                        and not (room.get('sharedArrivalSource') and room.get('sharedDepartureSource')))
+                    or member_key in source.get('accommodationRequirementOverrides', {})
+                    or any(r not in paired and member_key in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
                 return False
             existing = _find_existing_athlete(member, context.athlete_maps)
-            if existing and not (
+            if existing and staggered:
+                member_start, member_end = periods[member_key]
+                if identical and protected_accommodation(existing, member_start, member_end):
+                    continue
+                if ((existing.arrival_date, existing.departure_date) != periods[member_key]
+                        or not (identical or (importing_remaining and member_key in imported_keys))
+                        or not can_defer_imported_requirement(existing)):
+                    return False
+            elif existing and not (
                     (identical and not existing.room_booking_memberships and not existing.single_room_decision_id
                      and not existing.accommodation_rate_approval_id)
-                    or (importing_remaining and member['matchKey'] in imported_keys and can_defer_imported_requirement(existing))
+                    or (importing_remaining and member_key in imported_keys and can_defer_imported_requirement(existing))
                     or protected_accommodation(existing, start, end)):
                 return False
         return True
@@ -316,7 +342,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 deferred_imported_id = None
                 if (allow_unresolved and conflicts and set(conflicts) <= {'roomType', 'accommodationRequirement'}
                         and {left, right} == {'REQUIRED', 'NO_ROOM'}
-                        and all(source_requirement([p.get('roomType')])[0] == requirement
+                        and all(source_requirement([(p.get('entryAccommodationSource') or p).get('roomType')])[0] == requirement
                                 for p, requirement in ((target, left), (incoming, right)))):
                     strong_identity = linked or any(target.get(key) and target[key] == incoming.get(key)
                                                     for key in ('fisCode', 'competitorId'))
