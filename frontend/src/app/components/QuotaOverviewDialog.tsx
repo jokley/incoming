@@ -99,16 +99,22 @@ function OfficialsOverview({displayFamily,nn,grouped=false,nation,fixed,onPeople
   </div>
   <p className="text-sm" aria-label="EZ-Planungsbedarf">EZ-Planungsbedarf{scoped?' · Gesamt-Nation':''} · Erlaubt: <span title="Reguläre Ansprüche gelten ausschließlich im jeweiligen Event-Group-/Gender-Kontext.">kontextgebunden</span> · Eingeplant: {ez?.available?<PeopleCount count={ez.requested} filter={{nation:nation.nationCode,role:'people',personKeys:ez.allPersonKeys}} onPeople={scoped?undefined:onPeople} label="Angeforderte EZ-Personen anzeigen"/>:'—'} · Offene Entscheidungen: <strong className={ez?.counts.PENDING?'text-[var(--ops-warning)]':'text-[var(--ops-text)]'}>{ez?.available?(ez.counts.PENDING?`+${ez.counts.PENDING}`:'0'):'—'}</strong>{(!ez?.complete||incomplete)&&<span className="ml-2 text-[var(--ops-warning)]">Zuordnung oder Evidenz unvollständig</span>}</p>
   {scoped&&!groups.length&&<p>Keine zugeordneten Officials-/EZ-Kontexte für diese Sportfamilie.</p>}
-  <div className="overflow-x-auto" role="region" tabIndex={0} aria-label="Officials und EZ je Event Group"><table className="w-full text-xs sm:text-sm">
+  <div className="overflow-x-auto rounded-lg border border-[var(--ops-border)]" role="region" tabIndex={0} aria-label="Officials und EZ je Event Group"><table className="w-full min-w-[680px] text-xs sm:text-sm">
    <caption className="sr-only">Kontextgebundene Officials- und EZ-Bewertung</caption>
-   <thead><tr><th rowSpan={2} scope="col" className="p-2 text-left">Event Group / Gender</th><th rowSpan={2} scope="col" className="p-2 text-right">Athleten eingeplant</th><th colSpan={3} scope="colgroup" className="p-2">Officials</th><th colSpan={3} scope="colgroup" className="p-2">EZ-Planungsbedarf</th></tr><tr>{['Limit','Gemeldet','Überschreitung','Limit','Eingeplant','Offene Entscheidungen'].map((label,index)=><th scope="col" key={index} className="p-2 text-right">{label}</th>)}</tr></thead>
-   <tbody>{(grouped?groupImportItems(groups,group=>({area:quotaImportPlacement(group.name,control).area})):[{area:'',items:groups}]).map(section=><Fragment key={section.area}>{grouped&&<tr><th scope="rowgroup" colSpan={8} className="bg-[var(--ops-surface-elevated)] p-2 text-left">{section.area}</th></tr>}{section.items.map(group=>{
+   <thead className="bg-[var(--ops-surface-elevated)]"><tr className="border-b border-[var(--ops-border)]">
+    <th scope="col" className="w-[28%] px-3 py-3 text-left">Event Group / Geschlecht</th>
+    <th scope="col" className="px-3 py-3 text-right">Athleten<span className="block text-xs font-normal text-[var(--ops-text-muted)]">eingeplant</span></th>
+    <th scope="col" className="px-3 py-3 text-right">Officials<span className="block text-xs font-normal text-[var(--ops-text-muted)]">gemeldet / Limit</span></th>
+    <th scope="col" className="px-3 py-3 text-right">Einzelzimmer<span className="block text-xs font-normal text-[var(--ops-text-muted)]">eingeplant / Limit</span></th>
+    <th scope="col" className="px-3 py-3 text-right">EZ offen<span className="block text-xs font-normal text-[var(--ops-text-muted)]">Entscheidungen</span></th>
+   </tr></thead>
+   <tbody>{(grouped?groupImportItems(groups,group=>({area:quotaImportPlacement(group.name,control).area})):[{area:'',items:groups}]).map(section=><Fragment key={section.area}>{grouped&&<tr><th scope="rowgroup" colSpan={5} className="bg-[var(--ops-surface-elevated)] p-2 text-left">{section.area}</th></tr>}{section.items.map(group=>{
     const groupEZ=summaryPreview?singleRoomSummary({...summaryPreview,people:summaryPreview.people.filter(p=>p.singleRoomAllocation?.context?.[1]===group.name),rooms:[]},nation.nationCode):null;
     const officialsDeviations=group.contexts.filter(row=>(row.officialsDeviation??0)>0);
     const officialsKnown=group.contexts.length>0&&group.contexts.every(row=>row.officialsDeviation!=null)&&!incomplete;
     const ezReady=Boolean(groupEZ?.available&&groupEZ.complete&&groupEZ.exemptions.UNKNOWN.count===0&&ez?.complete&&!incomplete);
     return <Fragment key={group.name}>
-    <tr className="border-t border-[var(--ops-divider)]"><th scope="rowgroup" colSpan={8} className="p-2 text-left">{group.name}<span className="ml-2 text-xs font-normal text-[var(--ops-text-muted)]"><PeopleCount count={group.officials} filter={{nation:nation.nationCode,role:'officials',group:group.name}} onPeople={onPeople} label={`Officials ${group.name} anzeigen`}/> eindeutige Officials</span>
+    <tr className="border-t border-[var(--ops-divider)]"><th scope="rowgroup" colSpan={5} className="p-2 text-left">{group.name}<span className="ml-2 text-xs font-normal text-[var(--ops-text-muted)]"><PeopleCount count={group.officials} filter={{nation:nation.nationCode,role:'officials',group:group.name}} onPeople={onPeople} label={`Officials ${group.name} anzeigen`}/> eindeutige Officials</span>
      <span aria-label={`${group.name} · Quotenübersicht`} className="ml-2 inline-flex flex-wrap gap-x-3 text-xs font-normal">
       <span className={officialsDeviations.length||!officialsKnown?'font-semibold text-[var(--ops-warning)]':'text-[var(--ops-text-muted)]'}>Officials-Limit: {officialsDeviations.length?officialsDeviations.map(row=>`${row.gender==='F'?'W':row.gender} +${row.officialsDeviation}`).join(' · '):officialsKnown?'keine Überschreitung':'Prüfung offen'}</span>
       <span className={groupEZ?.counts.PENDING?'font-semibold text-[var(--ops-warning)]':'text-[var(--ops-text-muted)]'}>{groupEZ?.counts.PENDING?`Offene EZ-Entscheidungen: ${groupEZ.counts.PENDING}`:ezReady?'Keine offenen EZ-Entscheidungen':'EZ-Prüfung offen'}</span>
@@ -116,10 +122,16 @@ function OfficialsOverview({displayFamily,nn,grouped=false,nation,fixed,onPeople
     {group.contexts.map(row=><tr key={row.gender}>
      <th scope="row" className="p-2 text-left font-normal" title={`${row.expectedAthletes??row.athletes} für Unterkunft eingeplant; ${row.athletesEntered??row.athletes} FIS-gemeldet`}>{genderName(row.gender)}</th>
      <td className={numberCell}>{row.expectedAthletes??'—'}</td>
-     <td className={numberCell}>{row.officialQuota}</td><td className={numberCell}>{row.registeredOfficials??row.officials}</td><td className={`${numberCell} ${row.officialsDeviation?'text-[var(--ops-warning)]':''}`}>{row.officialsDeviation==null?'—':row.officialsDeviation?`+${row.officialsDeviation}`:0}</td>
-     <td className={numberCell}>{row.singleRoomsAllowed}</td><td className={numberCell}>{row.singleRoomsRequested}</td><td className={`${numberCell} ${row.singleRoomsPending?'font-bold text-[var(--ops-warning)]':''}`}>{row.singleRoomsPending?`+${row.singleRoomsPending}`:0}</td>
+     <td className={numberCell}>
+      <span className="whitespace-nowrap font-semibold">{row.registeredOfficials??row.officials} / {row.officialQuota}</span>
+      <span className={`block text-xs ${row.officialsDeviation==null?'text-[var(--ops-text-muted)]':row.officialsDeviation>0?'font-semibold text-[var(--ops-warning)]':'text-[var(--ops-success)]'}`}>
+       {row.officialsDeviation==null?'Prüfung offen':row.officialsDeviation>0?`+${row.officialsDeviation} über Limit`:'OK'}
+      </span>
+     </td>
+     <td className={numberCell}><span className="whitespace-nowrap">{row.singleRoomsRequested} / {row.singleRoomsAllowed}</span></td>
+     <td className={`${numberCell} ${row.singleRoomsPending?'font-bold text-[var(--ops-warning)]':''}`}>{row.singleRoomsPending?`+${row.singleRoomsPending}`:0}</td>
     </tr>)}
-    <tr><td colSpan={8} className="px-2 pb-2"><details className="text-xs"><summary className="cursor-pointer text-[var(--ops-text-muted)]">{group.name} · Deckung und Genehmigungen</summary>
+    <tr><td colSpan={5} className="px-2 pb-2"><details className="text-xs"><summary className="cursor-pointer rounded-md px-2 py-2 font-semibold text-[var(--ops-primary)] hover:bg-[var(--ops-surface-elevated)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--ops-primary)]">{group.name} · Deckung und Genehmigungen</summary>
      {group.contexts.map(row=><p key={row.gender}>{genderName(row.gender)}: {row.expectedAthletes??row.athletes} für Unterkunft eingeplant · Berechnungsbasis EZ {row.singleRoomOfficialBasis??'—'} · {row.singleRoomsApproved} zusätzlich genehmigt · {row.quotaExemptSingleRooms??0} Ausnahmen{row.nnForecastBlocked?' · Auswahl ungeklärt; normale Basis':''}</p>)}
      {breakdown(groupEZ,group.name)}
     </details></td></tr>
