@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 from datetime import date, datetime
 from models import db, ImportSessionVersion
-from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement, requirement_projection
+from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement, requirement_projection, source_requirement
 from .event_context import ImportValidationError, validate_session_event
 from .read_context import ImportReadContext
 from .change_plan import build_plan, verify_plan, encoded
@@ -316,7 +316,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 deferred_imported_id = None
                 if (allow_unresolved and conflicts and set(conflicts) <= {'roomType', 'accommodationRequirement'}
                         and {left, right} == {'REQUIRED', 'NO_ROOM'}
-                        and {comparable(p, 'roomType') for p in (target, incoming)} == {'double shared', 'no room'}):
+                        and all(source_requirement([p.get('roomType')])[0] == requirement
+                                for p, requirement in ((target, left), (incoming, right)))):
                     strong_identity = linked or any(target.get(key) and target[key] == incoming.get(key)
                                                     for key in ('fisCode', 'competitorId'))
                     agreed_start, agreed_end = parse_date(target.get('arrivalDate')), parse_date(target.get('departureDate'))
