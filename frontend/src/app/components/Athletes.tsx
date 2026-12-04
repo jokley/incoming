@@ -134,6 +134,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const permissions = usePermissions();
   const navigate = useNavigate();
   const [stay, setStay] = useState({ arrivalDate: '', departureDate: '', note: '', exemptReason: '', rate: 'STANDARD' as AccommodationRateCategory, requirement: 'REQUIRED' as AccommodationRequirement, requirementTouched:false, releaseRequirement:false, roomType:'', partner:'' });
+  const [selectedSuggestion, setSelectedSuggestion] = useState<number>();
   const [segmentDraft, setSegmentDraft] = useState<NonNullable<Athlete['operativeStaySegments']> | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -150,6 +151,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     });
     setSaveError(null);
     setSegmentDraft(null);
+    setSelectedSuggestion(undefined);
   }, [athlete, open]);
 
   const [fieldError, setFieldError] = useState<{field: string; message: string}>();
@@ -192,7 +194,26 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const partnerNeedsResolution = editableWish && stay.roomType !== (athlete?.roomType || '')
     && !shared && Boolean(stay.partner.trim());
   const datesChanged = stay.arrivalDate !== (athlete?.arrivalDate || '') || stay.departureDate !== (athlete?.departureDate || '');
-  const invalidStay = datesChanged && !!stay.arrivalDate && !!stay.departureDate && stay.departureDate <= stay.arrivalDate;
+  const expectedStayDates = {arrivalDate: athlete?.arrivalDate || null, departureDate: athlete?.departureDate || null};
+  const sourceSelected = selectedSuggestion !== undefined;
+  const requiresStayDates = sourceSelected && stay.requirement === 'REQUIRED';
+  const dateError = (value: string) => {
+    if (!value) return requiresStayDates ? 'Für die Unterkunft wird dieses Datum benötigt.' : undefined;
+    if (!sourceSelected) return undefined;
+    const parsed = new Date(`${value}T00:00:00Z`);
+    return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value
+      ? 'Bitte ein gültiges Datum eingeben.' : undefined;
+  };
+  const arrivalError = dateError(stay.arrivalDate);
+  const departureError = dateError(stay.departureDate) ?? ((datesChanged || sourceSelected)
+    && stay.arrivalDate && stay.departureDate && stay.departureDate <= stay.arrivalDate
+    ? 'Die Abreise muss nach der Anreise liegen.' : undefined);
+  const invalidStay = Boolean(arrivalError || departureError);
+  const retainedDateHint = (field: 'arrivalDate' | 'departureDate') => {
+    const sourceDate = selectedSuggestion === undefined ? undefined : reportedRequests?.[selectedSuggestion]?.[field]?.slice(0, 10);
+    if (sourceDate && expectedStayDates[field] && stay[field] === expectedStayDates[field] && sourceDate !== stay[field])
+      return 'Das gespeicherte operative Datum bleibt erhalten.';
+  };
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
   const dirty = stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
     || stay.rate !== (athlete?.accommodationRateCategory || 'STANDARD');
@@ -228,6 +249,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
       const updated = await api.updateAthlete(athlete.id, segmentDraft !== null ? {
         operativeStaySegments: segmentDraft, expectedStaySegments: savedSegments,
       } : {
+        ...(sourceSelected && datesChanged ? {expectedStayDates} : {}),
         ...(stay.arrivalDate !== (athlete.arrivalDate || '') ? {arrivalDate: stay.arrivalDate || null} : {}),
         ...(stay.departureDate !== (athlete.departureDate || '') ? {departureDate: stay.departureDate || null} : {}),
         ...(stay.note !== (athlete.internalNote || '') ? {internalNote: stay.note || null} : {}),
@@ -273,13 +295,24 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogContent dividers sx={{ p: { xs: 2, sm: 3 }, bgcolor: 'background.default' }}>
       <Stack spacing={2.5}>
         <DialogSection icon={<Building2 size={18} />} title="Unterkunft" subtitle="Zimmerzuweisungen werden in der Disposition bearbeitet.">
-          <FisAccommodationRequests requests={reportedRequests} operative={athlete} actionLabel="Zimmerwunsch übernehmen"
+          <FisAccommodationRequests requests={reportedRequests} operative={athlete} actionLabel="Zimmerwunsch übernehmen" selected={selectedSuggestion}
             disabled={request => saving || booked || usesSegments || !request.roomType}
-            onSelect={permissions.canEdit ? request => {
+            onSelect={permissions.canEdit ? (request, index) => {
               const noRoom = request.roomType?.trim().toLowerCase() === 'no room';
+              const prior = selectedSuggestion === undefined ? undefined : reportedRequests?.[selectedSuggestion];
+              setSelectedSuggestion(index);
+              setFieldError(undefined);
+              setSaveError(null);
               setStay(current => {
+                const sourceDate = (field: 'arrivalDate' | 'departureDate') => {
+                  const value = request[field]?.slice(0, 10) || '';
+                  if (expectedStayDates[field]) return current[field];
+                  return !current[field] || current[field] === prior?.[field]?.slice(0, 10)
+                    ? value : current[field];
+                };
                 const canCopyRoom = isOperativeRoomType(request.roomType) || request.roomType === current.roomType;
                 return {...current, requirement: noRoom ? 'NO_ROOM' : 'REQUIRED',
+                  arrivalDate: sourceDate('arrivalDate'), departureDate: sourceDate('departureDate'),
                   roomType: noRoom ? '' : canCopyRoom ? request.roomType || '' : current.roomType,
                   partner: current.partner || (!noRoom && canCopyRoom && /shared/i.test(request.roomType ?? '') ? request.partner || '' : ''),
                   requirementTouched: true, releaseRequirement: false};
@@ -295,14 +328,15 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Anreise" value={stay.arrivalDate}
               onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, arrivalDate: event.target.value }));}}
               disabled={!permissions.canEdit || saving || booked}
-              error={fieldError?.field === 'arrivalDate'} helperText={fieldError?.field === 'arrivalDate' ? fieldError.message : booked ? 'Für diese Person besteht bereits eine Buchung.' : undefined}
+              error={Boolean(arrivalError || fieldError?.field === 'arrivalDate')}
+              helperText={arrivalError ?? (fieldError?.field === 'arrivalDate' ? fieldError.message : booked ? 'Für diese Person besteht bereits eine Buchung.' : retainedDateHint('arrivalDate'))}
               slotProps={{ inputLabel: { shrink: true } }} />
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="arrivalDate"/>
             </div>
             <div className="flex items-center gap-1.5"><TextField fullWidth type="date" size="small" label="Abreise" value={stay.departureDate}
               onChange={event => {setFieldError(undefined); setStay(current => ({ ...current, departureDate: event.target.value }));}}
-              disabled={!permissions.canEdit || saving || booked} error={invalidStay || fieldError?.field === 'departureDate'}
-              helperText={invalidStay ? 'Die Abreise muss nach der Anreise liegen.' : fieldError?.field === 'departureDate' ? fieldError.message : undefined}
+              disabled={!permissions.canEdit || saving || booked} error={Boolean(departureError || fieldError?.field === 'departureDate')}
+              helperText={departureError ?? (fieldError?.field === 'departureDate' ? fieldError.message : retainedDateHint('departureDate'))}
               slotProps={{ inputLabel: { shrink: true } }} />
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="departureDate"/>
             </div>

@@ -1127,3 +1127,52 @@ def test_fra_partner_deferral_keeps_same_person_stay_conflict_blocking(owner):
     })
     assert response.status_code == 409 and response.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
     assert review({'session':joint.json},owner).status_code == 409
+
+
+def test_fra_saves_reported_stay_when_resolving_legacy_open_person(owner):
+    fs, sb, _, _ = staggered_fra_pair(owner)
+    joint = compose(sb, owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    run({'session': joint.json}, owner)
+    first, second = Athlete.query.order_by(Athlete.firstname).all()
+    # Existing drafts can have open operative dates from explicit shared deferral.
+    for person in (first, second):
+        person.arrival_date = person.departure_date = None
+    db.session.commit()
+    source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs, sb)]
+    sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
+    client = app.test_client()
+    expected = {'arrivalDate': None, 'departureDate': None}
+    endpoint = f'/api/athletes/{second.id}'
+    details = client.get(endpoint).json
+    wish = next(row for row in details['reportedAccommodationRequests'] if row['family'] == 'Freestyle')
+    command = {'expectedStayDates': expected, 'accommodationRequirement': 'REQUIRED',
+               'roomType': wish['roomType'], 'sharedWithName': wish['partner'],
+               'arrivalDate': wish['arrivalDate'], 'departureDate': wish['departureDate']}
+    bad = client.patch(endpoint, json={**command, 'departureDate': wish['arrivalDate']})
+    assert bad.status_code == 400 and bad.json['field'] == 'departureDate'
+    assert db.session.get(Athlete, second.id).accommodation_requirement == 'UNRESOLVED'
+
+    saved = client.patch(endpoint, json=command)
+    assert saved.status_code == 200, saved.json
+    reopened = client.get(endpoint).json
+    assert (reopened['arrivalDate'], reopened['departureDate'], reopened['accommodationRequirement']) == (
+        '2027-03-12', '2027-03-22', 'REQUIRED')
+    assert reopened['sharedWithName'] == 'Synthetic0 Official'
+    assert db.session.get(Athlete, first.id).accommodation_requirement == 'UNRESOLVED'
+    assert RoomBooking.query.count() == 0
+
+    stale = client.patch(endpoint, json={**command, 'arrivalDate': '2027-03-11'})
+    assert stale.status_code == 409 and stale.json['field'] == 'arrivalDate'
+    assert client.get(endpoint).json['arrivalDate'] == '2027-03-12'
+
+    other = f'/api/athletes/{first.id}'
+    no_room = next(row for row in client.get(other).json['reportedAccommodationRequests'] if row['family'] == 'Snowboard')
+    saved = client.patch(other, json={'accommodationRequirement':'NO_ROOM', 'expectedStayDates':expected,
+                                        'arrivalDate':no_room['arrivalDate'], 'departureDate':no_room['departureDate']})
+    assert saved.status_code == 200, saved.json
+    reopened = client.get(other).json
+    assert (reopened['arrivalDate'], reopened['departureDate'], reopened['accommodationRequirement']) == (
+        '2027-03-06', '2027-03-21', 'NO_ROOM')
+    assert RoomBooking.query.count() == 0
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
