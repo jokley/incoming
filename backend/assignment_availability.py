@@ -39,7 +39,11 @@ def inventory_guard(inventories, bookings, start, end):
 
 def is_standard_multibed_room(capacity, name, layout):
     from app import _room_type_label
-    return 3 <= capacity <= 4 and not layout and _room_type_label(name) != 'appartment'
+    if layout or not 2 <= capacity <= 4:
+        return False
+    room_kind = _room_type_label(name)
+    # A 3BZ/4BZ designation describes the room, even when it is offered as a DZ.
+    return room_kind == 'multi' or (capacity >= 3 and room_kind != 'appartment')
 
 
 def shared_room_use(room_type, single_status):
@@ -202,10 +206,10 @@ def project(planning, needs, population_ids, loaded=None):
         if slot['capacity'] == 2:
             allowed.append('appartment')
         slot_kind = _room_type_label(slot['roomTypeName'])
-        larger_room = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
-        if larger_room and not shared_use(ids, start, end):
+        shared_multibed = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
+        if shared_multibed and not shared_use(ids, start, end):
             return 'Zimmer passt nicht zur gewünschten Einzelnutzung.'
-        if not larger_room and slot_kind not in allowed:
+        if not shared_multibed and slot_kind not in allowed:
             return 'Zimmer passt nicht zum Zimmerwunsch.'
         key = (hotel['hotelId'], slot['roomTypeId'])
         rows = booking_index.get(key, []) + extra

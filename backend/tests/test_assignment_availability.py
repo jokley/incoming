@@ -304,11 +304,13 @@ def test_multibed_does_not_silently_replace_approved_single_use(state):
     assert RoomBooking.query.count() == 0
 
 
-@pytest.mark.parametrize('capacity,count', [(3,1),(3,2),(3,3),(4,1),(4,2),(4,3),(4,4)])
-def test_multibed_availability_matches_booking(state, capacity, count):
+@pytest.mark.parametrize('label,capacity,count', [
+    (3,2,2),(4,2,2),(3,3,1),(3,3,2),(3,3,3),(4,4,1),(4,4,2),(4,4,3),(4,4,4),
+])
+def test_multibed_availability_matches_booking(state, label, capacity, count):
     from app import _inventory_room_number
     client, people, hotel, room_type = state
-    room_type.name, room_type.max_persons = f'{capacity}BZ / DU', capacity
+    room_type.name, room_type.max_persons = f'{label}BZ / DU', capacity
     people.extend(Athlete(event_id=people[0].event_id, firstname=str(i), lastname='Extra',
         nation_code='AUT', arrival_date=date(2027,3,14), departure_date=date(2027,3,27))
         for i in range(2))
@@ -337,6 +339,43 @@ def test_multibed_availability_matches_booking(state, capacity, count):
     else:
         assert join['status'] == 'valid'
         assert added.status_code == 201 and len(RoomBooking.query.one().occupants) == count + 1
+
+
+@pytest.mark.parametrize('label', [3, 4])
+@pytest.mark.parametrize('blocked_by', ['contingent', 'single_use'])
+def test_configured_multibed_double_retains_date_and_single_use_guards(state, label, blocked_by):
+    from app import _inventory_room_number
+    from test_accommodation_segments import snapshot
+    client, people, _, room_type = state
+    room_type.name, room_type.max_persons = f'{label}BZ / DU', 2
+    for person in people:
+        person.room_type = 'Double shared'
+    inventory = HotelRoomInventory.query.one()
+    inventory.room_count = 1
+    room = _inventory_room_number(inventory.id, 1)
+    if blocked_by == 'contingent':
+        inventory.available_from = date(2027,3,15)
+        db.session.commit()
+        command = data(state,14,27,room=room,athleteIds=[str(person.id) for person in people[:2]])
+        client.application.add_url_rule('/api/assignments/availability',view_func=routes.get_assignment_availability,methods=['POST'])
+        need = {'key':'pair', **{key:command[key] for key in ('athleteIds','checkInDate','checkOutDate')}}
+        preview = client.post('/api/assignments/availability',json={'needs':[need]})
+        assert all(row['status'] == 'blocked' and 'Kontingent' in row['messages'][0]
+                   for row in preview.json['targets']['pair'])
+        response = client.post('/api/assignments/segments',json=command)
+        assert response.status_code == 400 and response.json['reasonCode'] == 'NO_KONTINGENT'
+        assert RoomBooking.query.count() == 0
+    else:
+        db.session.commit()
+        booking = add(state,14,27,room=room)['booking']
+        db.session.get(RoomBooking,int(booking['id'])).counts_as_single = True
+        db.session.commit()
+        before = snapshot()
+        target = next(row for row in projection(state,(1,))['targets']['1'] if row['slotId'] == f"booking:{booking['id']}")
+        assert target['status'] == 'warning' and 'EZ-Nutzung' in target['messages'][0]
+        response = client.post(path(people[1]),json=data(state,14,27,joinBookingId=booking['id']))
+        assert response.status_code == 400 and response.json['reasonCode'] == 'ROOM_SINGLE_USE'
+        assert snapshot() == before
 
 
 def test_zero_inventory_never_offers_assignment(state):

@@ -1112,12 +1112,14 @@ def _calculate_unit_validation(unit, slot, existing_bookings):
         blocking_messages.append('Zimmer passt nicht für Apartment-Einheit')
 
     from assignment_availability import is_standard_multibed_room, shared_room_use
-    larger_room = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
-    if larger_room and (occupant_count > slot['capacity'] or not all(
+    shared_multibed = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
+    if shared_multibed and occupant_count > slot['capacity']:
+        blocking_messages.append(f"Nur {slot['capacity']} Plätze verfügbar")
+    if shared_multibed and not all(
             shared_room_use(person.get('roomType') or unit['roomType'], person.get('single_room_status'))
-            for person in unit['occupants'])):
-        blocking_messages.append('Mehrbettzimmer passt nicht zur gewünschten Belegung')
-    if not larger_room and unit_room_type and slot_room_type and slot_room_type not in allowed_room_type_labels and not (unit_room_type == 'appartment' and slot_room_type == 'appartment'):
+            for person in unit['occupants']):
+        blocking_messages.append('Zimmer passt nicht zur gewünschten Einzelnutzung')
+    if not shared_multibed and unit_room_type and slot_room_type and slot_room_type not in allowed_room_type_labels and not (unit_room_type == 'appartment' and slot_room_type == 'appartment'):
         blocking_messages.append(f'{unit["roomType"]} passt nicht auf {slot["roomTypeName"]}')
 
     if not slot['dateCoverage']['coversRequestedRange']:
