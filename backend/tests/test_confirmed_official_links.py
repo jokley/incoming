@@ -1324,7 +1324,6 @@ def test_aus_november_original_sources(owner, monkeypatch):
     assert repeated.status_code == 200 and repeated.json['knownFiles'], repeated.json
     result = compose(repeated.json, owner)
     assert result.status_code == 200 and not result.json['preview']['errors'], result.json.get('error')
-    approve_fixture_quota(result.json)
     imported = run({'session': result.json}, owner)
     assert imported['summary']['peopleCreated'] == 0
     assert {p.id for p in Athlete.query.all()} == person_ids
