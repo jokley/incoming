@@ -3849,6 +3849,15 @@ def _update_athlete_operations(athlete, data):
         from accommodation_requirements import ensure_no_bookings
         lock_accommodation_writes()
         db.session.refresh(athlete)
+        if 'expectedStayDates' in data:
+            expected = data['expectedStayDates']
+            if not isinstance(expected, dict) or set(expected) != date_fields.keys():
+                return jsonify(message='Bitte den Aufenthalt erneut öffnen.', field='arrivalDate'), 400
+            for field, attr in date_fields.items():
+                current = getattr(athlete, attr)
+                if expected[field] != (current.isoformat() if current else None):
+                    return jsonify(error='STALE_OPERATIVE_STAY', field=field,
+                                   message='Der Aufenthalt wurde inzwischen geändert. Bitte das Detail erneut öffnen.'), 409
         g.audit_snapshot = athlete.to_dict()
         if athlete.operative_stay_segments and (restore_source or {*room_fields, *date_fields}.intersection(data)
                 or data.get('accommodationRequirement', athlete.accommodation_requirement) != athlete.accommodation_requirement):

@@ -297,7 +297,7 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
 });
 
 
-test('automatic person selection is shared by athlete and Officials quota views without NN editing',async t=>{
+async function mockPersonSelection(t: import('node:test').TestContext, checkSourceDates = false) {
  const root=fileURLToPath(new URL('../',import.meta.url));
  const vite=await createServer({root,configFile:`${root}vite.config.ts`,envFile:false,base:'/',cacheDir:await mkdtemp(`${tmpdir()}/incoming-nn-browser-`),define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')},server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
  t.after(()=>vite.close());await vite.listen();
@@ -383,6 +383,11 @@ test('automatic person selection is shared by athlete and Officials quota views 
   if(path==='/athletes/3' && req.method()==='PATCH'){
    const payload=req.postDataJSON();
    assert.equal(payload.accommodationRequirement,'REQUIRED');
+   if(checkSourceDates){
+    assert.deepEqual(payload.expectedStayDates,{arrivalDate:null,departureDate:null});
+    assert.equal(payload.arrivalDate,'2027-03-12');
+    assert.equal(payload.departureDate,'2027-03-22');
+   }
    if(payload.roomType==='Double shared' && !guidedRetry){
     guidedRetry=true;
     return route.fulfill({status:409,json:{message:'Speichern fehlgeschlagen – erneut versuchen.'}});
@@ -390,12 +395,87 @@ test('automatic person selection is shared by athlete and Officials quota views 
    Object.assign(people[2], payload);
    return route.fulfill({json:people[2]});
   }
+  if(path==='/athletes/4' && req.method()==='GET') return route.fulfill({json:people[3]});
   if(path==='/athletes/4' && req.method()==='PATCH'){
-   Object.assign(people[3], req.postDataJSON());
+   const payload=req.postDataJSON();
+   assert.equal(payload.accommodationRequirement,'NO_ROOM');
+   if(checkSourceDates){
+    assert.equal(payload.arrivalDate,'2027-03-06');
+    assert.equal(payload.departureDate,'2027-03-21');
+   }
+   Object.assign(people[3], payload);
    return route.fulfill({json:people[3]});
   }
   await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
  });
+ return {page, origin, people, preview, session, project, writes, errors, detailRequests, finishRejectedPatch, getListRequests: () => listRequests, getHistoryRequests: () => historyRequests};
+}
+
+test('athlete FIS proposals populate and save missing operative dates',async t=>{
+ const {page, origin, people, errors}=await mockPersonSelection(t,true);
+ const personRow=page.getByRole('row').filter({hasText:'Athlete2 Synthetic'});
+ const personDialog=page.getByRole('dialog');
+ Object.assign(people[2], {
+  accommodationRequirement:'UNRESOLVED',
+  reportedAccommodationRequests:[{family:'Freestyle',version:1,entryRow:17,roomType:'Double shared',
+    partner:'Beispiel Partner',arrivalDate:'2027-03-12',departureDate:'2027-03-22',roomRows:[12]},
+  {family:'Snowboard',version:2,entryRow:39,roomType:'No room',arrivalDate:'2027-03-12',departureDate:'2027-03-22',roomRows:[]}],
+ });
+ Object.assign(people[3], {accommodationRequirement:'UNRESOLVED',
+  reportedAccommodationRequests:[{family:'Snowboard',version:2,roomType:'No room',arrivalDate:'2027-03-06',departureDate:'2027-03-21',roomRows:[]}]});
+ await page.goto(`${origin}/athletes`);
+ await personRow.getByText('Unterkunftsbedarf offen',{exact:true}).first().waitFor();
+ await personRow.click();
+ await personDialog.getByText('Zimmerpartnerwunsch · Beispiel Partner',{exact:true}).waitFor();
+ await personDialog.getByText('Snowboard',{exact:true}).waitFor();
+ await personDialog.locator('summary').filter({hasText:/^Quelle$/}).first().click();
+ await personDialog.getByText(/Room List Zeile 12/).waitFor();
+ await page.screenshot({path:'/workspace/artifacts/unterkunft-entscheidung-desktop.png',animations:'disabled'});
+ await page.setViewportSize({width:780,height:740});
+ await page.screenshot({path:'/workspace/artifacts/unterkunft-entscheidung-kompakt.png',animations:'disabled'});
+ const noDispo = personDialog.getByRole('checkbox',{name:'Nicht disponieren (No Dispo)'});
+ assert.equal(await noDispo.isChecked(),false);
+ assert.equal(await noDispo.isDisabled(),true);
+ await personDialog.getByRole('button',{name:'Zimmerwunsch übernehmen'}).first().click();
+ assert.equal(await personDialog.getByLabel('Anreise',{exact:true}).inputValue(),'2027-03-12');
+ assert.equal(await personDialog.getByLabel('Abreise',{exact:true}).inputValue(),'2027-03-22');
+ await personDialog.getByLabel('Abreise',{exact:true}).fill('2027-03-11');
+ await personDialog.getByText('Die Abreise muss nach der Anreise liegen.').waitFor();
+ assert.equal(await personDialog.getByRole('button',{name:'Speichern & weiter'}).isDisabled(),true);
+ await personDialog.getByLabel('Abreise',{exact:true}).fill('2027-03-22');
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'Beispiel Partner');
+ await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
+ await personDialog.getByText('Speichern fehlgeschlagen – erneut versuchen.').waitFor();
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'Beispiel Partner');
+ await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
+ await personDialog.getByText(/Athlete3 Synthetic/).waitFor();
+ await personDialog.getByRole('button',{name:'Zimmerwunsch übernehmen'}).click();
+ assert.equal(await personDialog.getByLabel('Anreise',{exact:true}).inputValue(),'2027-03-06');
+ assert.equal(await personDialog.getByLabel('Abreise',{exact:true}).inputValue(),'2027-03-21');
+ await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
+ await page.getByRole('status').filter({hasText:'alle Unterkunftsklärungen abgeschlossen'}).waitFor();
+ await personRow.click();
+ assert.equal(await personDialog.getByLabel('Anreise',{exact:true}).inputValue(),'2027-03-12');
+ assert.equal(await personDialog.getByLabel('Abreise',{exact:true}).inputValue(),'2027-03-22');
+ await personDialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
+ Object.assign(people[2], {accommodationRequirement:'NO_DISPO', accommodationDecisionLabel:'Nicht disponieren',
+   hasFisAccommodationDeviation:true, assignment:{hasAssignment:true}});
+ Object.assign(people[3], {accommodationDecisionLabel:'Abweichung FIS', hasFisAccommodationDeviation:true, nationCode:'ITA'});
+ Object.assign(people[4], {accommodationRequirement:'NO_DISPO', accommodationDecisionLabel:'Nicht disponieren',
+   hasFisAccommodationDeviation:false});
+ await page.goto(`${origin}/athletes?nation=FIN&status=fis-deviation`);
+ await page.getByRole('button',{name:'Abweichung FIS 1',exact:true}).waitFor();
+ assert.equal(await page.locator('tbody tr').count(),1);
+ await personRow.getByText('Nicht disponieren',{exact:true}).waitFor();
+ await personRow.getByText('Bestehende Buchung bleibt erhalten.',{exact:true}).waitFor();
+ await personRow.click();
+ await personDialog.getByText('Bestehende Buchung bleibt erhalten.',{exact:true}).waitFor();
+
+ assert.deepEqual(errors,[]);
+});
+
+test('automatic person selection is shared by athlete and Officials quota views without NN editing',async t=>{
+ const {page, origin, people, preview, session, project, writes, errors, detailRequests, finishRejectedPatch, getListRequests, getHistoryRequests}=await mockPersonSelection(t);
  preview.rooms=[
   {rowNumber:2,sourceRowKey:'mixed',person1Key:'p0',person1Name:'Champion Synthetic',person2Key:'p4',person2Name:'Athlete4 Synthetic',roomType:'Double shared'},
   {rowNumber:3,sourceRowKey:'deferred',person1Key:'p5',person1Name:'Athlete5 Synthetic',person2Key:'p6',person2Name:'Athlete6 Synthetic',roomType:'Double shared'},
@@ -407,7 +487,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await area('Übersicht').click();
  const history=page.getByRole('region',{name:'Übersicht',exact:true}).locator('summary').filter({hasText:/^Historie/});
  await history.waitFor();
- assert.equal(historyRequests,0);
+ assert.equal(getHistoryRequests(),0);
  await history.click();
  await page.locator('summary').filter({hasText:'Historischer Eintrag'}).waitFor();
  const auditGroup=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Meldung 2-mal erneut geprüft'})}).last();
@@ -419,7 +499,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
   await item.getByText(`Ereignis ${id} · RECHECKED · Versions-ID —`,{exact:true}).waitFor();
   await item.locator('pre').getByText(evidence,{exact:true}).waitFor();
  }
- assert.equal(historyRequests,1);
+ assert.equal(getHistoryRequests(),1);
  await history.click();
  const openPeople=async()=>{await area('Import').click();await page.getByRole('button',{name:/^Personen/}).first().click();await page.getByRole('dialog',{name:'Personen der Importvorschau'}).waitFor();};
  await openPeople();let list=page.getByRole('dialog',{name:'Personen der Importvorschau'});
@@ -488,7 +568,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  assert.deepEqual(writes,[]);
  await openPeople();
  list=page.getByRole('dialog',{name:'Personen der Importvorschau'});
- const beforeSaveListRequests=listRequests;
+ const beforeSaveListRequests=getListRequests();
  const openImportPerson = async (name: string) => {
   await list.getByRole('button',{name:`Importdetails ${name}`}).click();
   const editor=page.getByRole('dialog',{name,exact:true});
@@ -536,8 +616,8 @@ test('automatic person selection is shared by athlete and Officials quota views 
  assert.equal(people[5].accommodationRequirement,'REQUIRED');
  await importDetail.getByRole('button',{name:'Schließen',exact:true}).click();
  assert.equal(await list.getByRole('button',{name:/^Importdetails/}).count(),9);
- assert.equal(listRequests,beforeSaveListRequests);
- assert.equal(historyRequests,1);
+ assert.equal(getListRequests(),beforeSaveListRequests);
+ assert.equal(getHistoryRequests(),1);
  assert.deepEqual(writes,[...Array(2).fill('/import/sessions/1/accommodation-requirements/p2'),...Array(2).fill('/import/sessions/1/accommodation-requirements/p5')]);
  await page.keyboard.press('Escape');
  preview.planStale=true;
@@ -631,7 +711,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await openPeople();
  const counts=list.getByLabel('Unterkunftsbedarf der Anzeige');
  assert.match(await counts.innerText(),/31 Personen · 31 Unterkunft benötigt · 0 No Room · 0 No Dispo · 0 ungeklärt/);
- const beforeDisplayReads=[listRequests,detailRequests.length];
+ const beforeDisplayReads=[getListRequests(),detailRequests.length];
  assert.equal(await list.getByRole('button',{name:/^Importdetails/}).count(),25);
  await list.getByRole('navigation',{name:'Seiten der Personenliste'}).getByRole('button',{name:'Weiter'}).click();
  assert.equal(await list.getByRole('button',{name:/^Importdetails/}).count(),6);
@@ -654,7 +734,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await list.waitFor({state:'hidden'});
  }
  assert.equal(writes.length,writesBeforeView);
- assert.deepEqual([listRequests,detailRequests.length],beforeDisplayReads);
+ assert.deepEqual([getListRequests(),detailRequests.length],beforeDisplayReads);
  assert.equal(await page.getByRole('button',{name:'Nationsentwurf öffnen',exact:true}).count(),0);
 
  // An outdated composition stays visible without a navigation-triggered POST.
