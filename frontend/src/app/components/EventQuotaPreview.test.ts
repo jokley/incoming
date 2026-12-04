@@ -11,6 +11,16 @@ before(async()=>{
   const mod=await server.ssrLoadModule('/src/app/components/DataImport.tsx');Preview=mod.PreviewCard;rows=mod.athleteQuotaRows;nationReviewSelection=mod.nationReviewSelection;PrimaryAction=mod.SessionPrimaryAction;Queue=(await server.ssrLoadModule('/src/app/components/ImportQueue.tsx')).ImportQueue;
 });
 after(async()=>{await server?.close()});
+test('the import route and quota dialog have distinct component exports', async () => {
+  const importPage = await server.ssrLoadModule('/src/app/components/DataImport.tsx');
+  const quota = await server.ssrLoadModule('/src/app/components/QuotaOverviewDialog.tsx');
+  assert.equal(typeof importPage.DataImport, 'function');
+  assert.equal(typeof quota.QuotaOverviewDialog, 'function');
+  assert.equal(typeof quota.QuotaOverviewContent, 'function');
+  assert.equal(typeof quota.AthleteQuotaPreviewStatus, 'function');
+  assert.equal(quota.DataImport, undefined);
+});
+
 const check={topLevelDiscipline:'Snowboard',athleteQuotaUsed:40,athleteQuotaLimit:36,athleteGenderUsed:{M:21,F:19},athleteGenderLimit:20,athleteQuotaStatus:'EXCEEDED',decisionStatus:'PENDING',approvedExtent:{total:2,M:1,F:0},uncoveredExtent:{total:2,M:0,F:0}};
 const preview={people:[],rooms:[],errors:[],warnings:[],quotaChecks:[],athleteQuotaChecks:[check],dispositionAnalysis:{changes:[]}};
 test('four responsive preview tiles show actual family data and open decisions',()=>{
