@@ -1031,6 +1031,8 @@ def _room_type_label(name):
         return 'double'
     if 'app' in value:
         return 'appartment'
+    if re.match(r'^[34]\s*bz\b', value):
+        return 'multi'
     return value or 'unknown'
 
 
@@ -1109,7 +1111,13 @@ def _calculate_unit_validation(unit, slot, existing_bookings):
     elif unit_room_type == 'appartment' and slot['capacity'] < max(1, occupant_count):
         blocking_messages.append('Zimmer passt nicht für Apartment-Einheit')
 
-    if unit_room_type and slot_room_type and slot_room_type not in allowed_room_type_labels and not (unit_room_type == 'appartment' and slot_room_type == 'appartment'):
+    from assignment_availability import is_standard_multibed_room, shared_room_use
+    larger_room = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
+    if larger_room and (occupant_count > slot['capacity'] or not all(
+            shared_room_use(person.get('roomType') or unit['roomType'], person.get('single_room_status'))
+            for person in unit['occupants'])):
+        blocking_messages.append('Mehrbettzimmer passt nicht zur gewünschten Belegung')
+    if not larger_room and unit_room_type and slot_room_type and slot_room_type not in allowed_room_type_labels and not (unit_room_type == 'appartment' and slot_room_type == 'appartment'):
         blocking_messages.append(f'{unit["roomType"]} passt nicht auf {slot["roomTypeName"]}')
 
     if not slot['dateCoverage']['coversRequestedRange']:
@@ -1631,7 +1639,7 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
     }
 
 
-def _validate_booking_payload(data, existing_booking=None, person_booking_exclusion_id=None, allow_single_join=False, legacy_apartment_slots=None):
+def _validate_booking_payload(data, existing_booking=None, person_booking_exclusion_id=None, legacy_apartment_slots=None, join_period=None):
     if existing_booking is not None:
         require_event_object(existing_booking)
     athlete_ids = data.get('athleteIds', [])
@@ -1661,7 +1669,7 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
         return None, None, _booking_error('CAPACITY_EXCEEDED', f'Room type max occupancy is {room_type.max_persons}')
 
     if (existing_booking and not external and existing_booking.counts_as_single
-            and data.get('countsAsSingle', True) and not allow_single_join
+            and data.get('countsAsSingle', True)
             and not set(unique_athlete_ids).issubset({o.athlete_id for o in existing_booking.occupants})):
         return None, None, _booking_error('ROOM_SINGLE_USE', 'Zimmer ist durch EZ-Nutzung gesperrt.')
 
@@ -1716,6 +1724,7 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
 
     if not external:
         from assignment_availability import inventory_guard
+        room_start, room_end = join_period or (check_in_date, check_out_date)
         inventories = event_query(HotelRoomInventory).filter_by(hotel_id=hotel_id, room_type_id=room_type_id).all()
         query = event_query(RoomBooking).filter_by(hotel_id=hotel_id, room_type_id=room_type_id)
         if existing_booking:
@@ -1760,7 +1769,20 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
                                                bedroom, check_in_date, check_out_date)
         # An already occupied apartment still consumes exactly one physical slot.
         capacity_bookings = [row for row in other_bookings if row not in same_apartment]
-        failure = inventory_guard(inventories, capacity_bookings, check_in_date, check_out_date)
+        if join_period is not None and not layout:
+            from assignment_availability import standard_join_inventory_guard
+            slots = _build_virtual_slots(hotel, room_type, inventories, [*other_bookings, existing_booking])
+            target_slot = next(slot for slot in slots if existing_booking in slot['bookings'])
+            target_inventory = next((row for row in inventories if str(row.id) == target_slot['inventoryId']), None)
+            assigned = [booking for slot in slots if slot['inventoryId'] in (None, target_slot['inventoryId'])
+                        for booking in slot['bookings'] if booking != existing_booking]
+            room_key = _planned_room_key(existing_booking.room_number) or existing_booking.room_number
+            same_room = [booking for booking in other_bookings if booking in target_slot['bookings']
+                         or (_planned_room_key(booking.room_number) or booking.room_number) == room_key]
+            failure = standard_join_inventory_guard(inventories, target_inventory, capacity_bookings,
+                room_start, room_end, assigned_rows=assigned, same_room=same_room)
+        else:
+            failure = inventory_guard(inventories, capacity_bookings, room_start, room_end)
         if not failure:
             if layout:
                 # Reuse the projection with the occupied apartment still present. Removing
@@ -1768,15 +1790,15 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
                 selected_rows = [row for slot in slots
                                  if slot['inventoryId'] in (None, str(selected.id))
                                  for row in slot['bookings'] if row in capacity_bookings]
-                failure = inventory_guard([selected], selected_rows, check_in_date, check_out_date)
-            else:
-                failure = inventory_slot_guard(hotel, room_type, inventories, capacity_bookings, check_in_date, check_out_date,
+                failure = inventory_guard([selected], selected_rows, room_start, room_end)
+            elif join_period is None:
+                failure = inventory_slot_guard(hotel, room_type, inventories, capacity_bookings, room_start, room_end,
                                                selected=selected, room_number=data.get('roomNumber'))
         if failure:
             return None, None, _booking_error(*failure)
         if not layout and data.get('roomNumber') and any(
             (_planned_room_key(b.room_number) or b.room_number) == (_planned_room_key(data['roomNumber']) or data['roomNumber'])
-            and _dates_overlap(b.check_in_date,b.check_out_date,check_in_date,check_out_date)
+            and _dates_overlap(b.check_in_date,b.check_out_date,room_start,room_end)
             for b in other_bookings):
             return None, None, _booking_error('ROOM_BOOKING_OVERLAP', 'Zimmer ist im benötigten Zeitraum nicht verfügbar.')
 
@@ -4090,7 +4112,7 @@ def get_assignment_planning_validations(validation_key):
     if request.args.get('athleteIds'):
         try:
             ids = [str(int(value)) for value in request.args['athleteIds'].split(',')]
-            if not interval or len(ids) not in (1, 2) or len(set(ids)) != len(ids):
+            if not interval or not 1 <= len(ids) <= 4 or len(set(ids)) != len(ids):
                 raise ValueError()
         except (TypeError, ValueError):
             return jsonify(error='INVALID_OCCUPANTS', message='Personen und Zeitraum prüfen.'), 400

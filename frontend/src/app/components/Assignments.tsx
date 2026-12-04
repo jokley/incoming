@@ -673,8 +673,8 @@ export function Assignments() {
     if (!unit) return;
     const incomingAthleteIds = athleteIds?.length ? athleteIds : unit.occupants.map((occupant) => occupant.athleteId);
     const target=unitById.get(unitId) as DispositionItem|undefined;
-    if(!target?.canAssign || target.checkInDate!==booking.checkInDate || target.checkOutDate!==booking.checkOutDate) {
-      setError('Zum Beitreten müssen die angezeigten Aufenthaltsdaten übereinstimmen.');return;
+    if(!target?.canAssign || !target.checkInDate || !target.checkOutDate) {
+      setError('Offenen Zeitraum prüfen.');return;
     }
 
     if (booking.countsAsSingle && !confirmed) {
@@ -690,7 +690,7 @@ export function Assignments() {
       setError(null);
       await api.addAccommodationSegments({athleteIds:incomingAthleteIds,
         hotelId:booking.hotelId,roomTypeId:booking.roomTypeId,roomNumber:booking.roomNumber ?? undefined,
-        checkInDate:booking.checkInDate!,checkOutDate:booking.checkOutDate!,joinBookingId:booking.bookingId,
+        checkInDate:target.checkInDate,checkOutDate:target.checkOutDate,joinBookingId:booking.bookingId,
         ...(confirmed ? {confirmReleaseSingleUse: true} : {}),
       });
       setManualQuotaValues(values => ({...values, [booking.bookingId]: false}));
@@ -700,7 +700,7 @@ export function Assignments() {
       setDragOverBookingId(null);
       await refreshOperationalState();
     } catch (err) {
-      setError(extractErrorMessage(err, 'Partner zum Doppelzimmer hinzufügen fehlgeschlagen'));
+      setError(extractErrorMessage(err, 'Person konnte nicht zum Zimmer hinzugefügt werden'));
     } finally {
       setPendingAction(null);
       setSaving(false);
@@ -1964,7 +1964,6 @@ function HotelDetailView({
                         const canAddPartner =
                           !!draggingUnitId && validations?.some(v=>v.slotId===`booking:${entry.booking.bookingId}` && v.status!=='blocked') &&
                           (entry.booking.capacity || 0) >= entry.booking.occupants.length + (occupantCount ?? 1) &&
-                          (!interval || (entry.booking.checkInDate===interval.checkInDate && entry.booking.checkOutDate===interval.checkOutDate)) &&
                           entry.booking.occupants.length >= 1;
                         const isBookingDropTarget = dragOverBookingId === entry.booking.bookingId;
                         return (
