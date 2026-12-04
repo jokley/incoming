@@ -146,6 +146,9 @@ def can_defer_imported_requirement(person):
     return (person.accommodation_requirement_source == 'IMPORT'
             and person.accommodation_requirement in {'REQUIRED', 'NO_ROOM', 'UNRESOLVED'}
             and not person.room_booking_memberships
+            and not person.fis_room_assignments_as_person1
+            and not person.fis_room_assignments_as_person2
+            and not person.operative_stay_segments
             and not person.single_room_decision_id
             and not person.accommodation_rate_approval_id
             and person.accommodation_rate_source != 'MANUAL'
