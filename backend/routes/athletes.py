@@ -258,8 +258,14 @@ def accommodation_requests_from_preview(person, preview, review, cache, *, peopl
             rooms = [(room, ref.get('row')) for room in related_rooms
                      for ref in room.get('sourceRows', []) if ref.get('versionId') == source.id]
             partner = evidence.get('sharedWithName')
-            if not partner and len(rooms) == 1:
-                partner = room_partner(rooms[0][0])
+            if not partner:
+                # A reciprocal Room List can contain a separate row for each
+                # person's dates. Prefer the person's own recorded request.
+                own_rooms = [room for room, _ in rooms if room.get('person1Key') == person.get('matchKey')]
+                if len(own_rooms) == 1:
+                    partner = room_partner(own_rooms[0])
+                elif len(rooms) == 1:
+                    partner = room_partner(rooms[0][0])
             requests.append(dict(family=families.get(source.id), version=source.version, reviewVersionId=review.id, entryRow=row.get('row'),
                 roomType=evidence.get('roomType'), partner=partner,
                 arrivalDate=source_date(evidence.get('arrivalDate', original.get('arrivalDate'))),

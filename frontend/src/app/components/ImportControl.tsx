@@ -108,7 +108,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
   const hasSharedDeferralConflict = Boolean(person.confirmedOfficialLinkId && preview.submissionSources
     && blockers.some(issue => ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code)));
-  const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
+  const conflictingStay = blockers.some(({code, details}) =>
+    ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(code)
+    && Array.isArray(details?.requirements) && details.requirements.includes('REQUIRED') && details.requirements.includes('NO_ROOM')
+    && Array.isArray(details?.fields) && details.fields.some(field => field === 'arrivalDate' || field === 'departureDate'));
+  const canDefer = !conflictingStay && !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
     && (hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
       'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code)));
   const operative = correction?.field === 'operative' ? correction.value : {};
@@ -185,7 +189,10 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     setSelectedSuggestion(index);
     setSuggestionNotice(notice);
   };
-  const allowOperative = canWrite && !busy && (!correction || correction.field === 'operative');
+  const deferredByReview = person.accommodationRequirement === 'UNRESOLVED' && !stagedOpen
+    && (person.unresolvedSourceAccommodation || findings.some(issue =>
+      issue.code === 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED' && issue.personKeys.includes(person.matchKey)));
+  const allowOperative = canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
   const fieldMessage = (field: OperativeAccommodationField) => {
     if (errorField === field) return error;
     if (field === 'arrivalDate' && invalidDates && !arrival) return 'Bitte eine Anreise eingeben.';
@@ -246,6 +253,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
+        {deferredByReview && <p className="text-sm text-[var(--ops-warning)]">
+          Unterkunft wird offen importiert. Bedarf{person.reportedAccommodationRequests?.some(request => request.partner) ? ' und Zimmerpartner' : ''} später im Athletendetail klären.
+        </p>}
         {stagedOpen && <OpsButton disabled={!canWrite} onClick={() => choose({field: 'requirement', value: null})}>
           Offene Übernahme zurücknehmen
         </OpsButton>}

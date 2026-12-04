@@ -1049,3 +1049,81 @@ def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimpo
         (ids[0], 'NO_ROOM', 'MANUAL'), (ids[1], 'UNRESOLVED', 'IMPORT')]
     assert RoomBooking.query.count() == 0
     assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
+
+
+def staggered_fra_pair(owner, *, changed_person_stay=False):
+    periods = [('06.03.2027','21.03.2027'), ('12.03.2027','22.03.2027')]
+    workbooks = {}
+    people = {}
+    for part in ('FS', 'SB'):
+        people[part] = []
+        for i, (start, end) in enumerate(periods):
+            person = staff(part, 'Double shared' if part == 'FS' else 'No room', start, end)[0]
+            person.update(Firstname=f'Synthetic{i}', Nationcode='FRA')
+            person['Competitorid/Staff ID'] = f'fra-staggered-{part}-{i}'
+            if changed_person_stay and part == 'SB' and i == 0:
+                person['Arrival_date'] = '07.03.2027'
+            people[part].append(person)
+    rooms = [dict(Firstname=f'Synthetic{i}', Lastname='Official', Nationcode='FRA',
+                  Room_type='Double shared', Arrival_date=start, Departure_date=end,
+                  **{'Shared with Name': f'Official, Synthetic{1-i}'})
+             for i, (start,end) in enumerate(periods)]
+    fs = upload(owner,'FS',people['FS'],room_data=rooms,workbooks=workbooks)
+    proposal = upload(owner,'SB',people['SB'],expected=422,workbooks=workbooks)
+    assert proposal['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert len(proposal['details']['candidates']) == 2
+    confirmed = confirm(proposal)
+    assert confirmed.status_code == 201, confirmed.json
+    sb = upload(owner,'SB',people['SB'],workbooks=workbooks)
+    return fs, sb, people['SB'], workbooks
+
+
+def test_fra_staggered_reciprocal_partner_stays_import_without_operational_pair(owner):
+    fs, sb, snowboard, workbooks = staggered_fra_pair(owner)
+    source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs,sb)]
+    sources = {i: db.session.get(ImportSessionVersion,i).preview_json for i in source_ids}
+    joint = compose(sb,owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    preview = joint.json['preview']
+    assert len(preview['rooms']) == 2 and all(room['sourceOnlyPartner'] for room in preview['rooms'])
+    run({'session':joint.json},owner)
+    client = app.test_client()
+    saved = Athlete.query.order_by(Athlete.firstname).all()
+    ids = [person.id for person in saved]
+    assert len(saved) == 2
+    for i, (person, (start,end)) in enumerate(zip(saved, [('2027-03-06','2027-03-21'), ('2027-03-12','2027-03-22')])):
+        assert person.accommodation_requirement == 'UNRESOLVED' and person.shared_with_name is None
+        assert (person.arrival_date.isoformat(),person.departure_date.isoformat()) == (start,end)
+        requests = {row['family']: row for row in client.get(f'/api/athletes/{person.id}').json['reportedAccommodationRequests']}
+        assert requests['Freestyle']['partner'] == f'Synthetic{1-i} Official'
+        assert requests['Snowboard']['roomType'].lower() == 'no room'
+        assert all((row['arrivalDate'],row['departureDate']) == (start,end) for row in requests.values())
+    assert RoomBooking.query.count() == 0
+    repeated = upload(owner,'SB',snowboard,workbooks=workbooks)
+    recheck = compose(repeated,owner)
+    assert recheck.status_code == 200 and not recheck.json['preview']['errors'], recheck.json
+    assert run({'session':recheck.json},owner)['summary']['peopleCreated'] == 0
+    response = client.patch(f'/api/athletes/{ids[0]}',json={'accommodationRequirement':'NO_ROOM'})
+    assert response.status_code == 200 and response.json['accommodationRequirement'] == 'NO_ROOM'
+    recheck = compose(repeated,owner)
+    assert recheck.status_code == 200 and not recheck.json['preview']['errors'], recheck.json
+    assert run({'session':recheck.json},owner)['summary']['peopleCreated'] == 0
+    assert [(person.id, person.accommodation_requirement) for person in Athlete.query.order_by(Athlete.firstname)] == [
+        (ids[0],'NO_ROOM'), (ids[1],'UNRESOLVED')]
+    assert {i: db.session.get(ImportSessionVersion,i).preview_json for i in source_ids} == sources
+
+
+
+def test_fra_partner_deferral_keeps_same_person_stay_conflict_blocking(owner):
+    _, sb, _, _ = staggered_fra_pair(owner, changed_person_stay=True)
+    joint = compose(sb,owner)
+    assert joint.status_code == 200, joint.json
+    preview = joint.json['preview']
+    conflict = next(error for error in preview['errors'] if 'arrivalDate' in error.get('details', {}).get('fields', ()))
+    key = conflict['details']['personKey']
+    response = app.test_client().patch(f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{key}", json={
+        'versionId':joint.json['currentVersionId'], 'planDigest':preview['changePlan']['digest'],
+        'accommodationRequirement':'UNRESOLVED',
+    })
+    assert response.status_code == 409 and response.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
+    assert review({'session':joint.json},owner).status_code == 409
