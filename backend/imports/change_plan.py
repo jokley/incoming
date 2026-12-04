@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from models import (db, Athlete, AthleteCompetition, RoomBooking, RoomBookingOccupant,
     RoomAssignment, FisRoomAssignment, ImportSession, ImportSessionVersion,
     ImportApproval, ImportSessionEvent, Event, EventCompetition, Competition, WorldChampion, WorldChampionRecognition, AuditEvent)
-from .identity import _find_existing_athlete
+from .identity import _find_existing_athlete, cancellation_is_source_only
 from .event_context import ImportValidationError
 
 
@@ -106,6 +106,9 @@ def build_plan(preview, read_context, *, version=None):
     strong_cancellations = set()
     from .normalization import canonical_fis_code, normalize_whitespace
     for entry in preview.get('cancelledPeople', []):
+        source_family = entry.get('sourceFamily') if family or preview.get('submissionSources') else None
+        if cancellation_is_source_only(entry, read_context.athlete_maps, source_family):
+            continue
         existing = _find_existing_athlete(entry, read_context.athlete_maps)
         if existing and existing.id in old:
             cancelled.setdefault(existing.id, set()).add(entry.get('sourceFamily'))

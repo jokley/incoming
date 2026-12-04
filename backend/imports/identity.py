@@ -76,6 +76,27 @@ def _find_existing_athlete(person_record, athlete_maps):
     return person
 
 
+def cancellation_is_source_only(entry, maps, source_family):
+    """Keep a cancellation as evidence when its scope proves no local withdrawal."""
+    if entry.get('supersededByActiveRow') is not None:
+        return True
+    staff_id = normalize_whitespace(entry.get('competitorId'))
+    if (source_family not in {'Freestyle', 'Snowboard'} or not staff_id
+            or entry.get('fisCode') or maps['by_competitor_id'].get(staff_id)):
+        return False
+    name = build_name_key(entry.get('lastname'), entry.get('firstname'), entry.get('nationCode'))
+    candidates = maps['by_name_key'].get(name, [])
+    if len(candidates) != 1:
+        return False
+    person = candidates[0]
+    if (not person.competitor_id or person.fis_code or not normalize_string(person.function)
+            or normalize_string(person.function) == 'athlete'):
+        return False
+    from competitions import competition_athlete_family
+    families = {competition_athlete_family(c) for c in person.competitions}
+    return bool(families) and families <= ({'Freestyle', 'Snowboard'} - {source_family})
+
+
 def validate_people_identities(people, maps):
     seen, targets = {}, {}
     for person in people:
