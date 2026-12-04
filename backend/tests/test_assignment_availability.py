@@ -57,18 +57,30 @@ def test_no_room_and_stale_interval_blocked(state):
     assert projection(state,(1,),13)['hotels'][str(state[2].id)]['state']=='NO_FIT'
 
 
-def test_query_count_constant_for_projection(state):
-    planning=routes._build_assignment_planning_view(set())
-    counts=[]
-    for size in (1,3):
-        queries=[]
-        def executed(*args):queries.append(1)
+@pytest.mark.parametrize('with_join', [False, True])
+def test_query_count_constant_for_projection(state, with_join):
+    if with_join:
+        state[1][2].arrival_date = date(2027,3,15)
+        db.session.commit()
+        add(state,15,27,room='07',person=2)
+        db.session.expire_all()
+    counts = []
+    for size, rooms in ((1, 5), (2, 20)):
+        HotelRoomInventory.query.one().room_count = rooms
+        db.session.commit()
+        planning = routes._build_assignment_planning_view(set())
+        ids = [str(person.id) for person in state[1][:size]]
+        queries = []
+        def executed(*args):
+            queries.append(1)
         event.listen(db.engine,'before_cursor_execute',executed)
         try:
-            project(planning,[{'key':str(i),'athleteIds':[str(state[1][i].id)],'checkInDate':'2027-03-14','checkOutDate':'2027-03-27'} for i in range(size)],set())
-        finally:event.remove(db.engine,'before_cursor_execute',executed)
+            project(planning,[{'key':str(i),'athleteIds':[identity],
+                               'checkInDate':'2027-03-14','checkOutDate':'2027-03-27'} for i,identity in enumerate(ids)],set())
+        finally:
+            event.remove(db.engine,'before_cursor_execute',executed)
         counts.append(len(queries))
-    assert counts==[2,2]
+    assert counts == [2, 2]
 
 
 def test_endpoint_bulk_projection(state):
@@ -217,18 +229,114 @@ def test_sequential_different_rooms_do_not_exhaust_inventory(state):
     assert '20.03.2027' in failure[1]
 
 
-def test_join_different_dates_explains_rejection_without_editing_resident(state):
-    booking=add(state,14,27,room='01',countsAsSingle=False)['booking']
-    state[1][1].arrival_date=date(2027,3,15);db.session.commit()
-    result=projection(state,(1,),15,27)
-    target=next(v for v in result['targets']['1'] if v['slotId']==f"booking:{booking['id']}")
-    assert target['status']=='blocked'
-    assert target['messages']==['Aufenthaltsdaten stimmen nicht überein.']
-    response=state[0].post(path(state[1][1]),json=data(state,15,27,room='01',joinBookingId=booking['id']))
-    assert response.status_code==400 and response.json['reasonCode']=='SHARED_DATES_DIFFER'
-    row=RoomBooking.query.one()
-    assert row.check_in_date==date(2027,3,14) and row.check_out_date==date(2027,3,27)
-    assert len(row.occupants)==1 and not row.counts_as_single
+@pytest.mark.parametrize('resident_start,resident_end,new_start,new_end', [
+    (15, 27, 14, 27), (14, 27, 15, 26), (15, 26, 14, 27), (14, 24, 16, 27),
+])
+def test_join_different_dates_keeps_individual_nights(state, resident_start, resident_end, new_start, new_end):
+    from routes.accommodation_segments import coverage_for
+    client, people, _, _ = state
+    resident, newcomer = people[:2]
+    resident.arrival_date, resident.departure_date = date(2027,3,resident_start), date(2027,3,resident_end)
+    newcomer.arrival_date, newcomer.departure_date = date(2027,3,new_start), date(2027,3,new_end)
+    HotelRoomInventory.query.one().room_count = 1
+    db.session.commit()
+    booking = add(state, resident_start, resident_end, room='07', countsAsSingle=False)['booking']
+    existing = db.session.get(RoomBooking, int(booking['id']))
+    existing.occupants[0].role = 'resident-role'
+    db.session.commit()
+    result = projection(state, (1,), new_start, new_end)
+    target = next(row for row in result['targets']['1'] if row['slotId'] == f"booking:{booking['id']}")
+    assert target['status'] == 'valid'
+    response = client.post(path(newcomer), json=data(state,new_start,new_end,room='07',joinBookingId=booking['id']))
+    assert response.status_code == 201, response.json
+    assert response.json['booking']['id'] == booking['id']
+    assert all(coverage_for(person)['coverageStatus'] == 'FULLY_ASSIGNED' for person in (resident, newcomer))
+    rows = RoomBooking.query.order_by(RoomBooking.check_in_date).all()
+    assert all(row.room_number == '07' and not row.counts_as_single for row in rows)
+    assert all(left.check_out_date == right.check_in_date for left, right in zip(rows, rows[1:]))
+    assert all(member.role == 'resident-role' for row in rows for member in row.occupants if member.athlete_id == resident.id)
+    for day in range(min(resident_start, new_start), max(resident_end, new_end)):
+        occupants = {member.athlete_id for row in rows if row.check_in_date.day <= day < row.check_out_date.day
+                     for member in row.occupants}
+        assert occupants == {person.id for first,last,person in
+                             [(resident_start,resident_end,resident),(new_start,new_end,newcomer)] if first <= day < last}
+
+
+@pytest.mark.parametrize('single', [False, True])
+def test_unequal_join_preserves_target_if_contingent_or_ez_blocks(state, single):
+    from test_accommodation_segments import snapshot
+    state[1][0].arrival_date = date(2027,3,15)
+    inventory = HotelRoomInventory.query.one()
+    inventory.available_from = date(2027,3,14 if single else 15)
+    db.session.commit()
+    booking = add(state,15,27,room='07',countsAsSingle=single)['booking']
+    before = snapshot()
+    projected = projection(state,(1,))
+    assert next(row for row in projected['targets']['1'] if row['slotId'] == f"booking:{booking['id']}")['status'] == 'blocked'
+    response = state[0].post(path(state[1][1]),json=data(state,14,27,joinBookingId=booking['id'],
+                                                       confirmReleaseSingleUse=single))
+    assert response.status_code == 400
+    assert snapshot() == before
+
+
+def test_unequal_join_does_not_replace_booking_on_the_additional_night(state):
+    from test_accommodation_segments import snapshot
+    state[1][0].arrival_date = date(2027,3,15)
+    db.session.commit()
+    add(state,14,15,room='07',person=2)
+    booking = add(state,15,27,room='07')['booking']
+    before = snapshot()
+    projected = projection(state,(1,))
+    assert next(row for row in projected['targets']['1'] if row['slotId'] == f"booking:{booking['id']}")['status'] == 'blocked'
+    response = state[0].post(path(state[1][1]),json=data(state,14,27,joinBookingId=booking['id']))
+    assert response.status_code == 400
+    assert response.json['reasonCode'] == 'ROOM_BOOKING_OVERLAP'
+    assert snapshot() == before
+
+
+def test_multibed_does_not_silently_replace_approved_single_use(state):
+    state[3].name, state[3].max_persons = '4BZ / DU', 4
+    state[1][0].single_room_status = 'APPROVED_EXTRA'
+    db.session.commit()
+    assert projection(state)['hotels'][str(state[2].id)]['state'] == 'NO_FIT'
+    response = state[0].post(path(state[1][0]),json=data(state,14,27))
+    assert response.status_code == 400 and response.json['reasonCode'] == 'ROOM_USE_MISMATCH'
+    assert RoomBooking.query.count() == 0
+
+
+@pytest.mark.parametrize('capacity,count', [(3,1),(3,2),(3,3),(4,1),(4,2),(4,3),(4,4)])
+def test_multibed_availability_matches_booking(state, capacity, count):
+    from app import _inventory_room_number
+    client, people, hotel, room_type = state
+    room_type.name, room_type.max_persons = f'{capacity}BZ / DU', capacity
+    people.extend(Athlete(event_id=people[0].event_id, firstname=str(i), lastname='Extra',
+        nation_code='AUT', arrival_date=date(2027,3,14), departure_date=date(2027,3,27))
+        for i in range(2))
+    db.session.add_all(people)
+    for person in people:
+        person.room_type = 'Double shared'
+    inventory = HotelRoomInventory.query.one()
+    db.session.commit()
+    ids = [str(person.id) for person in people[:count]]
+    need = {'key':'multi','athleteIds':ids,'checkInDate':'2027-03-14','checkOutDate':'2027-03-27'}
+    client.application.add_url_rule('/api/assignments/availability',view_func=routes.get_assignment_availability,methods=['POST'])
+    preview = client.post('/api/assignments/availability',json={'needs':[need]})
+    assert preview.status_code == 200 and any(row['status'] == 'valid' for row in preview.json['targets']['multi'])
+    command = data(state,14,27,room=_inventory_room_number(inventory.id,1),athleteIds=ids)
+    response = client.post('/api/assignments/segments',json=command)
+    assert response.status_code == 201, response.json
+    assert len(RoomBooking.query.one().occupants) == count and not RoomBooking.query.one().counts_as_single
+    remaining = people[count]
+    key = f"booking:{response.json['booking']['id']}"
+    result = projection(state,(count,))
+    join = next(row for row in result['targets'][str(count)] if row['slotId'] == key)
+    added = client.post(path(remaining),json=data(state,14,27,joinBookingId=response.json['booking']['id']))
+    if count == capacity:
+        assert join['status'] == 'blocked'
+        assert added.status_code == 400 and added.json['reasonCode'] == 'CAPACITY_EXCEEDED'
+    else:
+        assert join['status'] == 'valid'
+        assert added.status_code == 201 and len(RoomBooking.query.one().occupants) == count + 1
 
 
 def test_zero_inventory_never_offers_assignment(state):

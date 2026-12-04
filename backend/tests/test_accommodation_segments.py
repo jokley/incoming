@@ -206,20 +206,21 @@ def test_pair_add_preserves_other_segments_and_returns_both_coverages(state):
     assert snapshot()[:2]==before
 
 
-def test_pair_second_occupant_failure_rolls_back_everything(state):
-    add(state,14,20);add(state,14,20,'Zimmer 02',person=1)
-    before=snapshot()
-    import app as routes
-    original=routes._validate_booking_payload
-    def fail_second(data,*args,**kwargs):
-        if data['athleteIds']==[str(state[1][1].id)]:
-            from flask import jsonify
-            return None,None,(jsonify(error='VALIDATION_ERROR',message='second rejected'),400)
-        return original(data,*args,**kwargs)
-    with patch.object(routes,'_validate_booking_payload',side_effect=fail_second):
-        response=pair(state,20,27)
-    assert response.status_code==400
-    assert snapshot()==before
+def test_pair_failure_after_save_rolls_back_everything(state):
+    from routes.accommodation_segments import coverage_for
+    add(state,14,20)
+    add(state,14,20,'Zimmer 02',person=1)
+    before = snapshot()
+
+    def fail_after_save(person):
+        if RoomBooking.query.count() > len(before):
+            raise RuntimeError('failed after saving both occupants')
+        return coverage_for(person)
+
+    with patch('routes.accommodation_segments.coverage_for', side_effect=fail_after_save):
+        with pytest.raises(RuntimeError, match='failed after saving both occupants'):
+            pair(state,20,27)
+    assert snapshot() == before
 
 
 def test_pair_different_open_intervals_rejected_without_intersection(state):

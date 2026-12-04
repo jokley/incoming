@@ -3,7 +3,7 @@ from accommodation_requirements import require_assignable
 """Explicit person-segment operations; no implicit replacement of other stays."""
 from datetime import datetime
 from flask import Blueprint, jsonify, request, g
-from models import db, Athlete, RoomBooking, RoomBookingOccupant, Hotel
+from models import db, Athlete, RoomBooking, RoomBookingOccupant, Hotel, RoomType
 from accommodation_coverage import athlete_accommodation_coverage
 from accommodation_mutations import lock_accommodation_writes
 from accommodation_split import SplitError
@@ -37,7 +37,7 @@ def mutate_segment(person_id, booking_id=None):
     return _mutate_segment(person_id, booking_id)
 
 
-def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=True, new_booking_default=None, assembling_pair=False):
+def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=True, new_booking_default=None, additional_people=()):
     # Import lazily: app owns the existing validator/defaults and audit behavior.
     from app import (_validate_booking_payload, _initialize_new_booking_counts_as_single,
                      _save_booking_from_payload, _acknowledge_import_changes,
@@ -88,20 +88,27 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
         if release_single_use:
             _require(target and target.is_double_room and len(target.occupants) == 1 and target.effective_counts_as_single,
                      'SINGLE_USE_CHANGED', 'Die EZ-Nutzung oder Zimmerbelegung hat sich geändert. Bitte erneut prüfen.')
+        from assignment_availability import is_standard_multibed_room, shared_room_use, standard_join_period
+        people = [person, *additional_people]
+        shared_use = all(shared_room_use(
+            (operative_stay_segment(member, start, end) or {}).get('roomType', member.room_type),
+            member.single_room_status) for member in people)
+        room_period = (start, end)
+        unequal_join = False
         if target:
-            _require(target.hotel.accommodation_type == 'EXTERNAL' or assembling_pair
-                     or release_single_use or not target.effective_counts_as_single,
+            _require(target.hotel.accommodation_type == 'EXTERNAL' or release_single_use or not target.effective_counts_as_single,
                      'ROOM_SINGLE_USE', 'Bitte das Aufheben der EZ-Nutzung bestätigen.')
-            _require(not any(o.athlete_id == person.id for o in target.occupants),
+            _require(not {member.id for member in people}.intersection(o.athlete_id for o in target.occupants),
                      'ALREADY_ATTACHED', 'Person ist diesem Zimmer bereits zugewiesen.')
-            _require(target.check_in_date == start and target.check_out_date == end,
-                     'SHARED_DATES_DIFFER', 'Beim Beitreten müssen die Aufenthaltsdaten übereinstimmen.')
-            _require(target.hotel.accommodation_type == 'EXTERNAL' or (target.room_type and len(target.occupants) < target.room_type.max_persons),
+            room_period, reason = standard_join_period(target, start, end, shared_use=shared_use)
+            _require(not reason, 'SHARED_DATES_DIFFER', reason)
+            unequal_join = (target.check_in_date, target.check_out_date) != (start, end)
+            _require(target.hotel.accommodation_type == 'EXTERNAL' or (target.room_type and len(target.occupants) + len(people) <= target.room_type.max_persons),
                      'CAPACITY_EXCEEDED', 'Zimmer ist bereits voll belegt.')
 
         shared = bool(existing and len(existing.occupants) > 1)
         payload_data = {
-            'athleteIds': [str(person.id)],
+            'athleteIds': [str(member.id) for member in people],
             'hotelId': str(target.hotel_id) if target else data.get('hotelId'),
             'roomTypeId': target.room_type_id if target else data.get('roomTypeId'),
             'roomNumber': target.room_number if target else data.get('roomNumber'),
@@ -135,9 +142,14 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
         # consumes capacity for the other occupants, but is excluded for this person.
         if target and target.bedroom_index is not None:
             payload_data['athleteIds'].extend(str(o.athlete_id) for o in target.occupants)
+        room_type = target.room_type if target else db.session.get(RoomType, int(payload_data['roomTypeId'])) if payload_data['roomTypeId'] else None
+        if room_type and not existing and is_standard_multibed_room(room_type.max_persons, room_type.name, room_type.apartment_layout):
+            _require(shared_use and not payload_data.get('countsAsSingle'), 'ROOM_USE_MISMATCH',
+                     'Mehrbettzimmer für gemeinsame Nutzung wählen oder die Einzelnutzung separat zuweisen.')
         payload, _, error = _validate_booking_payload(payload_data,
             existing_booking=target or (existing if not shared else None),
-            person_booking_exclusion_id=existing.id if existing else None, allow_single_join=assembling_pair)
+            person_booking_exclusion_id=existing.id if existing else None,
+            join_period=room_period if target else None)
         if error:
             db.session.rollback()
             return error
@@ -155,8 +167,30 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
                      'ROOM_BOOKING_OVERLAP', 'Zimmer ist in diesem Zeitraum belegt. Für einen abweichenden geteilten Aufenthalt ein anderes freies Zimmer wählen.')
 
         if target:
-            db.session.add(RoomBookingOccupant(athlete_id=person.id, room_booking_id=target.id))
-            _acknowledge_import_changes([person.id])
+            if unequal_join:
+                g.audit_snapshot = {'bookingId': str(target.id), 'hotelId': str(target.hotel_id),
+                    'roomNumber': target.room_number, 'checkInDate': target.check_in_date.isoformat(),
+                    'checkOutDate': target.check_out_date.isoformat(), 'countsAsSingle': target.counts_as_single,
+                    'athleteIds': [str(member.athlete_id) for member in target.occupants]}
+                original_start, original_end = target.check_in_date, target.check_out_date
+                original_members = [(member.athlete_id, member.role) for member in target.occupants]
+                incoming_members = [(member.id, None) for member in people]
+                overlap_start, overlap_end = max(start, original_start), min(end, original_end)
+                for left, right, members in (
+                    (room_period[0], overlap_start, incoming_members if start < original_start else original_members),
+                    (overlap_end, room_period[1], incoming_members if end > original_end else original_members),
+                ):
+                    if left < right:
+                        segment = RoomBooking(event_id=target.event_id, hotel_id=target.hotel_id,
+                            room_type_id=target.room_type_id, room_number=target.room_number,
+                            check_in_date=left, check_out_date=right, counts_as_single=False,
+                            created_by=target.created_by if members is original_members else None)
+                        segment.occupants = [RoomBookingOccupant(athlete_id=identity, role=role) for identity, role in members]
+                        db.session.add(segment)
+                target.check_in_date, target.check_out_date = overlap_start, overlap_end
+            for member in people:
+                db.session.add(RoomBookingOccupant(athlete_id=member.id, room_booking_id=target.id))
+            _acknowledge_import_changes([member.id for member in people])
             booking = target
             if target.is_double_room or target.bedroom_index is not None:
                 target.counts_as_single = False
@@ -197,14 +231,14 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
 
 @accommodation_segments.route('/api/assignments/segments', methods=['POST'])
 def add_shared_segment():
-    """One explicit ADD for one/two people; all occupants succeed or all roll back."""
+    """One explicit ADD for up to four people; all occupants succeed or all roll back."""
     try:
         lock_accommodation_writes()
         data = request.get_json(silent=True) or {}
         _require(isinstance(data, dict), 'INVALID_SEGMENT', 'Ungültige Zuweisungsdaten.')
         ids = data.get('athleteIds')
-        _require(isinstance(ids, list) and 1 <= len(ids) <= 2,
-                 'INVALID_PEOPLE', 'Eine Person oder zwei Zimmerpartner auswählen.')
+        _require(isinstance(ids, list) and 1 <= len(ids) <= 4,
+                 'INVALID_PEOPLE', 'Zwischen einer und vier Personen auswählen.')
         ids = [int(value) for value in ids]
         _require(len(set(ids)) == len(ids), 'INVALID_PEOPLE', 'Personen müssen unterschiedlich sein.')
         if data.get('confirmReleaseSingleUse') is True:
@@ -249,16 +283,13 @@ def add_shared_segment():
             db.session.commit()
             return jsonify(result), 201
         default_flag = initialized['countsAsSingle']
-        join_id = data.get('joinBookingId')
-        for person in people:
-            response = _mutate_segment(person.id, data_override={**data, 'joinBookingId': join_id}, commit=False, new_booking_default=default_flag, assembling_pair=not data.get('joinBookingId'))
-            body, status = response if isinstance(response, tuple) else (response, 200)
-            if status >= 400:
-                db.session.rollback()
-                return response
-            result = body.get_json()
-            join_id = result['booking']['id']
-        booking = event_get(RoomBooking, int(join_id))
+        response = _mutate_segment(people[0].id, data_override=data, commit=False,
+                                   new_booking_default=default_flag, additional_people=people[1:])
+        body, status = response if isinstance(response, tuple) else (response, 200)
+        if status >= 400:
+            db.session.rollback()
+            return response
+        booking = event_get(RoomBooking, int(body.get_json()['booking']['id']))
         db.session.expire(booking, ['occupants'])
         result = {'success': True, 'booking': booking.to_dict(),
                   'people': [{'personId': str(person.id), 'accommodationCoverage': coverage_for(person)} for person in people]}
