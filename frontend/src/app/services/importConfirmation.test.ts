@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requireSuccessfulApiResponse, requireImportConfirmation, importConfirmationMessage, archiveImportSessionChecked } from './importConfirmation.ts';
+import { requireSuccessfulApiResponse, requireImportConfirmation, importConfirmationMessage, archiveImportSessionChecked, importErrorMessage } from './importConfirmation.ts';
 
 test('HTTP 400/500 exposes the backend error and never renders success counters', async () => {
   for (const status of [400,500]) {
@@ -102,4 +102,18 @@ test('HTTP 413 explains the upload limit instead of exposing nginx HTML', () => 
   assert.throws(() => requireSuccessfulApiResponse(new Response('', {status:413}),
     '<html><h1>413 Request Entity Too Large</h1><hr>nginx</html>'),
     error => error instanceof Error && error.message.includes('HTTP 413') && !error.message.includes('<html>'));
+});
+
+test('shared conflicts identify the person, source values and next step', () => {
+  const error = Object.assign(new Error('Widersprüchliche Daten.'), {error:'IMPORT_SHARED_PERSON_CONFLICT', details:{
+    personName:'Synthetic Official', fields:['function'], sources:[
+      {family:'Freestyle',versionId:11,row:2,values:{function:'NSA Coach'}},
+      {family:'Snowboard',versionId:13,row:5,values:{function:'NSA Professional'}},
+    ], nextAction:'Korrigierte Teilmeldung prüfen.'}});
+  const message = importErrorMessage(error, 'Fallback');
+  assert.match(message, /Person: Synthetic Official/);
+  assert.match(message, /Freestyle · Quellversion 11 · Zeile 2: Funktion = NSA Coach/);
+  assert.match(message, /Snowboard · Quellversion 13 · Zeile 5: Funktion = NSA Professional/);
+  assert.match(message, /Nächster Schritt: Korrigierte Teilmeldung prüfen/);
+  assert.equal(importErrorMessage(new Error('Andere Meldung'), 'Fallback'), 'Andere Meldung');
 });

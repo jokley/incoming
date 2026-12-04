@@ -12,6 +12,36 @@ export function apiResponseError(body: unknown, fallback: string): Error {
   return new Error(typeof body === 'string' && body.trim() ? body : fallback);
 }
 
+/** Render the actual server evidence, including failures before a draft can be opened. */
+export function importErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : fallback;
+  if (!error || typeof error !== 'object' || !('error' in error) || error.error !== 'IMPORT_SHARED_PERSON_CONFLICT' || !('details' in error)) return message;
+  return [message, ...sharedConflictEvidence(error.details)].join('\n');
+}
+
+export function sharedConflictEvidence(raw: unknown): string[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const details = raw as {personName?: string; fields?: string[]; sources?: Array<{family: string; versionId?: number; row?: number; values?: Record<string, unknown>}>; nextAction?: string};
+  const labels: Record<string, string> = {
+    firstname: 'Vorname', lastname: 'Nachname', nationCode: 'Nation', gender: 'Geschlecht', function: 'Funktion',
+    arrivalDate: 'Anreise', departureDate: 'Abreise', checkInDate: 'Anreise (Room List)', checkOutDate: 'Abreise (Room List)',
+    roomType: 'Zimmertyp', sharedWithName: 'Zimmerpartner', person1Name: 'Person der Zimmerzeile', person2Name: 'Zimmerpartner',
+    accommodationRequirement: 'Unterkunftsbedarf', accommodationRateCategory: 'Unterkunftstarif',
+    competitionIds: 'Competition-Zuordnung', singleRoomQuotaExemptReason: 'EZ-Sonderstatus',
+    accommodationRequirementOverrides: 'Geprüfter Unterkunftsbedarf', accommodationRateOverrides: 'Geprüfter Tarif',
+    operativeAccommodationOverrides: 'Geprüfte Aufenthaltsdaten', arrival_date: 'Anreise', departure_date: 'Abreise',
+    room_type: 'Zimmertyp', shared_with_name: 'Zimmerpartner', accommodation_requirement: 'Unterkunftsbedarf',
+    accommodation_rate_category: 'Unterkunftstarif', lateCheckout: 'Späte Abreise', firstMeal: 'Erste Mahlzeit', lastMeal: 'Letzte Mahlzeit', specialMeal: 'Sonderverpflegung',
+  };
+  const label = (field: string) => labels[field] ?? field;
+  const value = (raw: unknown) => raw == null || raw === '' ? 'Nicht angegeben' : typeof raw === 'boolean' ? (raw ? 'Ja' : 'Nein') : String(raw);
+  return [details.personName && `Person: ${details.personName}`,
+    details.fields?.length && `Betroffene Felder: ${details.fields.map(label).join(', ')}`,
+    ...(details.sources ?? []).map(source => [source.family, source.versionId != null && `Quellversion ${source.versionId}`, source.row != null && `Zeile ${source.row}`].filter(Boolean).join(' · ') +
+      (source.values ? `: ${Object.entries(source.values).map(([field, raw]) => `${label(field)} = ${value(raw)}`).join('; ')}` : '')),
+    details.nextAction && `Nächster Schritt: ${details.nextAction}`].filter((line): line is string => typeof line === 'string' && Boolean(line));
+}
+
 export function requireSuccessfulApiResponse(response: Pick<Response,'ok'|'statusText'> & { status?: number }, body: unknown): void {
   if (!response.ok && response.status === 413) throw new Error('Die Datei überschreitet die Uploadgrenze des Servers oder eines vorgeschalteten Proxys (HTTP 413).');
   if (!response.ok) throw apiResponseError(body, `API Error: ${response.statusText}`);

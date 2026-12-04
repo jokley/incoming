@@ -5,9 +5,12 @@ import type {FisImportPreview,FisImportPreviewPerson} from '../types';
 import type {ImportSession} from '../data/importSessions';
 import {familyLabel,findingFamilies,findingNextStep,findingField,findingSummary,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {OpsButton} from '../design-system';
+import {sharedConflictEvidence} from '../services/importConfirmation';
 
 export function FindingEvidence({finding,preview,session}:{finding:ImportFinding;preview:FisImportPreview;session?:ImportSession}){
  const comparison=sourceComparison(finding,preview,session);
+ const sharedEvidence=finding.code==='IMPORT_SHARED_PERSON_CONFLICT'?sharedConflictEvidence(finding.details):[];
+ if(sharedEvidence.length)return <div className="space-y-1 text-sm">{sharedEvidence.map((line,i)=><p key={i}>{line}</p>)}</div>;
  return <div className="space-y-2 text-sm">
   {comparison.length>0&&<div className="grid gap-2 sm:grid-cols-2">{comparison.map((s,i)=><div key={i} className="min-w-0 rounded border border-[var(--ops-border)] p-2 [overflow-wrap:anywhere]">
    <strong>{s.family}</strong><p>{s.requirement}</p><p>{s.arrival} – {s.departure}</p><p className="text-xs text-[var(--ops-text-muted)]">Quellzeile {s.row??'—'}</p>

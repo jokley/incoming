@@ -312,6 +312,19 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     source_only_keys = set()
     critical = ('firstname','lastname','nationCode','gender','function','arrivalDate','departureDate',
                 'roomType','accommodationRequirement','accommodationRateCategory','singleRoomQuotaExemptReason')
+    def conflict_source(version, source, person, fields):
+        return {'family': source['replacementScope']['family'], 'versionId': version.id,
+                'row': person.get('sourceRowNumber', person.get('rowNumber')),
+                'values': {field: person.get(field) for field in fields}}
+
+    def person_conflict(target, incoming, prior_version, prior_source, version, source, fields):
+        return {'personKey': target['matchKey'], 'personName': f"{target['firstname']} {target['lastname']}",
+                'fields': fields, 'sourceRows': target['sourceRows'] + incoming['sourceRows'],
+                'sources': [conflict_source(prior_version, prior_source, target, fields),
+                            conflict_source(version, source, incoming, fields)],
+                'nextAction': ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. Korrigierte Teilmeldung erneut prüfen.'
+                               if 'function' in fields else 'Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. Keine automatische Übernahme.')}
+
     def comparable(person, field):
         return normalize_gender(person.get(field)) if field=='gender' else normalize_string(str(person.get(field) or ''))
     for version, source in sources:
@@ -331,7 +344,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 prior_version,prior_source=next((v,s) for v,s in sources if v.id==target['sourceRows'][0]['versionId'])
                 left,right=harmonize_missing(target,incoming,prior_source,source)
                 if target.get('sharedWithName') and incoming.get('sharedWithName') and normalize_string(target['sharedWithName'])!=normalize_string(incoming['sharedWithName']):
-                    partner_checks.append((target['sourceRows'][0]['versionId'],target['matchKey'],version.id,original['matchKey']))
+                    partner_checks.append((target['sourceRows'][0]['versionId'],target['matchKey'],version.id,original['matchKey'],
+                        person_conflict(target, incoming, prior_version, prior_source, version, source, ['sharedWithName'])))
                 conflicts = [field for field in critical if comparable(target,field) != comparable(incoming,field)
                              and not (field in {'roomType','sharedWithName'} and (not target.get(field) or not incoming.get(field)))]
                 if left and right and left!=right and 'accommodationRequirement' not in conflicts:conflicts.append('accommodationRequirement')
@@ -405,7 +419,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     shared_issues.append(issue(target,incoming,conflicts,left,right))
                 elif conflicts:
                     raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Widersprüchliche Personen-, Aufenthalts- oder Zimmerangaben in den Teilmeldungen.',
-                        details={'fields':conflicts,'sourceRows':target['sourceRows']+incoming['sourceRows']})
+                        details=person_conflict(target, incoming, prior_version, prior_source, version, source, conflicts))
                 for field in ('fisCode','competitorId','roomType','sharedWithName'):
                     if not target.get(field) and not ((can_defer or retained_decision is not None) and field in {'roomType', 'sharedWithName'}):
                         target[field]=incoming.get(field)
@@ -429,13 +443,13 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 other=next((member for member in members if member and member!=key),None)
                 if other:return aliases.get((version_id,other))
         return None
-    for left,left_key,right,right_key in partner_checks:
+    for left,left_key,right,right_key,details in partner_checks:
         if partner(left,left_key) is None or partner(left,left_key)!=partner(right,right_key):
             linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
             if aliases.get((left,left_key)) in linked_keys:
                 shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',details={'personKey':aliases.get((left,left_key))}))
             else:
-                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.')
+                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.', details=details)
     room_for_person, by_signature = {}, {}
     for version, source in sources:
         for original in source.get('rooms', []):
@@ -457,7 +471,19 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                         shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber'),
                                 'personKey': owner_key}))
                     else:
-                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche Zimmerzuordnungen in den Teilmeldungen.',details={'sourceVersionId':version.id,'row':room.get('rowNumber')})
+                        previous_room = item['room']
+                        previous_version, previous_source = next((v, s) for v, s in sources if v.id == item['versionId'])
+                        fields = [key for key in ('roomType', 'checkInDate', 'checkOutDate', 'lateCheckout', 'firstMeal', 'lastMeal', 'specialMeal')
+                                  if (normalize_string(previous_room.get(key)) != normalize_string(room.get(key))
+                                      if key == 'roomType' else previous_room.get(key) != room.get(key))]
+                        if item['keys'] != keys:
+                            fields.extend(['person1Name', 'person2Name'])
+                        name = ' / '.join(f"{p['firstname']} {p['lastname']}" for p in people if p['matchKey'] in set(keys) & set(item['keys']))
+                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche Zimmerzuordnungen in den Teilmeldungen.',
+                            details={'personName': name, 'fields': fields, 'sourceVersionId': version.id, 'row': room.get('rowNumber'),
+                                     'sources': [conflict_source(previous_version, previous_source, previous_room, fields),
+                                                 conflict_source(version, source, room, fields)],
+                                     'nextAction': 'Zimmerwunsch und Aufenthaltsdaten gemeinsam mit der Nation klären. Keine automatische Zimmerzuordnung.'})
             source_rows = [
                 {**entry, 'versionId': version.id, 'version': version.version}
                 for entry in room.get('sourceRows', [{'row': room.get('rowNumber')}])
@@ -496,15 +522,33 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     if shared_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
+    def reviewed_values(field, value):
+        if field == 'accommodationRateOverrides':
+            return {'accommodationRateCategory': value.get('category')}
+        if field == 'accommodationRequirementOverrides':
+            return {'accommodationRequirement': value.get('requirement')}
+        if field == 'operativeAccommodationOverrides':
+            return {key: command.get('new') for key, command in value.items()}
+        return {field: value}
+
     for field in ('accommodationRateOverrides','accommodationRequirementOverrides','operativeAccommodationOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
         commands={}
+        command_sources={}
         for version,source in sources:
             for key,value in source.get(field,{}).items():
                 canonical=aliases.get((version.id,key))
                 if canonical is None:continue
                 if canonical in commands and commands[canonical]!=value:
-                    raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche geprüfte Vorgaben in den Teilmeldungen.')
+                    person = next(p for p in people if p['matchKey'] == canonical)
+                    raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche geprüfte Vorgaben in den Teilmeldungen.',
+                        details={'personKey': canonical, 'personName': f"{person['firstname']} {person['lastname']}", 'fields': [field],
+                                 'sourceRows': person['sourceRows'],
+                                 'sources': [{**command_sources[canonical], 'values': reviewed_values(field, commands[canonical])},
+                                             {'family': source['replacementScope']['family'], 'versionId': version.id,
+                                              'values': reviewed_values(field, value)}],
+                                 'nextAction': 'Geprüfte Vorgaben beider Teilmeldungen abgleichen und den gemeinsamen Entwurf erneut prüfen.'})
                 commands[canonical]=deepcopy(value)
+                command_sources[canonical] = {'family': source['replacementScope']['family'], 'versionId': version.id}
         result[field]=commands
     if allow_unresolved and shared_issues:
         # Reuse the explicit decision only when the exact source files recur.

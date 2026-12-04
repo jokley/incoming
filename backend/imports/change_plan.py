@@ -159,7 +159,10 @@ def build_plan(preview, read_context, *, version=None):
                 if problem not in preview.setdefault('errors',[]):preview['errors'].append(problem)
                 preview['isValid']=False
             elif conflicts or (existing.id in protected_people and before-incoming):
-                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person in SB/FS mit widersprüchlichen Daten. Gemeinsamen Datenstand klären; kein stilles Überschreiben.', details={'personId':existing.id,'fields':[c['field'] for c in conflicts] or ['competitionIds']})
+                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person in SB/FS mit widersprüchlichen Daten. Gemeinsamen Datenstand klären; kein stilles Überschreiben.', details={'personId': existing.id, 'personName': identity['name'], 'fields': [c['field'] for c in conflicts] or ['competitionIds'],
+                    'sources': [{'family': 'Bestand', 'values': {c['field']: c['old'] for c in conflicts}},
+                                {'family': ' / '.join(sorted(family)), 'row': p.get('rowNumber'), 'values': {c['field']: c['new'] for c in conflicts}}],
+                    'nextAction': 'Gemeinsamen Nationsentwurf prüfen; geschützte Buchungen und Genehmigungen nicht überschreiben.'})
         people['update' if changes or incoming!=before else 'unchanged'].append(identity)
 
     absent = set(old)-matched
@@ -172,7 +175,9 @@ def build_plan(preview, read_context, *, version=None):
         person = old[i]
         drop = memberships[i] & in_scope if family else set()
         if drop and i in protected_people:
-            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person mit EZ-/Genehmigungsbezug: Competition-Entfernung im vollständigen gemeinsamen Prüfstand klären.')
+            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person mit EZ-/Genehmigungsbezug: Competition-Entfernung im vollständigen gemeinsamen Prüfstand klären.',
+                details={'personId': i, 'personName': f"{person['firstname']} {person['lastname']}", 'fields': ['competitionIds'],
+                         'nextAction': 'Gemeinsamen Prüfstand öffnen und die Competition-Entfernung samt Genehmigung prüfen.'})
         identity = dict(personId=i,personKey=str(i),name=f"{person['firstname']} {person['lastname']}",fisCode=person['fis_code'],competitorId=person['competitor_id'],changes=[])
         people['update' if drop else 'unchanged'].append(identity)
         member_changes['remove'] += [{**identity,'competitionId':cid} for cid in sorted(drop)]
