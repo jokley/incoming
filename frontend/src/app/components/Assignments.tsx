@@ -53,7 +53,7 @@ import type { OperationsLocationState } from '../operationsContext';
 import { usePermissions } from '../auth/AuthProvider';
 import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
-import { competitionBaseName, competitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
+import { dispositionCompetitionGroup, dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
 import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
@@ -461,7 +461,7 @@ export function Assignments() {
     const groups = new Map<string, Set<string>>();
     for (const unit of allUnitsCombined) for (const person of unit.occupants) {
       for (const membership of person.competitions ?? []) {
-        const label = competitionBaseName(membership);
+        const label = dispositionCompetitionGroup(membership);
         if (!label) continue;
         const ids = groups.get(label) ?? new Set<string>();
         ids.add(membership.id);
@@ -3223,7 +3223,7 @@ function matchesAssignmentFilters(unit: RoomBookingUnit, filters: AssignmentFilt
   const query = filters.search.trim().toLowerCase();
   if (!query) return true;
   const haystack = `${unit.nationCode} ${unit.roomTypeLabel} ${unit.occupants
-    .map((occupant) => `${occupant.firstname} ${occupant.lastname} ${competitionSearchText(occupant.competitions)}`)
+    .map((occupant) => `${occupant.firstname} ${occupant.lastname} ${dispositionCompetitionSearchText(occupant.competitions)}`)
     .join(' ')}`.toLowerCase();
   return haystack.includes(query);
 }

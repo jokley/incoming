@@ -3,7 +3,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { competitionBaseNames, competitionSummary, competitionSearchText, competitionMembershipList, disciplineDisplayName, matchesDisciplineAndGender, matchesDisciplineMembership, sportAreaLabel } from './competitionPresentation.ts';
+import { dispositionCompetitionGroup, dispositionCompetitionSummary, dispositionCompetitionSearchText, competitionBaseNames, competitionSummary, competitionSearchText, competitionMembershipList, disciplineDisplayName, matchesDisciplineAndGender, matchesDisciplineMembership, sportAreaLabel } from './competitionPresentation.ts';
 
 test('area labels normalize existing sport names without inferring competition identities', () => {
   assert.equal(sportAreaLabel('Snowboard'), 'Snowboard');
@@ -70,4 +70,20 @@ test('operational labels are compact while detail and search retain the reported
     ['Snowboard Cross','Ski Cross','Dual Moguls','Parallel Team','Snowboard Slopestyle']);
   assert.equal(competitionSummary(), '');
   assert.equal(competitionMembershipList([]), '');
+});
+
+
+test('disposition groups retain the complete FIS names for search and details', () => {
+  const moguls = [{name: "Men's Moguls"}, {name: "Women's Dual Moguls"}, {name: 'Dual Moguls Team'}];
+  const park = [{name: "Women's Freeski Halfpipe"}, {name: "Women's Freeski Big Air"},
+    {name: "Women's Slopestyle", displayName: 'Snowboard Slopestyle'}];
+  assert.deepEqual(moguls.map(dispositionCompetitionGroup), ['Moguls', 'Moguls', 'Moguls']);
+  assert.deepEqual(competitionBaseNames(moguls), ['Moguls', 'Dual Moguls']);
+  assert.equal(dispositionCompetitionSummary(park), 'Halfpipe · Big Air · Slopestyle');
+  assert.equal(dispositionCompetitionSummary([...park, ...moguls]), 'Multi');
+  assert.equal(dispositionCompetitionSummary(), '');
+  assert.equal(dispositionCompetitionGroup({name: 'Mixed Snowboard Cross Team'}), 'Snowboard Cross');
+  assert.equal(dispositionCompetitionGroup({name: 'Mixed Parallel Team'}), 'Parallel Team');
+  assert.match(dispositionCompetitionSearchText([{name: 'Dual Moguls Team'}]), /^Moguls Dual Moguls Team/);
+  assert.match(competitionMembershipList(moguls), /Women's Dual Moguls · Dual Moguls Team/);
 });
