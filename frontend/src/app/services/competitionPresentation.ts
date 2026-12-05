@@ -87,3 +87,20 @@ export function competitionSearchText(memberships?: readonly CompetitionMembersh
   return [...competitionBaseNames(memberships), ...(memberships ?? []).flatMap(item =>
     [item.name, item.displayName ?? ''])].join(' ');
 }
+
+/** Operational grouping for the disposition UI only. Membership IDs remain canonical. */
+export function dispositionCompetitionGroup(membership: CompetitionMembership): string {
+  const base = competitionBaseName(membership);
+  if (base === 'Dual Moguls' || base === 'Moguls Team') return 'Moguls';
+  return disciplineDisplayName(base);
+}
+
+export function dispositionCompetitionSummary(memberships?: readonly CompetitionMembership[]): string {
+  const groups = [...new Set(memberships?.map(dispositionCompetitionGroup).filter(Boolean))];
+  return groups.length > 3 ? 'Multi' : groups.join(' · ');
+}
+
+export function dispositionCompetitionSearchText(memberships?: readonly CompetitionMembership[]): string {
+  return (memberships ?? []).flatMap(item =>
+    [dispositionCompetitionGroup(item), item.name, item.displayName ?? '']).join(' ');
+}

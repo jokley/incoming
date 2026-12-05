@@ -1,4 +1,4 @@
-import { competitionSummary, type CompetitionMembership } from './competitionPresentation.ts';
+import { dispositionCompetitionSummary, type CompetitionMembership } from './competitionPresentation.ts';
 import type { AssignmentSlot, RoomBookingUnit, RoomBookingUnitOccupant } from '../types.ts';
 
 export function explicitRoomRequest(roomType?: string | null): string {
@@ -21,7 +21,7 @@ export function assignmentPersonContext(person: {
     person.nationCode?.trim().toUpperCase() || '—',
     gender === 'M' || gender === 'W' ? gender : '—',
     person.function?.trim() || '—',
-    competitionSummary(person.competitions),
+    dispositionCompetitionSummary(person.competitions),
   ].filter(Boolean).join(' · ');
 }
 
