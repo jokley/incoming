@@ -701,6 +701,11 @@ class ApiService {
     });
   }
 
+  async getAssignmentBookingState(athleteIds: string[], hotelIds: string[]) {
+    const params = new URLSearchParams({athleteIds: athleteIds.join(','), hotelIds: hotelIds.join(',')});
+    return this.request<Pick<AssignmentPlanningView, 'units' | 'hotels'>>(`/assignments/booking-state?${params}`);
+  }
+
   async getAssignmentPlanningView(): Promise<AssignmentPlanningView> {
     if (USE_MOCK_DATA) {
       return Promise.resolve({
@@ -739,7 +744,7 @@ class ApiService {
   }
 
   async addExternalStay(plan:import('../types').ExternalStayPlan) {
-    return this.request('/assignments/segments',{method:'POST',body:JSON.stringify(plan)});
+    return this.request<{booking: RoomBooking; affectedHotelIds?: string[]; affectedAthleteIds?: string[]}>('/assignments/segments',{method:'POST',body:JSON.stringify(plan)});
   }
 
   async resolveLegacyBedroom(bookingId: string, data: {
@@ -756,7 +761,7 @@ class ApiService {
 
   async mutateAccommodationSegment(personId:string, operation:'POST'|'PUT'|'DELETE', bookingId?:string, data?:{
     hotelId:string;roomTypeId?:string;roomNumber?:string;checkInDate:string;checkOutDate:string;joinBookingId?:string;
-  }):Promise<{success:boolean;personId:string;booking:RoomBooking|null;accommodationCoverage:import('../types').AccommodationCoverage}> {
+  }):Promise<{success:boolean;personId:string;booking:RoomBooking|null;hotelId?:string;athleteIds?:string[];accommodationCoverage:import('../types').AccommodationCoverage}> {
     return this.request(`/assignments/persons/${personId}/segments${bookingId ? `/${bookingId}` : ''}`,{
       method:operation, ...(data ? {body:JSON.stringify(data)} : {}),
     });
@@ -811,14 +816,14 @@ class ApiService {
     });
   }
 
-  async unassignRoomBookingUnit(bookingId: string): Promise<{ success: boolean; bookingId: string }> {
-    return this.request<{ success: boolean; bookingId: string }>(`/assignments/bookings/${bookingId}/unassign`, {
+  async unassignRoomBookingUnit(bookingId: string): Promise<{ success: boolean; bookingId: string; hotelId: string; athleteIds: string[] }> {
+    return this.request<{ success: boolean; bookingId: string; hotelId: string; athleteIds: string[] }>(`/assignments/bookings/${bookingId}/unassign`, {
       method: 'POST',
     });
   }
 
-  async unassignRoomBookingOccupant(bookingId: string, athleteId: string): Promise<{ success: boolean; bookingId: string; athleteId: string }> {
-    return this.request<{ success: boolean; bookingId: string; athleteId: string }>(
+  async unassignRoomBookingOccupant(bookingId: string, athleteId: string): Promise<{ success: boolean; bookingId: string; athleteId: string; hotelId: string; athleteIds: string[] }> {
+    return this.request<{ success: boolean; bookingId: string; athleteId: string; hotelId: string; athleteIds: string[] }>(
       `/assignments/bookings/${bookingId}/occupants/${athleteId}/unassign`,
       { method: 'POST' }
     );

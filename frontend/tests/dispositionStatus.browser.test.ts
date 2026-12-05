@@ -7,7 +7,10 @@ import type {AddressInfo} from 'node:net';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 
-test('person overview drills into assigned people, refreshes after persistence, and rejects stale or failed evaluations',async t=>{
+test('person overview drills into assigned people, refreshes after persistence, and rejects stale or failed evaluations', t => checkDisposition(t));
+test('confirmed booking updates before quota refresh and survives read failure', t => checkDisposition(t, true));
+
+async function checkDisposition(t: import('node:test').TestContext, bookingSyncOnly = false) {
  const root=fileURLToPath(new URL('../',import.meta.url));
  const vite=await createServer({root,configFile:`${root}vite.config.ts`,envFile:false,base:'/',cacheDir:await mkdtemp(`${tmpdir()}/incoming-status-`),define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')},server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
  t.after(()=>vite.close());await vite.listen();
@@ -19,6 +22,8 @@ test('person overview drills into assigned people, refreshes after persistence, 
  let releaseFamily:()=>void=()=>{};
  let familyGate=Promise.resolve();
  let mutationGate=Promise.resolve();let releaseMutation:()=>void=()=>{};
+ let quotaGate=Promise.resolve();let releaseQuota:()=>void=()=>{};
+ let failBookingState=false;
  const seed=[['full','Vollständig','FULLY_ASSIGNED','MATCH','NO_SINGLE_USE','Snowboard'],['partial','Teilweise','PARTIALLY_ASSIGNED','UNKNOWN','NO_SINGLE_USE','Freestyle'],['open','Offen','UNASSIGNED','UNASSIGNED','NO_SINGLE_USE','Snowboard'],['conflict','Konflikt','CONFLICT','UNKNOWN','NO_SINGLE_USE','Snowboard'],['mismatch','Wunschabweichung','FULLY_ASSIGNED','MISMATCH','APPROVED_EXTRA','Freestyle'],['orphan','Kontextlos','FULLY_ASSIGNED','MATCH','PENDING','Snowboard']];
  const people=()=>seed.map(([id,name,coverage,wish,ez,family])=>{
   const segments=coverage==='UNASSIGNED'?[]:[{...interval,bookingId:`booking-${id}`,hotelId:'h',hotelName:'Synthetic Hotel',roomTypeId:'r',roomTypeName:'DZ',roomNumber:id,countsAsSingle:id==='orphan'?single:id==='mismatch'&&singleWish,conflictCodes:coverage==='CONFLICT'?['BOOKING_OVERLAP']:[],capacity:2,occupantCount:1,physicalUsage:'SOLE_DOUBLE',comparison:wish}];
@@ -81,10 +86,20 @@ test('person overview drills into assigned people, refreshes after persistence, 
   if(path==='/fis/official-quotas'){
    assert.equal(url.searchParams.get('includePeople'),'true');
    const payload=overview(url.searchParams);
+   await quotaGate;
    if(delayFamily&&url.searchParams.get('sportFamily')==='Freestyle')await familyGate;
    return route.fulfill({status:fail?503:200,json:fail?{message:'Synthetic unavailable'}:payload});
   }
-  if(req.method()==='PUT'&&path==='/assignments/bookings/booking-orphan'){writes.push(path);await mutationGate;single=JSON.parse(req.postData()!).countsAsSingle;return route.fulfill({json:{success:true}});}
+  if(path==='/assignments/booking-state'){
+   const snapshot=planning();
+   const ids=new Set(url.searchParams.get('athleteIds')?.split(','));
+   const keep=(units:typeof snapshot.units.assigned)=>units.filter(unit=>unit.occupants.some(p=>ids.has(p.athleteId)));
+   return route.fulfill({status:failBookingState?503:200,json:failBookingState?{message:'Projection unavailable'}:{
+     hotels:snapshot.hotels, units:{assigned:keep(snapshot.units.assigned),unassigned:keep(snapshot.units.unassigned)},
+   }});
+  }
+  const confirmed=(...ids:string[])=>({hotel:{id:'h'},occupants:ids.map(id=>({athlete:{id}}))});
+  if(req.method()==='PUT'&&path==='/assignments/bookings/booking-orphan'){writes.push(path);await mutationGate;single=JSON.parse(req.postData()!).countsAsSingle;return route.fulfill({json:confirmed('orphan')});}
   if(path==='/import/approvals/99')return route.fulfill({json:{importSession:{id:'s1'}}});
   if(path==='/import/sessions')return route.fulfill({json:[]});
   if(path==='/assignments/availability'){
@@ -102,21 +117,21 @@ test('person overview drills into assigned people, refreshes after persistence, 
   }
   if(req.method()==='PUT'&&path==='/assignments/bookings/legacy-booking'){
     legacySingle=req.postDataJSON().countsAsSingle;
-    return route.fulfill({json:{id:'legacy-booking',countsAsSingle:legacySingle}});
+    return route.fulfill({json:{...confirmed('full'),id:'legacy-booking',countsAsSingle:legacySingle}});
   }
   if(req.method()==='POST'&&path==='/assignments/bookings/legacy-booking/bedroom'){
     legacyBedroom=req.postDataJSON().bedroomIndex;
-    return route.fulfill({json:{id:'legacy-booking',bedroomIndex:legacyBedroom}});
+    return route.fulfill({json:{...confirmed('full'),id:'legacy-booking',bedroomIndex:legacyBedroom}});
   }
   if(req.method()==='POST'&&path==='/assignments/segments'&&legacyMode){
     const target=req.postDataJSON();
     if (target.joinBookingId==='legacy-booking') {
       legacySingle=false;
       legacyJoined=true;
-      return route.fulfill({status:201,json:{success:true,booking:{id:'legacy-booking',countsAsSingle:false},people:[]}});
+      return route.fulfill({status:201,json:{success:true,booking:{...confirmed('full','open'),id:'legacy-booking',countsAsSingle:false},people:[]}});
     }
     newBedroom=target.bedroomIndex;
-    return route.fulfill({status:201,json:{success:true,booking:{id:'new-bedroom',bedroomIndex:newBedroom},people:[]}});
+    return route.fulfill({status:201,json:{success:true,booking:{...confirmed('open'),id:'new-bedroom',bedroomIndex:newBedroom},people:[]}});
   }
   if(req.method()==='POST'&&path==='/assignments/segments')return route.fulfill({status:409,json:{message:'Synthetic stale target; no booking changed.'}});
   if(path.startsWith('/assignments/planning-view/validations/'))return route.fulfill({json:{validations:[]}});
@@ -126,6 +141,48 @@ test('person overview drills into assigned people, refreshes after persistence, 
  await page.goto(`${origin}/assignments`);
  const summary=page.locator('section[aria-label="Personen Soll/Ist"]');
  await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor({timeout:30000});
+ if(bookingSyncOnly){
+  await summary.getByRole('button',{name:'EZ ungeklärt 1',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Kontextlos · AUT',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:/Buchung booking-orphan/}).click();
+  const bookingDialog=page.getByRole('dialog');
+  const checkbox=bookingDialog.getByLabel('Als EZ werten',{exact:true});
+  await checkbox.waitFor();
+  const initialReads=requests.length;
+  for(let i=0;i<11;i++){
+   const wasSingle=single;
+   if(i===0) quotaGate=new Promise<void>(resolve=>{releaseQuota=resolve;});
+   const start=performance.now();
+   const confirmed=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/booking-orphan'));
+   await checkbox.click();
+   if(wasSingle) await page.getByRole('dialog',{name:'EZ-Nutzung aufheben',exact:true})
+     .getByRole('button',{name:'EZ-Nutzung aufheben',exact:true}).click();
+   await confirmed;
+   const server=performance.now();
+   await page.waitForFunction(expected => [...document.querySelectorAll('input[type="checkbox"]')]
+     .some(input=>input.getAttribute('aria-label')==='Als EZ werten' && (input as HTMLInputElement).checked===expected),!wasSingle);
+   if(i) t.diagnostic(JSON.stringify({mutationMs:server-start,visibleMs:performance.now()-start}));
+   if(i===0){
+    await page.getByText('Quoten und Personenstatus werden aktualisiert …',{exact:true}).waitFor();
+    assert.equal(await summary.locator('button').filter({hasText:'Vollständig —'}).isDisabled(),true);
+    releaseQuota();
+   }
+   await summary.locator('button').filter({hasText:'Vollständig 3 / 6'}).waitFor();
+  }
+  assert.equal(requests.slice(initialReads).filter(path=>path==='GET /assignments/booking-state').length,11);
+  assert.ok(!requests.slice(initialReads).some(path=>path==='GET /assignments/planning-view'||path==='GET /athletes'));
+  failBookingState=true;
+  await checkbox.click();
+  await page.getByText('Buchung gespeichert. Die Zimmeransicht konnte nicht aktualisiert werden.',{exact:false}).waitFor();
+  assert.equal(single,true);
+  assert.equal(await page.getByText('Quotenanpassung fehlgeschlagen',{exact:true}).count(),0);
+  await bookingDialog.getByRole('button',{name:'Schließen',exact:true}).click();
+  failBookingState=false;
+  await page.getByRole('button',{name:'Ansicht aktualisieren',exact:true}).click();
+  await page.getByRole('button',{name:'Ansicht aktualisieren',exact:true}).waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+  return;
+ }
  // Status and nation filters browse the same people without creating demands.
  const statusFilters=page.getByText('Status',{exact:true}).locator('..');
  await statusFilters.getByRole('button',{name:'Zugewiesen',exact:true}).click();
@@ -371,7 +428,7 @@ test('person overview drills into assigned people, refreshes after persistence, 
  assert.equal(joinedPayload.confirmReleaseSingleUse,true);
  await roomOne.getByText(/DZ · 2\/2 · Voll/).waitFor();
  assert.deepEqual(errors,[]);
-});
+}
 
 test('provisional real people remain draggable and blocked selections preserve real tasks',async t=>{
  const root=fileURLToPath(new URL('../',import.meta.url));

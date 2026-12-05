@@ -15,7 +15,7 @@ export function ExternalStayPreview({plan}:{plan:ExternalStayPlan}) {
 
 export type ExternalStayTarget=Pick<DispositionItem,'occupants'|'openPeriod'> & {replaceStandard?:boolean};
 
-export function ExternalStayDialog({item,hotels,onClose,onComplete}:{item:ExternalStayTarget;hotels:AssignmentGridHotel[];onClose:()=>void;onComplete:(ids:string[])=>Promise<void>}) {
+export function ExternalStayDialog({item,hotels,onClose,onComplete}:{item:ExternalStayTarget;hotels:AssignmentGridHotel[];onClose:()=>void;onComplete:(result:Awaited<ReturnType<typeof api.addExternalStay>>,ids:string[])=>Promise<void>}) {
   const eligibility=externalStayEligibility(item.occupants);
   const [selection,setSelection]=useState(eligibility.defaultSelection),[hotelId,setHotelId]=useState('');
   const [start,setStart]=useState(item.openPeriod.checkInDate ?? ''),[end,setEnd]=useState(item.openPeriod.checkOutDate ?? '');
@@ -51,7 +51,7 @@ export function ExternalStayDialog({item,hotels,onClose,onComplete}:{item:Extern
     </div></DialogContent>
     <DialogActions><Button disabled={saving} onClick={onClose}>Abbrechen</Button><Button variant="contained" disabled={saving || loading || !matches} onClick={async()=>{
       if(!plan || !matches)return;setSaving(true);setError('');
-      try {await api.addExternalStay(plan);await onComplete(plan.athleteIds);onClose();}
+      try {const result=await api.addExternalStay(plan);await onComplete(result,plan.athleteIds);onClose();}
       catch(reason){setError(reason instanceof Error ? reason.message : 'Zuweisung fehlgeschlagen.');setPlan(null);}
       finally{setSaving(false);}
     }}>Speichern</Button></DialogActions>

@@ -11,7 +11,7 @@ import { accommodationView } from '../../services/segmentWorkflow';
 
 const dateLabel=(value:string|null)=>value ? value.slice(5).split('-').reverse().join('.') : '—';
 
-export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposition,onSplit,canSplit,onExternal}:{people:RoomBookingUnitOccupant[];canEdit:boolean;onChanged:(personId:string)=>Promise<void>;onShowDisposition?:(personId:string,interval:AccommodationInterval)=>void;onSplit?:(bookingId:string)=>void;canSplit?:(bookingId:string)=>boolean;onExternal?:(people:RoomBookingUnitOccupant[])=>void}) {
+export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposition,onSplit,canSplit,onExternal}:{people:RoomBookingUnitOccupant[];canEdit:boolean;onChanged:(personId:string, scope?:{hotelId:string;athleteIds:string[]})=>Promise<void>;onShowDisposition?:(personId:string,interval:AccommodationInterval)=>void;onSplit?:(bookingId:string)=>void;canSplit?:(bookingId:string)=>boolean;onExternal?:(people:RoomBookingUnitOccupant[])=>void}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const [current,setCurrent]=useState<Record<string,{source:AccommodationCoverage;value:AccommodationCoverage}>>({});
   const coverageFor=(person:RoomBookingUnitOccupant)=>{
@@ -23,7 +23,8 @@ export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposi
     try {
       const result=await api.mutateAccommodationSegment(person.athleteId,'DELETE',bookingId);
       setCurrent(values=>({...values,[person.athleteId]:{source:person.accommodationCoverage!,value:result.accommodationCoverage}}));
-      await onChanged(person.athleteId);
+      await onChanged(person.athleteId, result.hotelId && result.athleteIds
+        ? {hotelId:result.hotelId,athleteIds:result.athleteIds} : undefined);
     } catch(failure) {setError(failure instanceof Error ? failure.message : 'Zuweisung fehlgeschlagen.');}
     finally {setBusy(false);}
   };
