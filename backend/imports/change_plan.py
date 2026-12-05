@@ -7,7 +7,7 @@ import sqlalchemy as sa
 from models import (db, Athlete, AthleteCompetition, RoomBooking, RoomBookingOccupant,
     RoomAssignment, FisRoomAssignment, ImportSession, ImportSessionVersion,
     ImportApproval, ImportSessionEvent, Event, EventCompetition, Competition, WorldChampion, WorldChampionRecognition, AuditEvent)
-from .identity import _find_existing_athlete
+from .identity import _find_existing_athlete, cancellation_is_source_only
 from .event_context import ImportValidationError
 
 
@@ -106,6 +106,9 @@ def build_plan(preview, read_context, *, version=None):
     strong_cancellations = set()
     from .normalization import canonical_fis_code, normalize_whitespace
     for entry in preview.get('cancelledPeople', []):
+        source_family = entry.get('sourceFamily') if family or preview.get('submissionSources') else None
+        if cancellation_is_source_only(entry, read_context.athlete_maps, source_family):
+            continue
         existing = _find_existing_athlete(entry, read_context.athlete_maps)
         if existing and existing.id in old:
             cancelled.setdefault(existing.id, set()).add(entry.get('sourceFamily'))
@@ -159,7 +162,10 @@ def build_plan(preview, read_context, *, version=None):
                 if problem not in preview.setdefault('errors',[]):preview['errors'].append(problem)
                 preview['isValid']=False
             elif conflicts or (existing.id in protected_people and before-incoming):
-                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person in SB/FS mit widersprüchlichen Daten. Gemeinsamen Datenstand klären; kein stilles Überschreiben.', details={'personId':existing.id,'fields':[c['field'] for c in conflicts] or ['competitionIds']})
+                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person in SB/FS mit widersprüchlichen Daten. Gemeinsamen Datenstand klären; kein stilles Überschreiben.', details={'personId': existing.id, 'personName': identity['name'], 'fields': [c['field'] for c in conflicts] or ['competitionIds'],
+                    'sources': [{'family': 'Bestand', 'values': {c['field']: c['old'] for c in conflicts}},
+                                {'family': ' / '.join(sorted(family)), 'row': p.get('rowNumber'), 'values': {c['field']: c['new'] for c in conflicts}}],
+                    'nextAction': 'Gemeinsamen Nationsentwurf prüfen; geschützte Buchungen und Genehmigungen nicht überschreiben.'})
         people['update' if changes or incoming!=before else 'unchanged'].append(identity)
 
     absent = set(old)-matched
@@ -172,11 +178,16 @@ def build_plan(preview, read_context, *, version=None):
         person = old[i]
         drop = memberships[i] & in_scope if family else set()
         if drop and i in protected_people:
-            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person mit EZ-/Genehmigungsbezug: Competition-Entfernung im vollständigen gemeinsamen Prüfstand klären.')
+            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Gemeinsame Person mit EZ-/Genehmigungsbezug: Competition-Entfernung im vollständigen gemeinsamen Prüfstand klären.',
+                details={'personId': i, 'personName': f"{person['firstname']} {person['lastname']}", 'fields': ['competitionIds'],
+                         'nextAction': 'Gemeinsamen Prüfstand öffnen und die Competition-Entfernung samt Genehmigung prüfen.'})
         identity = dict(personId=i,personKey=str(i),name=f"{person['firstname']} {person['lastname']}",fisCode=person['fis_code'],competitorId=person['competitor_id'],changes=[])
         people['update' if drop else 'unchanged'].append(identity)
         member_changes['remove'] += [{**identity,'competitionId':cid} for cid in sorted(drop)]
         member_changes['unchanged'] += [{**identity,'competitionId':cid} for cid in sorted(memberships[i]-drop)]
+    if any(old[i].get('operative_stay_segments') for i in removed):
+        raise ImportValidationError('OPERATIVE_STAY_SEGMENTS_PROTECTED',
+            'Der Import würde eine Person mit manuell gepflegten Aufenthaltsabschnitten entfernen.')
     affected_bookings = {o['room_booking_id'] for o in snapshot['occupants'] if o['athlete_id'] in removed}
     empty_bookings = {bid for bid in affected_bookings if all(o['athlete_id'] in removed for o in snapshot['occupants'] if o['room_booking_id']==bid)}
     removed_occupants = [o for o in snapshot['occupants'] if o['athlete_id'] in removed]

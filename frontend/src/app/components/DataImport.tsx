@@ -1,3 +1,4 @@
+import {groupImportHistory, importHistoryDocument, importHistoryTitle, type ImportHistoryEvent} from '../services/importHistory';
 import { concreteRoomDemand, excelDemandRecords } from '../services/planningCalculations';
 import type {AccommodationRequirement, NNPlanningControls} from '../types';
 import {OfficialLinkDialog,type OfficialLinkProposal} from './OfficialLinkDialog';
@@ -18,14 +19,14 @@ import { canConfirmReview, importReviewRequest } from '../services/importReview'
 import { FisDeviationBadge } from './AccommodationRequirementField';
 import { requirementLabel } from '../services/accommodationRequirement';
 import type { SingleRoomQuotaExemptReason } from '../types';
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router';
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useBlocker, useSearchParams } from 'react-router';
 import { Tooltip, ToggleButton, ToggleButtonGroup } from '@mui/material';
-import { AlertTriangle, CheckCircle, ChevronDown, ChevronRight, Clock3, Crown, FileCheck2, FileText, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Crown, FileCheck2, FileText, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
 
 import { api } from '../services/api';
 import { canonicalSessionState, currentPreviewDetail } from '../services/importPreview';
-import { archiveImportSessionChecked, importConfirmationMessage } from '../services/importConfirmation';
+import { archiveImportSessionChecked, importConfirmationMessage, importErrorMessage } from '../services/importConfirmation';
 import { competitionDisplayName, competitionMembershipList, previewEventGroupLabel, sportAreaLabel, sportAreaValue } from '../services/competitionPresentation';
 import type { FisImportIssue, FisImportPreview, ImportChange } from '../types';
 import { closedImportStatuses, hasOpenSubmissions, importQueueSession, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession, type NationClarification } from '../data/importSessions';
@@ -73,11 +74,11 @@ export function DataImport() {
   const reportImportError=(e:unknown,fallback:string)=>{
     const issue=e as {error?:string;details?:OfficialLinkProposal};
     if(issue?.error==='OFFICIAL_IDENTITY_REVIEW_REQUIRED'&&issue.details?.token)setOfficialProposal(issue.details);
-    setError(e instanceof Error?e.message:fallback);
+    setError(importErrorMessage(e,fallback));
   };
   const permissions = usePermissions();
   const importAllowed = permissions.canManageImports;
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [selected, setSelected] = useState<ImportSession | null>(null);
   const [closingSession,setClosingSession]=useState<ImportQueueSession|null>(null);
   const [closeError,setCloseError]=useState<string|null>(null);
@@ -96,6 +97,17 @@ export function DataImport() {
   const [quotaPeopleFilter,setQuotaPeopleFilter]=useState<QuotaPeopleFilter|null>(null);
   useEffect(()=>{setGrouped(true);setPersonKey(null);setPersonFilter('all');setPersonSearch('');setQuotaPeopleFilter(null);},[selected?.id,selected?.currentVersionId]);
   useEffect(()=>setDisplayFamily('all'),[selected?.id]);
+  const requestedArea = searchParams.get('area');
+  const workspace = requestedArea === 'Aufgaben' || requestedArea === 'Übersicht' || requestedArea === 'Import'
+    ? requestedArea : selected && closedImportStatuses.has(selected.status) ? 'Übersicht' : 'Import';
+  const setWorkspace = (area: 'Aufgaben' | 'Import' | 'Übersicht') => {
+    const next = new URLSearchParams(searchParams);
+    if (selected) next.set('sessionId', selected.id);
+    next.set('area', area);
+    setSearchParams(next, {replace:true});
+  };
+  const workspaceScroll = useRef<HTMLDivElement>(null);
+  const [questionAnchor, setQuestionAnchor] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
   const [activeTask, setActiveTask] = useState<OperationsTask | null>(null);
   const [shownDecisionId, setShownDecisionId] = useState<string | null>(searchParams.get('decisionId'));
@@ -106,21 +118,33 @@ export function DataImport() {
   const [savingTask, setSavingTask] = useState(false);
   const [destructiveConfirmed,setDestructiveConfirmed]=useState(false);
   useEffect(()=>{setDestructiveConfirmed(false);},[preview?.changePlan?.digest]);
-  const { eventId, selectedEvent } = useActiveEvent();
+  const { eventId } = useActiveEvent();
   useActiveEventBlocker(Boolean(selected || preview || files.length || loading || confirming || savingTask), 'Bitte den laufenden Import-Review zuerst abschließen oder verlassen.');
 
   const updateQueue = (updated: ImportSession) => {
     const summary = importQueueSession(updated);
-    setSessions(rows => rows.some(row => row.id === summary.id)
-      ? rows.map(row => row.id === summary.id ? summary : row) : [summary, ...rows]);
+    setSessions(rows => {
+      const current = rows.find(row => row.id === summary.id);
+      const next = {...summary,
+        importedAt: summary.importedAt ?? current?.importedAt,
+        unresolvedAccommodationCount: summary.unresolvedAccommodationCount ?? current?.unresolvedAccommodationCount,
+        matchesDecision: current?.matchesDecision};
+      const updatedRows = rows.map(row => row.id === next.id ? next
+        : row.nation === next.nation && summary.unresolvedAccommodationCount !== undefined
+          ? {...row, unresolvedAccommodationCount: summary.unresolvedAccommodationCount} : row);
+      return current ? updatedRows : [next, ...updatedRows];
+    });
   };
   useEffect(() => { setSessions([]); }, [eventId]);
+  const loadedSessionId = useRef<string | null>(null);
   const requested = searchParams.get('sessionId');
   const requestedDecision = searchParams.get('decisionId');
   const requestedNation = searchParams.get('nation');
+  const requestedPerson = searchParams.get('personKey');
+  const openedPersonLink = useRef<string | null>(null);
   useEffect(() => { setShownDecisionId(requestedDecision); }, [requestedDecision]);
   useEffect(() => {
-    if (!eventId) return;
+    if (!eventId || (requested && requested === loadedSessionId.current)) return;
     let current = true;
     void api.getImportQueue(requested ? null : requestedDecision).then(async loaded => {
       if (!current) return;
@@ -129,18 +153,74 @@ export function DataImport() {
         : requestedDecision ? loaded.find(session => session.matchesDecision)
         : requestedNation ? loaded.find(session => session.nation === requestedNation && !['CANCELLED','REPLACED'].includes(session.status))
         : undefined;
-      if (match) await selectSession(match);
+      if (match && match.id !== loadedSessionId.current) await selectSession(match);
     }).catch(e => {
       if (current) setError(e instanceof Error ? e.message : 'Sessions konnten nicht geladen werden');
     });
     return () => { current = false; };
   }, [eventId, requested, requestedDecision, requestedNation]);
 
-  const selectSession = async (session: Pick<ImportQueueSession, 'id'>) => {
+  useEffect(() => {
+    if (workspaceScroll.current) workspaceScroll.current.scrollTop = 0;
+  }, [workspace, selected?.id]);
+  useEffect(() => {
+    if (workspace !== 'Übersicht' || !questionAnchor) return;
+    const target = document.getElementById(questionAnchor);
+    if (target instanceof HTMLDetailsElement) target.open = true;
+    target?.scrollIntoView({block:'center'});
+    target?.focus({preventScroll:true});
+    setQuestionAnchor(null);
+  }, [workspace, questionAnchor]);
+  const showQuestion = (id = 'nation-clarifications') => {
+    switchArea('Übersicht');
+    setQuestionAnchor(id);
+  };
+  const editorOpen = Boolean(personKey || activeTask || question || officialProposal || closingSession || shownDecisionId);
+  const navigationBusy = loading || confirming || savingTask || questionBusy;
+  const acceptedAreaChange = useRef(false);
+  const routeBlocker = useBlocker(({currentLocation,nextLocation}) => {
+    if (acceptedAreaChange.current) return false;
+    return (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search)
+      && Boolean(navigationBusy || editorOpen || files.length);
+  });
+  const switchArea = (area: 'Aufgaben' | 'Import' | 'Übersicht') => {
+    if (area === workspace) return;
+    acceptedAreaChange.current = true;
+    setWorkspace(area);
+    acceptedAreaChange.current = false;
+  };
+  useEffect(() => {
+    if (routeBlocker.state !== 'blocked') return;
+    if (navigationBusy || editorOpen) {
+      routeBlocker.reset();
+    } else if (window.confirm('Ausgewählte Dateien verwerfen und die Importansicht verlassen?')) {
+      routeBlocker.proceed();
+    } else {
+      routeBlocker.reset();
+    }
+  }, [routeBlocker, navigationBusy, editorOpen]);
+  const chooseSession = (session: ImportQueueSession, area?: 'Aufgaben') => {
+    if (navigationBusy || editorOpen) return;
+    if (session.id === selected?.id) {
+      if (area) switchArea(area);
+      return;
+    }
+    if (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Nation wechseln?')) return;
+    void selectSession(session, true, area);
+  };
+
+  const selectSession = async (session: Pick<ImportQueueSession, 'id'>, remember = false, area?: 'Aufgaben') => {
     setLoading(true);
     try {
       const full = await api.getImportSession(session.id, 'workspace');
       if (full.preview?.eventId && String(full.preview.eventId) !== eventId) throw new Error('Importsession gehört zu einem anderen Event.');
+      loadedSessionId.current = full.id;
+      if (remember) {
+        acceptedAreaChange.current = true;
+        setSearchParams({sessionId:full.id, ...(area ? {area} : {})}, {replace:true});
+        acceptedAreaChange.current = false;
+      }
+      setDetail(null);
       setSelected(full); setPreview(closedImportStatuses.has(full.status)?null:full.preview ?? null);
       setFiles([]); setSuccess(null); setError(null);
       updateQueue(full);
@@ -156,7 +236,7 @@ export function DataImport() {
     if(input)input.value=''; // The same file pair may be selected again for a reimport.
   };
   const cancel = () => { setFiles([]); setPreview(selected?.preview ?? null); setError(null); setSuccess(null); const input = document.getElementById('fis-files-input') as HTMLInputElement | null; if (input) input.value = ''; };
-  const runPreview = async () => { if (files.length < 2 || !eventId) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; setSelected(uploaded); setFiles([]); updateQueue(uploaded);
+  const runPreview = async () => { if (files.length < 2 || !eventId) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setFiles([]); updateQueue(uploaded);
       if(result.reusedKnownFiles){
         setPreview(uploaded.preview ? {...uploaded.preview,planStale:uploaded.preview.planStale||result.knownFilesRequiresReview} : null);
         return;
@@ -176,8 +256,8 @@ export function DataImport() {
   };
   const abortSession = async () => { if (!selected) return; setConfirming(true); setError(null); try { const restored=await api.cancelImportSession(selected.id,selected.currentVersionId); const keep=restored.status!=='CANCELLED'||Boolean(restored.submissions?.length);setSelected(keep?restored:null); setPreview(null);
       if(keep)setPreview(restored.preview??null);updateQueue(restored); setFiles([]); setSuccess('Aktuelle Prüfversion abgebrochen. Frühere Imports, Personen und Genehmigungen bleiben erhalten.'); } catch(e) { setError(e instanceof Error ? e.message : 'Importsession konnte nicht abgebrochen werden'); } finally { setConfirming(false); } };
-  const approve = async () => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale)})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) updateQueue(updated.selected); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); setError(e instanceof Error ? e.message : 'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
-  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); setError(e instanceof Error ? e.message : 'Import fehlgeschlagen'); } finally { setConfirming(false); } };
+  const approve = async () => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale)})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) updateQueue(updated.selected); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
+  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Import fehlgeschlagen'); } finally { setConfirming(false); } };
   const recheck = async () => {
     if(!selected)return;
     setConfirming(true);setError(null);
@@ -336,6 +416,7 @@ export function DataImport() {
   },[preview,displayFamily,control,peopleInView,roomsInView,scopedFindings]);
   const accommodationCounts={REQUIRED:0,NO_ROOM:0,NO_DISPO:0,UNRESOLVED:0};
   for (const person of peopleInView) accommodationCounts[person.accommodationRequirement??'REQUIRED']++;
+  const unresolvedPeople = useMemo(() => [...peopleInView].filter(person => person.accommodationRequirement === 'UNRESOLVED'), [peopleInView]);
   const roomDemandLabel=usePreviewRoomDemand(preview,selected?.nnPlanning);
 
   const canEditPreview=importAllowed&&!savingTask&&!loading&&!confirming&&Boolean(selected)&&!['APPROVED','IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status);
@@ -383,6 +464,19 @@ export function DataImport() {
       && personMatchesImportFilter(p,personFilter,viewPreview!,viewControl,scopedFindings)&&personMatchesQuotaFilter(p,quotaPeopleFilter);
   });
   const filteredPeopleRows=visiblePeopleIndices.map(index=>peopleRows[index]);
+  useEffect(() => {
+    if (!requestedPerson) {
+      openedPersonLink.current = null;
+      return;
+    }
+    const identity = `${requested ?? requestedNation}/${requestedPerson}`;
+    if (openedPersonLink.current !== identity && selected
+        && (requested ? selected.id===requested : selected.nation===requestedNation)
+        && peopleByKey.has(requestedPerson) && !navigationBusy && !editorOpen) {
+      openedPersonLink.current = identity;
+      setPersonKey(requestedPerson);
+    }
+  }, [requested, requestedNation, requestedPerson, selected, peopleByKey, navigationBusy, editorOpen]);
   const activePerson=personKey ? peopleByKey.get(personKey) : undefined;
   const roomRows = preview?.rooms.map(r => {
     const statuses=statusesFor('rooms',r.sourceRowKey,r.rowNumber);
@@ -407,77 +501,117 @@ export function DataImport() {
     :grouped&&preview&&detail?.title==='Zimmer der Importvorschau'
       ?groupImportItems(visibleRoomIndices,index=>roomImportPlacement(preview.rooms[index],preview,selected?.importControl)).map(section=>({...section,items:section.items.map(index=>roomRows[index])})):undefined;
 
-  return <div className="min-h-full xl:h-full xl:min-h-0 bg-[var(--ops-background)] text-[var(--ops-text)]">
+  const sportFilter = <ToggleButtonGroup size="small" exclusive value={displayFamily} aria-label="Sportfamilie anzeigen"
+    onChange={(_,value:typeof displayFamily|null)=>{if(value!==null)setDisplayFamily(value);}}>
+    <ToggleButton value="all">Gesamt</ToggleButton>
+    <ToggleButton value="Freestyle">Freestyle / Freeski</ToggleButton>
+    <ToggleButton value="Snowboard">Snowboard</ToggleButton>
+  </ToggleButtonGroup>;
+  const previewPanel = selected ? preview && !closedImportStatuses.has(selected.status) && workspace !== 'Aufgaben' && <PreviewCard section={workspace==='Import'?'import':'quotas'} roomDemandLabel={roomDemandLabel} displayFamily={displayFamily} displayControl={sportFilter} scopeLabel={reviewScopeLabel} viewFindings={scopedFindings} operational={selected.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} onGrouped={setGrouped} onPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} control={viewControl} onFilter={(area,filter)=>{setQuotaPeopleFilter(null);setPersonFilter(filter);setPersonSearch('');setDetail({title:area==='people'?'Personen der Importvorschau':'Zimmer der Importvorschau',headers:area==='people'?PEOPLE_HEADERS:['Person 1','Person 2','Zimmer','Aufenthalt','Importstatus']});}} preview={viewPreview} peopleRows={filteredPeopleRows} roomRows={filteredRoomRows} onOpen={d=>{if(['Personen der Importvorschau','Zimmer der Importvorschau'].includes(d.title)){setQuotaPeopleFilter(null);setPersonFilter('all');setPersonSearch('');}setDetail(d);}}/> : null;
+
+  return <div className="ops-import-ui min-h-full xl:h-full xl:min-h-0 bg-[var(--ops-background)] text-[var(--ops-text)]">
     <input id="fis-files-input" type="file" accept=".xlsx,.xls" multiple disabled={!importAllowed||loading||confirming||savingTask} className="hidden" onChange={e=>handleFiles(e.target.files)}/>
-    <SplitPageLayout className="flex min-h-full flex-col gap-5 space-y-0 xl:h-full xl:min-h-0">
-      <PageHeader eyebrow="Operations Center" title="Import Center" subtitle="Nationen prüfen, freigeben und kontrolliert importieren." meta={selected ? <><StatusChip tone={!preview||preview.planStale||preview.quotaRulesChanged ? 'warning' : selected.errors ? 'error' : selected.approvals.some(a => a.decision === 'PENDING') ? 'warning' : 'success'}>{closedImportStatuses.has(selected.status)?IMPORT_SESSION_STATUS[selected.status]:!preview||preview.planStale||preview.quotaRulesChanged?'Prüfung erforderlich':IMPORT_SESSION_STATUS[selected.status]}</StatusChip><span className="text-sm text-[var(--ops-text-muted)]">{selected.nation} · {importScopeLabel(preview) || 'Nationsentwurf'}</span></> : <StatusChip tone="primary">Dateien hinzufügen</StatusChip>} />
+    <SplitPageLayout className="flex min-h-full flex-col gap-3 space-y-0 xl:h-full xl:min-h-0">
+      <PageHeader title={<span className="flex items-center justify-between gap-2">
+        Import Center
+        {selected && <a className="text-xs font-semibold text-[var(--ops-primary)] underline xl:hidden" href="#nation-workspace">Zu {selected.nation}</a>}
+      </span>} className="px-4 py-2 [&_h1]:text-lg" />
     {files.length>0&&<details className="mx-5 mb-3 text-sm"><summary className="cursor-pointer">Sonderaktion: vollständige Nation ersetzen</summary><label className="mt-2 flex gap-2"><input type="checkbox" checked={fullReplacement} onChange={e=>setFullReplacement(e.target.checked)} disabled={loading||confirming}/>Diese Dateien bilden die vollständige Nation. Fehlende Personen können nach Prüfung und Bestätigung entfernt werden.</label></details>}
-      <div className="flex flex-col gap-5 xl:min-h-0 xl:flex-1 xl:flex-row">
-        <ImportQueue sessions={sessions} selectedId={selected?.id ?? null} onSelect={selectSession} onClose={importAllowed?session=>{setCloseError(null);setClosingSession(session);}:undefined} busy={loading||confirming||savingTask||questionBusy} />
+      <div className="flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row">
+        <ImportQueue sessions={sessions} selectedId={selected?.id ?? null} onSelect={chooseSession} onClose={importAllowed?session=>{setCloseError(null);setClosingSession(session);}:undefined} busy={navigationBusy||editorOpen} />
         <ContentCard surface="raised" className="min-w-0 shrink-0 overflow-hidden xl:min-h-0 xl:flex-1">
-          <div className="xl:h-full xl:overflow-y-auto"><div className="border-b border-[var(--ops-divider)] p-5"><span className="text-sm text-[var(--ops-text-muted)]">Veranstaltung: <strong className="text-[var(--ops-text)]">{selectedEvent?.name}</strong></span></div>
+          <div ref={workspaceScroll} id="nation-workspace" tabIndex={-1} className="xl:h-full xl:overflow-y-auto">
             {!selected ? <NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
-            <div className="sticky top-0 z-10 flex flex-wrap items-start justify-between gap-3 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] px-5 py-4">
-              <div><SectionHeader title="Importprüfung" /><h2 className="mt-1 text-xl font-extrabold">{selected.nation} – {importScopeLabel(preview) || 'Nationsentwurf'}</h2><p className="text-xs text-[var(--ops-text-muted)]">{closedImportStatuses.has(selected.status) ? 'Workflow geschlossen · Historie bleibt erhalten.' : preview ? `${preview.people.length} eindeutige Personen · ${preview.people.filter(p=>(p.function??'').toLowerCase()==='athlete').length} Athleten · ${preview.people.filter(p=>(p.function??'').toLowerCase()!=='athlete').length} Officials` : files.length ? 'Nation wird anhand der Dateien erkannt.' : 'Nationsentwurf wird geprüft.'}</p></div>
-              <StatusChip tone={!preview||preview.planStale||preview.quotaRulesChanged ? 'warning' : selected.status === 'IMPORTED' ? 'success' : selected.approvals.some(a => a.decision === 'PENDING') ? 'warning' : 'primary'}>{!preview||preview.planStale||preview.quotaRulesChanged?'Prüfung erforderlich':IMPORT_SESSION_STATUS[selected.status]}</StatusChip>
+            <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] px-4 pt-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <h2 className="text-lg font-extrabold">{selected.nation} <span className="ml-1 text-xs font-medium text-[var(--ops-text-muted)]">Prüfstand {selected.version} · {importScopeLabel(preview) || 'Nationsentwurf'}</span></h2>
+                <span className="text-sm text-[var(--ops-text-muted)]">{IMPORT_SESSION_STATUS[selected.status]}</span>
+              </div>
+              <nav aria-label="Arbeitsbereiche" className="mt-2 flex gap-4">
+                {(['Aufgaben', 'Import', 'Übersicht'] as const).map(area =>
+                  <button key={area} type="button" aria-pressed={workspace===area} disabled={navigationBusy||editorOpen}
+                    onClick={()=>switchArea(area)}
+                    className={`border-b-2 px-1 py-2 text-sm font-semibold ${workspace===area?'border-[var(--ops-primary)] text-[var(--ops-primary)]':'border-transparent text-[var(--ops-text-muted)] hover:text-[var(--ops-text)]'}`}>
+                    {area}
+                  </button>)}
+              </nav>
             </div>
-            <div className="space-y-4 p-5">
-              {closedImportStatuses.has(selected.status)?<><InfoPanel tone="info" title="Importsession geschlossen">Historische Entscheidungen bleiben erhalten. Für eine neue Prüfung Dateien erneut hochladen.</InfoPanel><NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel}/></>:<>
+            <div className="space-y-3 px-4 py-3">
+              {error && <InfoPanel tone="error" title="Aktion fehlgeschlagen"><span className="whitespace-pre-line">{error}</span></InfoPanel>}
+              {success && <p role="status" className="text-sm">{success}</p>}
+              {preview?.quotaRulesChanged&&<InfoPanel tone="warning" title="Quotenregeln wurden geändert">Vor der Freigabe erneut prüfen. Die ursprüngliche Review-Version bleibt erhalten.</InfoPanel>}
+              {preview?.planStale&&<p role="alert" className="text-sm font-semibold text-[var(--ops-warning)]">Prüfstand veraltet. Erneut prüfen und anschließend neu freigeben.</p>}
+              {preview?.errors.length && workspace!=='Aufgaben' ? <p className="text-sm text-[var(--ops-error)]">
+                {preview.errors.length} {preview.errors.length === 1 ? 'blockierender Importfehler' : 'blockierende Importfehler'} <button type="button" disabled={navigationBusy||editorOpen} className="ml-2 font-semibold underline" onClick={()=>switchArea('Aufgaben')}>Aufgaben öffnen</button>
+              </p> : null}
+              {closedImportStatuses.has(selected.status) && <InfoPanel tone="info" title="Importsession geschlossen">Historische Entscheidungen bleiben erhalten. Für eine neue Prüfung Dateien erneut hochladen.</InfoPanel>}
+              <section aria-label="Import" hidden={workspace!=='Import'} className="space-y-3">
+              {closedImportStatuses.has(selected.status)?<NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel}/>:<>
               {Boolean(selected.submissions?.length)&&<section aria-label="Erfasste Meldungen" className="text-sm">
                 <div className="flex flex-wrap gap-x-5 gap-y-1">{selected.submissions?.map(part=><span key={part.versionId}>{sportAreaLabel(part.family)} · {part.people} Personen · {IMPORT_SESSION_STATUS[part.status]}</span>)}</div>
                 {selected.submissionTotal?.conflict&&<p className="mt-1 text-[var(--ops-warning)]">{selected.submissionTotal.conflict}</p>}
               </section>}
-              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={<UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={recheck} onOpenTask={setActiveTask} onApprove={approve} onImport={confirm} reviewConfirmed={canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
+              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2 max-w-lg"><UploadCard files={files} onChange={handleFiles}/></div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={recheck} onOpenTask={setActiveTask} onApprove={approve} onImport={confirm} onOpenQuestions={()=>showQuestion()} reviewConfirmed={canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
                 <OpsButton onClick={abortSession} disabled={!importAllowed||confirming||loading} className="border-transparent bg-transparent px-2 text-[var(--ops-text-muted)] shadow-none hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface)]"><XCircle className="mr-2 inline h-4 w-4"/>Aktuelle Prüfung abbrechen</OpsButton>
               </div></details>} />
-              {error && <InfoPanel tone="error" title="Aktion fehlgeschlagen">{error}</InfoPanel>}
-              {success && (selected.status!=='IMPORTED'||preview?.planStale||preview?.quotaRulesChanged) && <InfoPanel tone="info" title="Prüfstand">{success}</InfoPanel>}
-              {preview?.quotaRulesChanged&&<InfoPanel tone="warning" title="Quotenregeln wurden geändert – bitte erneut prüfen">Die ursprüngliche Review-Version bleibt erhalten. Vor der Freigabe erneut prüfen.</InfoPanel>}
-              <NextAction session={selected} preview={preview} success={success}/>
+              {preview?.cancelledPeople?.length? <details className="rounded-xl border border-[var(--ops-border)] p-3 text-sm"><summary>{preview.cancelledPeople.length} stornierte Meldung(en) · im betroffenen Sportbereich inaktiv</summary><p className="mt-2 text-xs">Bestehende Personen und Competition-Zuordnungen werden ausschließlich über den geprüften Änderungsplan entfernt. Andere Sportbereiche bleiben geschützt.</p><ul className="mt-2 space-y-1">{preview.cancelledPeople.map((p,index)=><li key={index}>{p.firstname} {p.lastname} · {p.sourceFamily?sportAreaLabel(p.sourceFamily):'Nationsmeldung'} · Present = CANCELLED · Entry-Zeile {p.rowNumber}</li>)}</ul></details>:null}
+              <details key={preview?.changePlan?.digest ?? 'no-plan'} open={Boolean(preview?.planStale||preview?.changePlan?.requiresDestructiveConfirmation)}
+                className="border-t border-[var(--ops-divider)] pt-2">
+                <summary className="cursor-pointer text-sm font-semibold">Änderungsplan ansehen</summary>
+              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} editable={selected.status!=='IMPORTED' && selected.status!=='APPROVED'} destructiveConfirmed={destructiveConfirmed} onDestructive={setDestructiveConfirmed} busy={confirming || loading}/>
+              </details>
+
+              {workspace==='Import' && previewPanel}
+              </>}
+              </section>
+              <section aria-label="Aufgaben" hidden={workspace!=='Aufgaben'} className="space-y-3">
+              {preview && sportFilter}
               {selected.status==='IMPORTED'&&<Link className="text-sm font-semibold text-[var(--ops-primary)] underline"
                 to={`/athletes?nation=${encodeURIComponent(selected.nation)}`}>Operative Personen bearbeiten</Link>}
-              {preview?.people.some(person => person.accommodationRequirement === 'UNRESOLVED') &&
-                <InfoPanel tone="info" title="Unterkunft nach dem Import klären">
-                  Personen mit offenem Unterkunftsbedarf bleiben bis zur Entscheidung von der Disposition ausgeschlossen.
-                  {selected.status === 'IMPORTED' ? <> <Link className="underline font-semibold" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&status=accommodation-clarification`}>Unterkunft klären</Link></>
-                    : <> Der offene Bedarf verhindert die Übernahme dieser Personen nicht.</>}
-                </InfoPanel>}
-
-              <CompletedDecisions grouped={grouped} session={selected} onOpen={setActiveTask}/>
-              {preview?.cancelledPeople?.length? <details className="rounded-xl border border-[var(--ops-border)] p-3 text-sm"><summary>{preview.cancelledPeople.length} stornierte Meldung(en) · im betroffenen Sportbereich inaktiv</summary><p className="mt-2 text-xs">Bestehende Personen und Competition-Zuordnungen werden ausschließlich über den geprüften Änderungsplan entfernt. Andere Sportbereiche bleiben geschützt.</p><ul className="mt-2 space-y-1">{preview.cancelledPeople.map((p,index)=><li key={index}>{p.firstname} {p.lastname} · {p.sourceFamily?sportAreaLabel(p.sourceFamily):'Nationsmeldung'} · Present = CANCELLED · Entry-Zeile {p.rowNumber}</li>)}</ul></details>:null}
-              {sharedAccommodationBlocked&&<InfoPanel tone="warning" title="Gemeinsame Unterkunft klären">
-                Die Personenzuordnung allein klärt keine widersprüchlichen Zimmer- oder Aufenthaltsangaben.
-                Der gemeinsame Prüfstand bleibt bis zur Klärung gesperrt.
-                Die betroffenen Personen und Quellangaben stehen in der Klärungsübersicht.
-              </InfoPanel>}
+              {Boolean(selected.unresolvedAccommodationPeople?.length) && <section aria-label="Offene Unterkunft im Bestand" className="border-t border-[var(--ops-divider)] pt-2">
+                <h3 className="text-sm font-bold">Unterkunft im Bestand klären</h3>
+                <ul className="mt-1 space-y-1">
+                  {selected.unresolvedAccommodationPeople?.map(person => <li key={person.id}>
+                    <Link className="ops-import-link text-sm" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&athleteId=${encodeURIComponent(person.id)}`}>{person.name} · Athletendetail</Link>
+                  </li>)}
+                </ul>
+              </section>}
+              {unresolvedPeople.length > 0 && (selected.status !== 'IMPORTED' || hasOpenSubmissions(selected)) &&
+                <div className="border-l-2 border-[var(--ops-info)] pl-3 text-sm">
+                  <button type="button" className="ops-import-link text-left" onClick={()=>showPeople(unresolvedPeople.map(person=>person.matchKey))}>
+                    {unresolvedPeople.length} {unresolvedPeople.length === 1 ? 'Person' : 'Personen'} · Unterkunft im Entwurf offen
+                  </button>
+                  <p className="text-xs text-[var(--ops-text-muted)]">Disposition erst nach der Klärung möglich.</p>
+                </div>}
+              {sharedAccommodationBlocked&&<p role="alert" className="border-l-2 border-[var(--ops-error)] pl-3 text-sm font-semibold">
+                Gemeinsame Unterkunft ungeklärt · Import gesperrt. Betroffene Personen unten bearbeiten.
+              </p>}
               {displayFamily!=='all'&&findings.some(issue=>issue.kind==='error'&&!scopedFindings.includes(issue))&&
                 <p className="text-sm text-[var(--ops-warning)]">Gesamte Nation: Weitere Importfehler im Prüfstand. In „Gesamt“ anzeigen.</p>}
-              {preview&&<ImportClarifications visiblePeople={peopleInView} familyScoped={displayFamily!=='all'} preview={preview} session={selected} findings={scopedFindings} canWrite={canEditPreview&&!questionBusy} onPerson={showPerson} onPeople={showPeople} onQuestion={askAbout} onDecision={id=>{const a=selected.approvals.find(a=>a.id===id);if(a)setActiveTask(buildOperationsTask(selected,a));}} onExistingQuestion={id=>{document.getElementById(`clarification-${id}`)?.scrollIntoView({block:'center'});}}/>}
-              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} editable={selected.status!=='IMPORTED' && selected.status!=='APPROVED'} destructiveConfirmed={destructiveConfirmed} onDestructive={setDestructiveConfirmed} busy={confirming || loading}/>
-
-              {preview&&<PreviewCard roomDemandLabel={roomDemandLabel} displayFamily={displayFamily} displayControl={<>
-                <ToggleButtonGroup size="small" exclusive value={displayFamily} aria-label="Sportfamilie anzeigen"
-                  onChange={(_,value:typeof displayFamily|null)=>{if(value!==null)setDisplayFamily(value);}}>
-                  <ToggleButton value="all">Gesamt</ToggleButton>
-                  <ToggleButton value="Freestyle">Freestyle / Freeski</ToggleButton>
-                  <ToggleButton value="Snowboard">Snowboard</ToggleButton>
-                </ToggleButtonGroup>
-              </>} scopeLabel={reviewScopeLabel} viewFindings={scopedFindings} operational={selected.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} onGrouped={setGrouped} onPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} control={viewControl} onFilter={(area,filter)=>{setQuotaPeopleFilter(null);setPersonFilter(filter);setPersonSearch('');setDetail({title:area==='people'?'Personen der Importvorschau':'Zimmer der Importvorschau',headers:area==='people'?PEOPLE_HEADERS:['Person 1','Person 2','Zimmer','Aufenthalt','Importstatus']});}} preview={viewPreview} peopleRows={filteredPeopleRows} roomRows={filteredRoomRows} onOpen={d=>{if(['Personen der Importvorschau','Zimmer der Importvorschau'].includes(d.title)){setQuotaPeopleFilter(null);setPersonFilter('all');setPersonSearch('');}setDetail(d);}}/>}
-              {selected.nationClarifications&&<section id="nation-clarifications" aria-label="Abklärung mit Nation" className="space-y-2 border-t border-[var(--ops-divider)] pt-3">
+              {preview&&<ImportClarifications visiblePeople={peopleInView} familyScoped={displayFamily!=='all'} preview={preview} session={selected} findings={scopedFindings} canWrite={canEditPreview&&!questionBusy} onPerson={showPerson} onPeople={showPeople} onQuestion={askAbout} onDecision={id=>{const a=selected.approvals.find(a=>a.id===id);if(a)setActiveTask(buildOperationsTask(selected,a));}} onExistingQuestion={id=>showQuestion(`clarification-${id}`)}/>}
+                {!preview && <p className="text-sm text-[var(--ops-text-muted)]">Für diese Version liegt keine aktive Importprüfung vor.</p>}
+              </section>
+              <section aria-label="Übersicht" hidden={workspace!=='Übersicht'} className="space-y-3">
+                {workspace==='Übersicht' && previewPanel}
+                {selected.status==='ARCHIVED'&&selected.nnPlanning&&<div className="flex flex-wrap gap-2">
+                  <OpsButton onClick={()=>setDetail({title:'Athleten-/Disziplinquote'})}>Athletenquote und Wettbewerbsstarts</OpsButton>
+                  <OpsButton onClick={()=>setDetail({title:'Officials & EZ-Quote'})}>Officials-Limit und EZ-Planungsbedarf</OpsButton>
+                </div>}
+              <CompletedDecisions grouped={grouped} session={selected} onOpen={task=>closedImportStatuses.has(selected.status)?setShownDecisionId(task.approval.id):setActiveTask(task)}/>
+              {selected.nationClarifications&&<section id="nation-clarifications" tabIndex={-1} aria-label="Abklärung mit Nation" className="space-y-2 border-t border-[var(--ops-divider)] pt-3">
                 <div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Abklärung mit Nation"/><OpsButton disabled={!importAllowed||loading||confirming||savingTask||questionBusy||['APPROVED','IMPORTED','REPLACED','ARCHIVED','CANCELLED'].includes(selected.status)} onClick={()=>openQuestion('OPEN')}>Abklärung dokumentieren</OpsButton></div>
-                {(grouped?groupImportItems(selected.nationClarifications.items.filter(i=>i.state==='OPEN'),item=>familyImportPlacement(item.subject.coverage?.families)):[{area:'',items:selected.nationClarifications.items.filter(i=>i.state==='OPEN')}]).map(section=><Fragment key={section.area}>{grouped&&<h4 className="pt-2 text-sm font-bold">{section.area}</h4>}{section.items.map(item=><div id={`clarification-${item.id}`} key={item.id} className="space-y-1 border-b border-[var(--ops-divider)] py-2 text-sm">
-                  <strong>{item.subject.label}{item.subject.people.length>0?` · ${item.subject.people.length} Personen`:''}</strong><details><summary>Betroffene Personen und Details</summary><p>{item.subject.people.join(' · ')}</p></details>{item.subject.facts?.stay&&<p className="text-xs">Aufenthalt: {item.subject.facts.stay.arrivalDate??'—'} – {item.subject.facts.stay.departureDate??'—'} · Fenster: {item.subject.facts.stay.allowedStart??'—'} – {item.subject.facts.stay.allowedEnd??'—'}</p>}<StatusChip tone={item.relevant===false?'neutral':'warning'}>{['APPROVED','IMPORTED','REPLACED','ARCHIVED','CANCELLED'].includes(selected.status)?'Historisch offen':item.relevant===false?'Andere Teilmeldung · offen':item.covered===false?'Aktuelle Quellen nicht gültig geprüft':item.changed?'Fakten geändert · erneut klären':item.replies.length?'Rückmeldung dokumentiert · Erledigung offen':'Warten auf Rückmeldung'}</StatusChip>{item.required&&<span className="ml-2 text-xs font-bold">{item.relevant===false?'Vor Freigabe der betroffenen Teilmeldung klären':'Vor Freigabe klären'}</span>}
+                {(grouped?groupImportItems(selected.nationClarifications.items.filter(i=>i.state==='OPEN'),item=>familyImportPlacement(item.subject.coverage?.families)):[{area:'',items:selected.nationClarifications.items.filter(i=>i.state==='OPEN')}]).map(section=><Fragment key={section.area}>{grouped&&<h4 className="pt-2 text-sm font-bold">{section.area}</h4>}{section.items.map(item=><details id={`clarification-${item.id}`} tabIndex={-1} key={item.id} className="space-y-1 border-b border-[var(--ops-divider)] py-2 text-sm">
+                  <summary className="cursor-pointer font-semibold">{item.subject.label}{item.subject.people.length>0?` · ${item.subject.people.length} Personen`:''}</summary><details><summary>Betroffene Personen und Details</summary><p>{item.subject.people.join(' · ')}</p></details>{item.subject.facts?.stay&&<p className="text-xs">Aufenthalt: {item.subject.facts.stay.arrivalDate??'—'} – {item.subject.facts.stay.departureDate??'—'} · Fenster: {item.subject.facts.stay.allowedStart??'—'} – {item.subject.facts.stay.allowedEnd??'—'}</p>}<StatusChip tone={item.relevant===false?'neutral':'warning'}>{['APPROVED','IMPORTED','REPLACED','ARCHIVED','CANCELLED'].includes(selected.status)?'Historisch offen':item.relevant===false?'Andere Teilmeldung · offen':item.covered===false?'Aktuelle Quellen nicht gültig geprüft':item.changed?'Fakten geändert · erneut klären':item.replies.length?'Rückmeldung dokumentiert · Erledigung offen':'Warten auf Rückmeldung'}</StatusChip>{item.required&&<span className="ml-2 text-xs font-bold">{item.relevant===false?'Vor Freigabe der betroffenen Teilmeldung klären':'Vor Freigabe klären'}</span>}
                   <p className="text-xs">{Object.entries(item.subject.coverage?.sourceVersionIds??{}).map(([family,id])=>`${family==='Snowboard'||family==='Freestyle'?sportAreaLabel(family):'Nationsmeldung'} · Version ${selected.versions.find(v=>v.id===String(id))?.version??id}`).join(' / ')}</p><p className="text-xs">{{EMAIL:'E-Mail',PHONE:'Telefon',OTHER:'Sonstiges'}[item.contactMethod??'']??item.contactMethod} · {item.contactDate} · {item.user} · Version {selected.versions.find(v=>v.id===item.versionId)?.version??item.versionId}</p><p>{item.comment}</p>{item.totalParts? <p className="text-xs">{item.correctedParts} von {item.totalParts} Hinweisen nachweislich korrigiert{item.subject.automatic===false?' · Manuelle Erledigung erforderlich':''}</p>:item.subject.targetType&&<p className="text-xs">Manuelle Erledigung erforderlich</p>}
                   {item.replies.map((reply,index)=><p key={index} className="text-xs">{reply.comment} · {reply.user} · {new Date(reply.timestamp).toLocaleString('de-AT')}</p>)}
                   <div className="flex flex-wrap gap-2"><OpsButton disabled={!importAllowed||loading||confirming||savingTask||questionBusy||['APPROVED','IMPORTED','REPLACED','ARCHIVED','CANCELLED'].includes(selected.status)} onClick={()=>openQuestion('REPLY',item)}>Rückmeldung dokumentieren</OpsButton><OpsButton disabled={!importAllowed||loading||confirming||savingTask||questionBusy||item.covered===false||['APPROVED','IMPORTED','REPLACED','ARCHIVED','CANCELLED'].includes(selected.status)} onClick={()=>openQuestion('RESOLVE',item)}>Rückfrage erledigen</OpsButton></div>
-                </div>)}</Fragment>)}
+                </details>)}</Fragment>)}
                 {selected.nationClarifications.items.length>0&&!selected.nationClarifications.items.some(i=>i.state==='OPEN')&&<p className="text-sm">Keine offenen Rückfragen · Ergebnisse in der Historie.</p>}
               </section>}
 
-              </>}
-              {selected.status==='ARCHIVED'&&selected.nnPlanning&&<div className="flex flex-wrap gap-2"><OpsButton onClick={()=>setDetail({title:'Athleten-/Disziplinquote'})}>Athleten-/Disziplinquote prüfen</OpsButton><OpsButton onClick={()=>setDetail({title:'Officials & EZ-Quote'})}>Officials &amp; EZ-Quote prüfen</OpsButton></div>}
               <SessionHistory key={selected.id} session={selected} onShowDecision={setShownDecisionId}/>
-              <ActivitySummaryCard entityType="import" entityId={selected.id} createdAt={selected.uploadedAt} updatedAt={selected.currentVersion?.uploadedAt}/>
+              <details className="border-t border-[var(--ops-divider)]"><summary>Aktivität · Änderungsverlauf</summary><ActivitySummaryCard entityType="import" entityId={selected.id} createdAt={selected.uploadedAt} updatedAt={selected.currentVersion?.uploadedAt}/></details>
+              </section>
             </div>
             </>}
           </div>
@@ -504,14 +638,14 @@ export function DataImport() {
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
     }}/>}
     <OperationsDecisionDialog canWrite={importAllowed} blockedByImportErrors={approvalBlocked} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
-    <ImportDecisionDialog decisionId={shownDecisionId} onClose={() => setShownDecisionId(null)} onOpenSession={async sessionId => { setShownDecisionId(null); const session = sessions.find(item => item.id === sessionId); if (session) await selectSession(session); }} />
+    <ImportDecisionDialog decisionId={shownDecisionId} onClose={() => setShownDecisionId(null)} onOpenSession={async sessionId => { const session = sessions.find(item => item.id === sessionId); if (!session || navigationBusy) return; if (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Nation wechseln?')) return; setShownDecisionId(null); if (session.id !== selected?.id) await selectSession(session, true); }} />
 
   </div>;
 }
 
 function NewSessionWorkspace({canWrite,files,preview,loading,error,success,onFiles,onPreview,onCancel}:{canWrite:boolean;files:File[];preview:FisImportPreview|null;loading:boolean;error:string|null;success:string|null;onFiles:(files:FileList|null)=>void;onPreview:()=>void;onCancel:()=>void}) { return <>
   <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] p-5"><SectionHeader title="Importprüfung"/><h2 className="mt-2 text-2xl font-extrabold">Nationsmeldung prüfen</h2></div>
-  <div className="space-y-4 p-5"><Workflow session={null} actionStep="validation" upload={<UploadWorkspace files={files} preview={preview} onFiles={onFiles} onCancel={onCancel}/>} action={<OpsButton onClick={onPreview} disabled={!canWrite||files.length<2||loading}>{loading?<Loader2 className="mr-2 inline h-4 w-4 animate-spin"/>:<FileCheck2 className="mr-2 inline h-4 w-4"/>}Dateien prüfen</OpsButton>}/>{error&&<InfoPanel tone="error" title="Aktion fehlgeschlagen">{error}</InfoPanel>}{success&&<InfoPanel tone="success" title="Import abgeschlossen">{success}</InfoPanel>}</div>
+  <div className="space-y-4 p-5"><Workflow session={null} actionStep="validation" upload={<UploadWorkspace files={files} preview={preview} onFiles={onFiles} onCancel={onCancel}/>} action={<OpsButton onClick={onPreview} disabled={!canWrite||files.length<2||loading}>{loading?<Loader2 className="mr-2 inline h-4 w-4 animate-spin"/>:<FileCheck2 className="mr-2 inline h-4 w-4"/>}Dateien prüfen</OpsButton>}/>{error&&<InfoPanel tone="error" title="Aktion fehlgeschlagen"><span className="whitespace-pre-line">{error}</span></InfoPanel>}{success&&<InfoPanel tone="success" title="Import abgeschlossen">{success}</InfoPanel>}</div>
 </>; }
 
 function UploadWorkspace({files,preview,onFiles,onCancel}:{files:File[];preview:FisImportPreview|null;onFiles:(files:FileList|null)=>void;onCancel:()=>void}) { return <div className="grid items-start gap-3 lg:grid-cols-2"><UploadCard files={files} onChange={onFiles}/><SelectedFiles files={files} preview={preview} onCancel={onCancel}/></div>; }
@@ -538,51 +672,29 @@ function visibleWorkflow(session: ImportSession | null): WorkflowStep[] {
 function Workflow({session,upload,action,actionStep,secondaryAction}:{session:ImportSession|null;upload:ReactNode;action:ReactNode;actionStep:WorkflowStep['id'];secondaryAction?:ReactNode}) {
   const steps = visibleWorkflow(session).map(step=>actionStep==='validation'?{...step,complete:false,current:step.id==='validation'}:step);
   const activeStep = steps.find(step => step.id === actionStep) ?? steps.find(step => step.current) ?? steps[0];
-  return <ContentCard surface="elevated" className="p-3">
-    <SectionHeader title="Workflow" subtitle="Von der technischen Prüfung bis zum kontrollierten Import"/>
-    <ol className="mt-3 grid grid-cols-1 gap-2 md:grid-cols-4" aria-label="Importworkflow">
-      {steps.map((step,index) => {
-        const isActive = step.id === activeStep.id;
-        return <li key={step.id} aria-current={isActive?'step':undefined} className="relative flex items-center">
-          <div className={`flex min-h-14 w-full items-center gap-2 rounded-xl border px-3 py-2 ${isActive?'border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)] ring-1 ring-[var(--ops-primary)]':step.complete?'border-[var(--ops-tone-success-border)] bg-[var(--ops-tone-success-surface)]':'border-[var(--ops-border)] bg-[var(--ops-surface)]'}`}>
-            <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-extrabold ${step.complete&&!isActive?'bg-[var(--ops-success)] text-white':isActive?'bg-[var(--ops-primary)] text-white':'bg-[var(--ops-surface-overlay)] text-[var(--ops-text-muted)]'}`}>{step.complete&&!isActive?<CheckCircle className="h-4 w-4"/>:index+1}</span>
-            <div className="min-w-0"><div className="text-xs font-bold text-[var(--ops-text-subtle)]">Schritt {index+1}</div><div className="truncate text-sm font-extrabold">{step.label.replace(' (falls erforderlich)','')}</div></div>
-          </div>
-          {index<steps.length-1&&<ChevronRight aria-hidden="true" className="absolute -right-3 z-[1] hidden h-5 w-5 rounded-full bg-[var(--ops-surface-raised)] text-[var(--ops-text-subtle)] md:block"/>}
-        </li>;
-      })}
+  return <section className="space-y-2 border-b border-[var(--ops-divider)] pb-3">
+    <ol className="flex flex-wrap gap-x-4 gap-y-1 text-xs" aria-label="Importworkflow">
+      {steps.map((step,index) => <li key={step.id} aria-current={step.id===activeStep.id?'step':undefined}
+        className={`rounded px-2 py-1 ${step.id===activeStep.id?'bg-[var(--ops-tone-primary-surface)] font-bold text-[var(--ops-primary)]':'text-[var(--ops-text-muted)]'}`} >
+        {step.complete && step.id!==activeStep.id ? '✓' : index+1} {step.label.replace(' (falls erforderlich)','')}
+      </li>)}
     </ol>
-    <ActiveWorkflowStep step={activeStep} session={session} upload={upload} action={action}/>
-    {secondaryAction&&<div className="mt-2 flex items-center justify-between border-t border-[var(--ops-divider)] px-1 pt-2" aria-label="Workflowverwaltung">{secondaryAction}</div>}
-  </ContentCard>;
-}
-
-function ActiveWorkflowStep({step,session,upload,action}:{step:WorkflowStep;session:ImportSession|null;upload:ReactNode;action:ReactNode}) {
-  const pending = session?.approvals.filter(approval=>approval.decision==='PENDING').length ?? 0;
-  const description:Record<WorkflowStep['id'],string> = {
-    validation: 'Meldungen auf aktuellem Stand prüfen.',
-    decision: pending ? `${pending} offene fachliche ${pending===1?'Entscheidung':'Entscheidungen'} prüfen.` : 'Offene fachliche Entscheidungen prüfen.',
-    approval: 'Geprüfte Version für den Import freigeben.',
-    import: session?.status==='IMPORTED'?'Der geprüfte Umfang ist importiert.':'Freigegebenen Nationsentwurf kontrolliert übernehmen.',
-  };
-  return <div className="mt-2">
-    <section className="rounded-lg border border-[var(--ops-border-strong)] bg-[var(--ops-surface)] px-2 py-1.5" aria-labelledby={`workflow-step-${step.id}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2"><StatusChip tone="primary">Aktueller Schritt</StatusChip><h3 id={`workflow-step-${step.id}`} className="font-extrabold">{step.label.replace(' (falls erforderlich)','')}</h3></div><div className="[&_button]:border-[var(--ops-primary)] [&_button]:bg-[var(--ops-tone-primary-surface)]">{action}</div></div>
-      <p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">{description[step.id]}</p>
-    </section>
-    <div className="mt-2">{upload}</div>
-  </div>;
+    {action && <div className="ops-import-primary">{action}</div>}
+    {upload}
+    {secondaryAction && <div className="text-[var(--ops-text-muted)]" aria-label="Workflowverwaltung">{secondaryAction}</div>}
+  </section>;
 }
 
 function primaryActionStep(session:ImportSession, files:File[], preview:FisImportPreview|null):WorkflowStep['id'] {
   if(files.length||(session.submissions?.length??0)>1&&nationReviewSelection({...session,preview:preview??undefined})||!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan||preview.errors.length)return 'validation';
   if(session.approvals.some(approval=>approval.decision==='PENDING')) return 'decision';
   if(['APPROVED','IMPORTED'].includes(session.status)) return 'import';
-  if(files.length>=2 || session.status==='IMPORTED' || ['DRAFT','WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status)) return 'validation';
+  if(session.nationClarifications?.items.some(item=>item.required&&item.state==='OPEN'&&item.relevant!==false)) return 'decision';
+  if(['DRAFT','WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status)) return 'validation';
   return 'approval';
 }
 
-export function SessionPrimaryAction({canWrite=true,session,preview,files,loading,confirming,onPreview,onRecheck,onOpenTask,onApprove,onImport,reviewConfirmed}:{canWrite?:boolean;reviewConfirmed:boolean;session:ImportSession;preview:FisImportPreview|null;files:File[];loading:boolean;confirming:boolean;onPreview:()=>void;onRecheck:()=>void;onOpenTask:(task:OperationsTask)=>void;onApprove:()=>void;onImport:()=>void}) {
+export function SessionPrimaryAction({canWrite=true,session,preview,files,loading,confirming,onPreview,onRecheck,onOpenTask,onApprove,onImport,onOpenQuestions,reviewConfirmed}:{canWrite?:boolean;reviewConfirmed:boolean;session:ImportSession;preview:FisImportPreview|null;files:File[];loading:boolean;confirming:boolean;onPreview:()=>void;onRecheck:()=>void;onOpenTask:(task:OperationsTask)=>void;onApprove:()=>void;onImport:()=>void;onOpenQuestions?:()=>void}) {
   const pending=session.approvals.map(approval=>buildOperationsTask(session,approval)).filter(task=>task.approval.decision==='PENDING');
   const needsFiles=['DRAFT','WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status);
   const canApprove=!session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false)&&Boolean(preview?.isValid)&&session.approvals.every(a=>a.decision==='APPROVED')&&['PROFESSIONALLY_REVIEWED','READY_FOR_IMPORT','WAITING_FOR_NATION','NATION_CLARIFICATION','NEW_LIST_RECEIVED','EXCEPTION_APPROVED'].includes(session.status);
@@ -598,27 +710,16 @@ export function SessionPrimaryAction({canWrite=true,session,preview,files,loadin
   if(pending.length) return <OpsButton disabled={!canWrite||loading||confirming}  onClick={()=>onOpenTask(pending[0])}>Entscheidungen bearbeiten</OpsButton>;
   if(session.status==='APPROVED') return <OpsButton onClick={onImport} disabled={!canWrite||loading||confirming || preview?.planStale} className="border-[var(--ops-tone-success-border)] bg-[var(--ops-tone-success-surface)]"><CheckCircle className="mr-2 inline h-4 w-4"/>Importieren</OpsButton>;
   if(session.status==='IMPORTED') return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Erneut prüfen</OpsButton>;
-  if(session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false)) return <OpsButton disabled={!canWrite||loading||confirming} onClick={()=>document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'})}>Rückfrage klären</OpsButton>;
+  if(session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false)) return <OpsButton disabled={!canWrite||loading||confirming} onClick={onOpenQuestions ?? (()=>document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'}))}>Rückfrage klären</OpsButton>;
   if(needsFiles) return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming||Boolean(preview.errors.length)}>Prüfung fortsetzen</OpsButton>;
   return <OpsButton onClick={onApprove} disabled={!canWrite||loading||confirming||!canApprove || !reviewConfirmed}>Freigeben</OpsButton>;
 
 }
 
-function NextAction({session,preview,success}:{session:ImportSession;preview:FisImportPreview|null;success:string|null}) {
-  const pending=session.approvals.filter(approval=>approval.decision==='PENDING').length;
-  const clarification=['WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status)||Boolean(session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false));
-  if(!preview||preview.planStale||preview.quotaRulesChanged||preview.errors.length)return null;
-
-  if(pending) return <InfoPanel tone="warning" title="Entscheidung erforderlich">{pending} {pending===1?'offene Entscheidung muss':'offene Entscheidungen müssen'} vor der Freigabe abgeschlossen werden.</InfoPanel>;
-  if(session.status==='IMPORTED') return <InfoPanel tone="success" title="Import abgeschlossen">{success ?? 'Der geprüfte Umfang ist importiert. Weitere Dateien können hinzugefügt oder aktualisiert werden.'}</InfoPanel>;
-  if(session.status==='APPROVED') return <InfoPanel tone="success" title="Freigegeben">Die Importsession ist bereit für den kontrollierten Import.</InfoPanel>;
-  if(clarification) return <InfoPanel tone="warning" title="Klärung erforderlich">Die fachliche Klärung oder eine neue Meldeliste ist erforderlich, bevor freigegeben werden kann.</InfoPanel>;
-  return <InfoPanel tone="info" title="Prüfung abgeschlossen">Alle Prüfungen und erforderlichen Entscheidungen sind abgeschlossen.</InfoPanel>;
-}
 function CompletedDecisions({session,onOpen,grouped=false}:{grouped?:boolean;session:ImportSession;onOpen:(task:OperationsTask)=>void}) {
   const completed=session.approvals.filter(approval=>approval.decision==='APPROVED');
   if(!completed.length) return null;
-  return <ContentCard surface="elevated" className="p-4"><SectionHeader title="Abgeschlossene Entscheidungen" subtitle="Bestehende Genehmigungen bleiben erledigt und können ausdrücklich geändert werden."/><div className="mt-3 space-y-2">{(grouped?groupImportItems(completed,approval=>approval.quotaDetails?.family?familyImportPlacement([approval.quotaDetails.family]):approval.quotaDetails?.discipline?quotaImportPlacement(approval.quotaDetails.discipline,session.importControl):familyImportPlacement()):[{area:'',items:completed}]).map(section=><Fragment key={section.area}>{grouped&&<h4 className="pt-2 text-sm font-bold">{section.area}</h4>}{section.items.map(approval=><OperationsTaskRow key={approval.id} task={buildOperationsTask(session,approval)} onOpen={()=>onOpen(buildOperationsTask(session,approval))}/>)}</Fragment>)}</div></ContentCard>;
+  return <section className="border-t border-[var(--ops-divider)] pt-3"><h3 className="text-sm font-bold">Abgeschlossene Entscheidungen</h3><div className="mt-3 space-y-2">{(grouped?groupImportItems(completed,approval=>approval.quotaDetails?.family?familyImportPlacement([approval.quotaDetails.family]):approval.quotaDetails?.discipline?quotaImportPlacement(approval.quotaDetails.discipline,session.importControl):familyImportPlacement()):[{area:'',items:completed}]).map(section=><Fragment key={section.area}>{grouped&&<h4 className="pt-2 text-sm font-bold">{section.area}</h4>}{section.items.map(approval=><OperationsTaskRow key={approval.id} task={buildOperationsTask(session,approval)} onOpen={()=>onOpen(buildOperationsTask(session,approval))}/>)}</Fragment>)}</div></section>;
 }
 function SessionHistory({session,onShowDecision}:{session:ImportSession;onShowDecision:(id:string)=>void}) {
   const [open, setOpen] = useState(false);
@@ -636,9 +737,33 @@ function SessionHistory({session,onShowDecision}:{session:ImportSession;onShowDe
     });
     return () => { active = false; };
   }, [open, session]);
-  return <ContentCard surface="elevated" className="p-4"><details className="group" onToggle={event => setOpen(event.currentTarget.open)}><summary className="flex cursor-pointer list-none items-center justify-between gap-3"><SectionHeader title="Historie" subtitle={`${session.versions?.length ?? 0} Version(en) · bei Bedarf aufklappen`}/><ChevronDown className="h-5 w-5 shrink-0 text-[var(--ops-text-subtle)] transition-transform group-open:rotate-180"/></summary><div className="mt-4 space-y-3">{open && (failed ? <p role="alert">Historie konnte nicht geladen werden. Zum Wiederholen schließen und erneut öffnen.</p> : !history ? <p role="status">Historie wird geladen …</p> : history.length ? [...history].reverse().map(event=>{const content=<><Clock3 className="mt-0.5 h-4 w-4 text-[var(--ops-text-subtle)]"/><div><div className="flex flex-wrap justify-between gap-2"><span className="font-bold">{event.title}</span><span className="font-mono text-xs text-[var(--ops-text-subtle)]">{new Date(event.timestamp).toLocaleString('de-DE')} · {event.user}{event.versionId?` · Version ${session.versions.find(v=>v.id===event.versionId)?.version??event.versionId}`:''}</span></div>{event.description&&<p className="mt-1 text-sm text-[var(--ops-text-muted)]">{event.description}</p>}</div></>;return event.decisionId?<button key={event.id} type="button" onClick={()=>onShowDecision(event.decisionId!)} className="grid w-full grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3 text-left transition hover:text-[var(--ops-primary)]">{content}</button>:<div key={event.id} className="grid grid-cols-[auto_1fr] gap-3 border-b border-[var(--ops-divider)] pb-3">{content}</div>}):<EmptyState title="Noch keine Historieneinträge" description="Versionen, Entscheidungen und Freigaben werden automatisch protokolliert."/>)}</div></details></ContentCard>;
+  const [visible, setVisible] = useState(15);
+  const people = useMemo(() => new Map(session.preview?.people.map(p=>[p.matchKey, `${p.firstname} ${p.lastname}`]) ?? []), [session.preview]);
+  const groups = useMemo(() => groupImportHistory(history ?? []), [history]);
+  const date = (timestamp: string) => new Date(timestamp).toLocaleString('de-DE', {dateStyle:'medium',timeStyle:'short',timeZone:'Europe/Berlin'});
+  const evidence = (event: ImportHistoryEvent) => {
+    const document = importHistoryDocument(event.description);
+    const fields = document ? [...new Set([...Object.keys(document.old && typeof document.old==='object' ? document.old : {}), ...Object.keys(document.new && typeof document.new==='object' ? document.new : {})])] : [];
+    return <div className="space-y-2 px-3 py-2 text-sm [overflow-wrap:anywhere]">
+      <p className="text-xs text-[var(--ops-text-muted)]">{date(event.timestamp)} · {event.user} · {event.versionId ? `Prüfstand ${session.versions.find(v=>v.id===event.versionId)?.version ?? event.versionId}` : 'Ohne Prüfstand'}</p>
+      {fields.length > 0 && <div className="overflow-x-auto" role="region" tabIndex={0} aria-label="Feldänderungen"><table className="w-full text-left text-sm"><thead><tr><th className="p-2">Feld</th><th className="p-2">Vorher</th><th className="p-2">Nachher</th></tr></thead><tbody>{fields.map(field=><tr key={field}><th scope="row" className="ops-table-wrap p-2">{detailLabels[field]??field}</th><td className="ops-table-wrap p-2">{(document!.old as Record<string,unknown>)?.[field] == null ? '—' : displayValue((document!.old as Record<string,unknown>)[field])}</td><td className="ops-table-wrap p-2">{(document!.new as Record<string,unknown>)?.[field] == null ? '—' : displayValue((document!.new as Record<string,unknown>)[field])}</td></tr>)}</tbody></table></div>}
+      {document ? <dl className="space-y-1">{Object.entries(document).filter(([key])=>!['old','new'].includes(key) || !fields.length).map(([key,value])=><div key={key}><dt className="font-semibold">{detailLabels[key]??key}</dt><dd>{displayValue(value)}</dd></div>)}</dl> : event.description && <p className="whitespace-pre-wrap">{event.description}</p>}
+      {event.decisionId && <OpsButton onClick={()=>onShowDecision(event.decisionId!)}>Entscheidung ansehen</OpsButton>}
+      <details><summary>Technischer Nachweis</summary><p>Ereignis {event.id} · {event.type} · Versions-ID {event.versionId??'—'}</p>{event.description&&<pre className="whitespace-pre-wrap break-words text-xs">{event.description}</pre>}</details>
+    </div>;
+  };
+  return <details className="border-t border-[var(--ops-divider)]" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>Historie <span className="ml-auto text-xs font-normal text-[var(--ops-text-muted)]">{session.versions?.length ?? 0} technische Prüfstände</span></summary>
+    {open && (failed ? <p role="alert">Historie konnte nicht geladen werden. Zum Wiederholen schließen und erneut öffnen.</p> : !history ? <p role="status">Historie wird geladen …</p> : groups.length ? <>
+      <ol className="divide-y divide-[var(--ops-divider)]">{groups.slice(0,visible).map(events=><li key={events[0].id}><details>
+        <summary><span><span className="block text-xs font-normal text-[var(--ops-text-muted)]">{date(events[0].timestamp)}</span>{events.length>1 ? `Meldung ${events.length}-mal erneut geprüft` : importHistoryTitle(events[0], people)}</span></summary>
+        {events.length===1 ? evidence(events[0]) : <div className="ml-3 border-l border-[var(--ops-divider)] pl-2">{events.map(event=><details key={event.id}><summary>{date(event.timestamp)} · {event.user}</summary>{evidence(event)}</details>)}</div>}
+      </details></li>)}</ol>
+      {visible<groups.length&&<OpsButton onClick={()=>setVisible(count=>count+15)}>Weitere Ereignisse ({groups.length-visible})</OpsButton>}
+    </> : <EmptyState title="Noch keine Historieneinträge"/>)}
+  </details>;
 }
-function UploadCard({files,onChange}:{files:File[];onChange:(f:FileList|null)=>void}) { return <ContentCard surface="elevated" className="p-2"><div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Dateien hinzufügen oder aktualisieren"/></div><label htmlFor="fis-files-input" className="mt-2 block cursor-pointer rounded-xl border-2 border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface)] p-3 text-center hover:bg-[var(--ops-tone-primary-surface)]"><Upload className="mx-auto h-7 w-7 text-[var(--ops-primary)]"/><p className="mt-1 font-bold">{files.length ? `${files.length} Datei(en) ausgewählt` : 'Dateien auswählen oder ablegen'}</p><p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">{REQUIRED_FILE_HINTS.join(' + ')}</p></label></ContentCard>; }
+function UploadCard({files,onChange}:{files:File[];onChange:(f:FileList|null)=>void}) { return <ContentCard surface="elevated" className="p-2"><div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Dateien hinzufügen oder aktualisieren"/></div><button type="button" onClick={()=>document.getElementById('fis-files-input')?.click()} className="mt-2 block w-full cursor-pointer rounded-xl border-2 border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface)] p-3 text-center hover:bg-[var(--ops-tone-primary-surface)]"><Upload className="mx-auto h-7 w-7 text-[var(--ops-primary)]"/><p className="mt-1 font-bold">{files.length ? `${files.length} Datei(en) ausgewählt` : 'Dateien auswählen oder ablegen'}</p><p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">{REQUIRED_FILE_HINTS.join(' + ')}</p></button></ContentCard>; }
 
 type FisImportPreviewPersonWithKey = FisImportPreview['people'][number] & { matchKey?: string };
 function usePreviewRoomDemand(preview:FisImportPreview|null,planning?:NNPlanningControls['planning']) {
@@ -665,8 +790,8 @@ function usePreviewRoomDemand(preview:FisImportPreview|null,planning?:NNPlanning
     {demand?.unknownDates?` · ${demand.unknownDates} ohne Zeitraum`:''}</>;
 }
 
-export function PreviewCard({displayFamily='all',displayControl,scopeLabel,viewFindings,roomDemandLabel,operational,preview,peopleRows,roomRows,onOpen,control,onFilter,onPeople,grouped=false,onGrouped}:{displayFamily?:string;displayControl?:ReactNode;scopeLabel?:string;viewFindings?:ReturnType<typeof importFindings>;roomDemandLabel?:ReactNode;operational?:Pick<NNPlanningControls,'planning'|'busy'|'error'>;grouped?:boolean;onGrouped?:(value:boolean)=>void;preview:FisImportPreview|null;peopleRows:ReactNode[][];roomRows:ReactNode[][];onOpen:(detail:Detail)=>void;control?:ImportControl;onFilter?:(area:'people'|'rooms',filter:ImportListFilter)=>void;onPeople?:(filter:QuotaPeopleFilter)=>void}) {
- const tile='flex min-h-40 flex-col rounded-xl border border-[var(--ops-border)] bg-[var(--ops-surface)] p-4';
+export function PreviewCard({section,displayFamily='all',displayControl,scopeLabel,viewFindings,roomDemandLabel,operational,preview,peopleRows,roomRows,onOpen,control,onFilter,onPeople,grouped=false,onGrouped}:{section?:'import'|'quotas';displayFamily?:string;displayControl?:ReactNode;scopeLabel?:string;viewFindings?:ReturnType<typeof importFindings>;roomDemandLabel?:ReactNode;operational?:Pick<NNPlanningControls,'planning'|'busy'|'error'>;grouped?:boolean;onGrouped?:(value:boolean)=>void;preview:FisImportPreview|null;peopleRows:ReactNode[][];roomRows:ReactNode[][];onOpen:(detail:Detail)=>void;control?:ImportControl;onFilter?:(area:'people'|'rooms',filter:ImportListFilter)=>void;onPeople?:(filter:QuotaPeopleFilter)=>void}) {
+ const tile='flex min-w-0 flex-col gap-1 text-sm';
  const openPeople=()=>onOpen({title:'Personen der Importvorschau',rows:peopleRows,headers:PEOPLE_HEADERS});
  const openRooms=()=>onOpen({title:'Zimmer der Importvorschau',rows:roomRows,headers:['Person 1','Person 2','Zimmer','Aufenthalt','Importstatus']});
  const findings=viewFindings??(preview?importFindings(preview,control):[]);
@@ -686,17 +811,21 @@ export function PreviewCard({displayFamily='all',displayControl,scopeLabel,viewF
  const officialsOver = preview?.quotaChecks?.filter(row => row.officialsExceeded).length ?? 0;
  const roomFilters=(['error','clarification','partner'] as const).map(filter=>({filter,count:filter==='error'?(preview?.errors.filter(i=>i.code.startsWith('ROOM_')).length??0):(preview?.rooms.filter(r=>roomMatchesImportFilter(r,filter,preview,control)).length??0)})).filter(h=>h.count);
 
- return <ContentCard surface="elevated" className="p-4"><SectionHeader title="Importvorschau" subtitle={importScopeLabel(preview) || undefined}/>{(displayControl||onGrouped)&&<div className="mt-3 flex flex-wrap items-center justify-between gap-3">{displayControl}{onGrouped&&<div className="flex flex-wrap items-center gap-2 text-sm sm:ml-auto"><span id="import-group-label">Gruppieren:</span><ToggleButtonGroup size="small" exclusive value={grouped} aria-labelledby="import-group-label" onChange={(_,value:boolean|null)=>{if(value!==null)onGrouped(value);}}><ToggleButton value={false}>Aus</ToggleButton><ToggleButton value={true}>Ein</ToggleButton></ToggleButtonGroup></div>}</div>}{scopeLabel&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">Prüf- und Importumfang · {scopeLabel}</p>}<div className="mt-4 grid gap-3 sm:grid-cols-2 2xl:grid-cols-4">
-  <div className={tile}><button type="button" onClick={openPeople} className="text-left"><strong>Personen</strong><p>{preview?.people.length??0} Personen{preview?.replacementScope?.kind==='SPORT_FAMILY'&&!preview?.submissionSources ? ' aus diesen Dateien' : ''}</p></button>{personFilters.map(h=><button type="button" key={h.filter} onClick={()=>onFilter?onFilter('people',h.filter):openPeople()} className="mt-2 text-left text-sm text-[var(--ops-primary)]">{h.count} {importListFilters[h.filter]}</button>)}{preview&&!personFilters.some(h=>h.filter==='error'||h.filter==='clarification'||h.filter==='stay'||h.filter==='stayUnclear')&&<span className="mt-auto pt-2 text-sm text-[var(--ops-success)]">OK</span>}</div>
-  <div className={tile}><button type="button" onClick={openRooms} className="text-left"><strong>Zimmerzuordnungen</strong><p>{preview?.rooms.length??0} Zimmerangaben</p></button>{roomFilters.map(h=><button type="button" key={h.filter} onClick={()=>onFilter?onFilter('rooms',h.filter):openRooms()} className="mt-2 text-left text-sm text-[var(--ops-primary)]">{h.count} {h.filter==='partner'?'Partner ungeklärt':importListFilters[h.filter]}</button>)}{preview&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">{demandText}{displayFamily!=='all'?' · Gesamt-Nation (Prüfentwurf)':''}</p>}{preview&&!roomFilters.length&&<span className="mt-auto pt-2 text-sm text-[var(--ops-success)]">OK</span>}</div>
-  <div className={tile}><button type="button" onClick={()=>onOpen({title:'Officials & EZ-Quote'})} className="text-left"><strong>Officials-Limit und EZ-Planungsbedarf</strong>{officialsOver>0&&<span className="block font-semibold text-[var(--ops-warning)]">Officials-Limit überschritten ({officialsOver} Kontexte)</span>}{displayFamily!=='all'?<span className="block">
+ return <section aria-label={section==='quotas'?'Quoten':'Importvorschau'}><h3 className="text-sm font-bold">{section==='quotas'?'Quoten':'Importvorschau'}</h3>{!section&&importScopeLabel(preview)&&<p className="text-xs text-[var(--ops-text-muted)]">{importScopeLabel(preview)}</p>}{(displayControl||onGrouped)&&<div className="mt-3 flex flex-wrap items-center justify-between gap-3">{displayControl}{onGrouped&&<div className="flex flex-wrap items-center gap-2 text-sm sm:ml-auto"><span id="import-group-label">Gruppieren:</span><ToggleButtonGroup size="small" exclusive value={grouped} aria-labelledby="import-group-label" onChange={(_,value:boolean|null)=>{if(value!==null)onGrouped(value);}}><ToggleButton value={false}>Aus</ToggleButton><ToggleButton value={true}>Ein</ToggleButton></ToggleButtonGroup></div>}</div>}{scopeLabel&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">Prüf- und Importumfang · {scopeLabel}</p>}<div className={`mt-3 grid gap-3 sm:grid-cols-2 ${section?'':'2xl:grid-cols-4'}`}>
+  {section!=='quotas' && <>
+  <div className={tile}><button type="button" onClick={openPeople} className="ops-import-action"><strong>Personen</strong><p>{preview?.people.length??0} Personen{preview?.replacementScope?.kind==='SPORT_FAMILY'&&!preview?.submissionSources ? ' aus diesen Dateien' : ''}</p></button>{personFilters.map(h=><button type="button" key={h.filter} onClick={()=>onFilter?onFilter('people',h.filter):openPeople()} className="ops-import-link text-left text-sm">{h.count} {importListFilters[h.filter]}</button>)}{preview&&!personFilters.some(h=>h.filter==='error'||h.filter==='clarification'||h.filter==='stay'||h.filter==='stayUnclear')&&<span className="mt-auto pt-2 text-sm text-[var(--ops-success)]">OK</span>}</div>
+  <div className={tile}><button type="button" onClick={openRooms} className="ops-import-action"><strong>Zimmerzuordnungen</strong><p>{preview?.rooms.length??0} Zimmerangaben</p></button>{roomFilters.map(h=><button type="button" key={h.filter} onClick={()=>onFilter?onFilter('rooms',h.filter):openRooms()} className="ops-import-link text-left text-sm">{h.count} {h.filter==='partner'?'Partner ungeklärt':importListFilters[h.filter]}</button>)}{preview&&<p className="mt-2 text-xs text-[var(--ops-text-muted)]">{demandText}{displayFamily!=='all'?' · Gesamt-Nation (Prüfentwurf)':''}</p>}{preview&&!roomFilters.length&&<span className="mt-auto pt-2 text-sm text-[var(--ops-success)]">OK</span>}</div>
+  </>}
+  {section!=='import' && <>
+  <div className={tile}><button type="button" onClick={()=>onOpen({title:'Officials & EZ-Quote'})} className="ops-import-action"><strong className="block mb-1">Officials &amp; EZ</strong>{officialsOver>0&&<span className="block font-semibold text-[var(--ops-warning)]">Officials-Limit überschritten ({officialsOver} Kontexte)</span>}{displayFamily!=='all'?<span className="block">
     {preview?.quotaChecks?.length
       ? `${preview.quotaChecks.filter(row=>row.singleRoomsPending>0).length} EZ-Kontexte offen · Importprüfung`
       : 'Keine zugeordneten Officials-/EZ-Kontexte'}
-    {operational&&<span className="block text-xs">Operativ: {operativeStatus}{operative?.conflict?' · Auswahlkonflikt Gesamt-Nation':''}</span>}
-  </span>:<>{operational&&<span className="block text-xs">Operativ: {operativeStatus}</span>}<span className="block">{preview?.quotaOverview?.nations.reduce((sum,n)=>sum+n.ezDecisionsOpen,0)??0} EZ-Kontexte offen · Importprüfung</span><span className="block pt-2">{ez&&!ez.complete||preview?.quotaOverview?.nations.some(n=>n.coverageReviewRequired||n.incomplete)?'Abdeckung prüfen':ez?.counts.PENDING?'EZ-Entscheidung offen':ez?.available?'Keine offenen EZ-Entscheidungen':'EZ-Prüfung offen'}</span></>}</button>{displayFamily==='all'&&ez&&ez.counts.PENDING>0&&<button type="button" className="mt-2 text-left text-sm text-[var(--ops-primary)]" onClick={()=>onPeople?.({role:'people',personKeys:ez.personKeys.PENDING})}>{ez.counts.PENDING} EZ-Personen offen</button>}</div>
-  <div className={tile}><button type="button" onClick={()=>onOpen({title:'Athleten-/Disziplinquote'})} className="flex flex-col gap-1 text-left"><strong>Athletenquote und Wettbewerbsstarts</strong>{preview?.athleteQuotaChecks?.map(q=><span key={`${q.nationCode}/${q.topLevelDiscipline}`}>{sportAreaLabel(q.topLevelDiscipline)}: {q.athleteQuotaUsed} / {q.athleteQuotaLimit} · Familienquote</span>)}<span>{preview?<AthleteQuotaPreviewStatus preview={preview}/>: 'Noch keine Vorschau'}</span></button>{sportIssues.length>0&&<button type="button" onClick={()=>onOpen({title:'Athleten-/Disziplinquote',focusSport:true})} title={sportIssues.map(row=>`${row.nation} · ${row.name}`).join('; ')} className="mt-2 text-left text-sm font-bold text-[var(--ops-warning)]">{sportIssues.length} {sportIssues.length===1?'Sportliche Prüfung offen':'Wettbewerbspositionen prüfen'}<span className="block text-xs font-normal">{sportIssues.map(row=>`${competitionDisplayName(row.name)} ${row.gender==='M'?'Männer':['F','W'].includes(row.gender??'')?'Frauen':row.gender??''}`).join(' · ')}</span></button>}</div>
- </div></ContentCard>;
+    {operational&&<span className="block text-xs text-[var(--ops-text-muted)]">Operativ: {operativeStatus}{operative?.conflict?' · Auswahlkonflikt Gesamt-Nation':''}</span>}
+  </span>:<>{operational&&<span className="block text-xs text-[var(--ops-text-muted)]">Operativ: {operativeStatus}</span>}<span className="block">{preview?.quotaOverview?.nations.reduce((sum,n)=>sum+n.ezDecisionsOpen,0)??0} EZ-Kontexte offen · Importprüfung</span><span className="block text-xs">{ez&&!ez.complete||preview?.quotaOverview?.nations.some(n=>n.coverageReviewRequired||n.incomplete)?'Abdeckung prüfen':ez?.counts.PENDING?'EZ-Entscheidung offen':ez?.available?'Keine offenen EZ-Entscheidungen':'EZ-Prüfung offen'}</span></>}</button>{displayFamily==='all'&&ez&&ez.counts.PENDING>0&&<button type="button" className="ops-import-link text-left text-sm" onClick={()=>onPeople?.({role:'people',personKeys:ez.personKeys.PENDING})}>{ez.counts.PENDING} EZ-Personen offen</button>}</div>
+  <div className={tile}><button type="button" onClick={()=>onOpen({title:'Athleten-/Disziplinquote'})} className="ops-import-action"><strong className="block mb-1">Athletenquote &amp; Wettbewerbsstarts</strong>{preview?.athleteQuotaChecks?.map(q=><span className="block" key={`${q.nationCode}/${q.topLevelDiscipline}`}>{sportAreaLabel(q.topLevelDiscipline)}: {q.athleteQuotaUsed} / {q.athleteQuotaLimit} · Familienquote</span>)}<span>{preview?<AthleteQuotaPreviewStatus preview={preview}/>: 'Noch keine Vorschau'}</span></button>{sportIssues.length>0&&<button type="button" onClick={()=>onOpen({title:'Athleten-/Disziplinquote',focusSport:true})} title={sportIssues.map(row=>`${row.nation} · ${row.name}`).join('; ')} className="ops-import-link text-left text-sm">{sportIssues.length} {sportIssues.length===1?'Sportliche Prüfung offen':'Wettbewerbspositionen prüfen'}<span className="block text-xs font-normal">{sportIssues.map(row=>`${competitionDisplayName(row.name)} ${row.gender==='M'?'Männer':['F','W'].includes(row.gender??'')?'Frauen':row.gender??''}`).join(' · ')}</span></button>}</div>
+  </>}
+ </div></section>;
 }
 export function athleteQuotaRows(preview:FisImportPreview|null):ReactNode[][] {
   const extent=(v?:import('../types').QuotaExtent)=>v?`Gesamtgrenze: ${v.total} · Männer: ${v.M} · Frauen: ${v.F}`:'—';
@@ -720,7 +849,7 @@ const issueCopy:Record<string,{message:string;causes?:string[];action:string}>={
   ROOM_INVALID_ARRIVAL_DATE:{message:'Das Anreisedatum ist ungültig.',action:'Bitte eine korrigierte Meldeliste beim Verband anfordern.'}, ROOM_INVALID_DEPARTURE_DATE:{message:'Das Abreisedatum ist ungültig.',action:'Bitte eine korrigierte Meldeliste beim Verband anfordern.'},
   ROOM_INVALID_STAY_RANGE:{message:'Die Abreise liegt vor der Anreise.',action:'Bitte die Aufenthaltsdaten durch den Verband korrigieren lassen.'}, ROOM_DAY_VALUE_NOT_NUMERIC:{message:'Die Zimmerbelegung enthält einen ungültigen Wert.',action:'Keine Aktion erforderlich'}, ROOM_NO_DAY_OVERLAP:{message:'Der Aufenthalt liegt außerhalb des gemeldeten Zeitraums.',action:'Keine Aktion erforderlich'},
 };
-const detailLabels:Record<string,string>={firstname:'Vorname',lastname:'Nachname',nationCode:'Nation',discipline:'Disziplin',gender:'Gender',hotel:'Hotel',roomType:'Zimmertyp',sharedWithName:'Zimmerpartner',sharedWithNationcode:'Nation',arrivalDate:'Anreise',departureDate:'Abreise',value:'Wert'};
+const detailLabels:Record<string,string>={old:'Vorher',new:'Nachher',personKey:'Personenkennung',reason:'Begründung',sourceRows:'Quellnachweise',versionId:'Quellversion-ID',row:'Zeile',summary:'Importergebnis',peopleCreated:'Personen angelegt',peopleUpdated:'Personen aktualisiert',planDigest:'Plan-Digest',removedPeople:'Entfernte Personen',approvalEvidence:'Genehmigungsnachweise',released:'Zur FIS-Meldung zurückgesetzt',accommodationRequirement:'Unterkunftsbedarf',accommodationRequirementSource:'Bedarfsquelle',firstname:'Vorname',lastname:'Nachname',nationCode:'Nation',discipline:'Disziplin',gender:'Gender',hotel:'Hotel',roomType:'Zimmertyp',sharedWithName:'Zimmerpartner',sharedWithNationcode:'Nation',arrivalDate:'Anreise',departureDate:'Abreise',value:'Wert'};
 function displayValue(value:unknown):string { if(value===null||value===undefined||value==='')return 'Noch zu ermitteln'; if(Array.isArray(value))return value.map(displayValue).join(', '); if(typeof value==='object')return Object.entries(value as Record<string,unknown>).map(([key,item])=>`${detailLabels[key]??key}: ${displayValue(item)}`).join(' · '); return String(value); }
 function RecordSection({title,children}:{title:string;children:ReactNode}) { return <section><h3 className="mb-2 text-xs font-extrabold uppercase tracking-wider text-[var(--ops-text-subtle)]">{title}</h3><div className="rounded-xl border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] p-4">{children}</div></section>; }
 function IssueRecord({issue,isInformation,isDecision}:{issue:FisImportIssue;isInformation:boolean;isDecision:boolean}) { const copy=issueCopy[issue.code]; const detected=/discipline/i.test(issue.code); return <article className="space-y-4"><RecordSection title="1. Was ist passiert?"><p className="font-bold">{detected?'Disziplin automatisch erkannt':copy?.message??issue.message}</p>{detected&&<p className="mt-2 text-sm text-[var(--ops-text-muted)]">Erkannt: {displayValue(issue.details?.discipline??issue.details?.value)} · Quelle: Dateiname</p>}</RecordSection>{Object.keys(issue.details??{}).length>0&&<RecordSection title="2. Betroffene Daten"><div className="grid gap-3 sm:grid-cols-2">{Object.entries(issue.details??{}).map(([key,value])=><div key={key}><div className="text-xs font-bold text-[var(--ops-text-subtle)]">{detailLabels[key]??key}</div><div className="font-semibold">{displayValue(value)}</div></div>)}</div></RecordSection>}<RecordSection title="3. Auswirkung"><div className="flex gap-2 font-bold">{isInformation?<CheckCircle className="h-5 w-5 text-[var(--ops-success)]"/>:<AlertTriangle className="h-5 w-5 text-[var(--ops-warning)]"/>}{isInformation?'Information · keine zusätzliche Importsperre':isDecision?'Fachlich klären · keine zusätzliche Importsperre':'Import ist bis zur Korrektur blockiert'}</div></RecordSection><InfoPanel tone={isInformation?'success':'info'} title="Was ist jetzt zu tun?">{isInformation?'Hinweis anhand der Quelldaten nachvollziehen.':isDecision?'Sachverhalt bei Bedarf mit Nation oder FIS klären. Bestehende Genehmigungsfälle bleiben unverändert.':copy?.action??'Bitte die fehlerhaften Quelldaten korrigieren.'}</InfoPanel></article>; }
@@ -747,12 +876,12 @@ function DetailDialog({quotaPreview,displayFamily,accommodationCounts,roomDemand
     ? stayWindowText(uncheckable[0]?.stayWindow) : 'Event-/Aufenthaltsdaten unklar';
   return (
     <EnterpriseDialog open={Boolean(detail)} onClose={onClose} size={wide?'table':'large'} title={<>{detail?.title}<div className="text-sm font-normal text-[var(--ops-text-muted)]">{detail?.subtitle}</div></>}>
-        {paginate&&<div className="mb-3 text-sm" aria-label="Unterkunftsbedarf der Anzeige">
+        <div className="ops-import-ui">{paginate&&<div className="mb-3 text-sm" aria-label="Unterkunftsbedarf der Anzeige">
           <p>{displayFamily!=='all'?`${sportAreaLabel(displayFamily)} · `:''}{Object.values(accommodationCounts).reduce((total,count)=>total+count,0)} Personen · {accommodationCounts.REQUIRED} Unterkunft benötigt · {accommodationCounts.NO_ROOM} No Room · {accommodationCounts.NO_DISPO} No Dispo · {accommodationCounts.UNRESOLVED} ungeklärt</p>
           <p className="text-xs text-[var(--ops-text-muted)]">{roomDemandLabel}{displayFamily!=='all'?' · Gesamt-Nation (Prüfentwurf)':''}</p>
         </div>}
         {detail?.title==='Personen der Importvorschau' && error && <div role="alert" className="mb-3">
-          <InfoPanel tone="error" title="Aktion fehlgeschlagen">{error}</InfoPanel>
+          <InfoPanel tone="error" title="Aktion fehlgeschlagen"><span className="whitespace-pre-line">{error}</span></InfoPanel>
         </div>}
         {['Personen der Importvorschau','Zimmer der Importvorschau'].includes(detail?.title??'')&&preview&&<div className="space-y-3"><div className="flex flex-wrap gap-3"><label className="text-sm">Person suchen<input value={search} onChange={e=>onSearch(e.target.value)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2"/></label><label className="text-sm">Anzeigen<select value={personFilter} onChange={e=>onFilter(e.target.value as ImportListFilter)} className="ml-2 rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-2">{Object.entries(importListFilters).map(([key,label])=><option key={key} value={key}>{key==='all'&&detail?.title==='Personen der Importvorschau'?'Alle Personen':label}</option>)}</select></label></div></div>}
         {detail?.title==='Personen der Importvorschau'&&uncheckable.length>0&&<button type="button" className="my-2 text-left text-sm text-[var(--ops-warning)]" onClick={()=>{onQuotaPeople(null);onSearch('');onFilter('stayUnclear');}}>{uncheckable.length} Aufenthalte nicht prüfbar · {unavailableLabel}</button>}
@@ -767,6 +896,6 @@ function DetailDialog({quotaPreview,displayFamily,accommodationCounts,roomDemand
           <OpsButton disabled={(currentPage+1)*pageSize>=rowCount} onClick={()=>setPage(currentPage+1)}>Weiter</OpsButton>
         </nav>}
         {detail&&!detail.issues?.length&&!detail.rows?.length&&<EmptyState title="Keine betroffenen Datensätze" description="Für diese Session liegen keine Detailänderungen vor."/>}
-    </EnterpriseDialog>
+    </div></EnterpriseDialog>
   );
 }

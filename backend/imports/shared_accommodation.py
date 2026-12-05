@@ -55,3 +55,10 @@ def is_shared_requirement_conflict(finding):
     dates = [(parse_date(p.get('arrivalDate')), parse_date(p.get('departureDate'))) for p in periods]
     start, end = dates[0]
     return bool(start and end and start < end and dates[0] == dates[1])
+
+def requires_stay_clarification(finding):
+    """A binary need conflict must not hide contradictory dates for that person."""
+    details = finding.get('details') or {}
+    return (finding.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'}
+            and set(details.get('requirements', ())) == {'REQUIRED', 'NO_ROOM'}
+            and bool({'arrivalDate', 'departureDate'} & set(details.get('fields', ()))))

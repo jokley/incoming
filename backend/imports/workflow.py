@@ -3,7 +3,7 @@ import json
 from copy import deepcopy
 from datetime import date, datetime
 from models import db, ImportSessionVersion
-from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement, requirement_projection
+from accommodation_requirements import REQUIREMENTS, can_defer_imported_requirement, requirement_projection, source_requirement
 from .event_context import ImportValidationError, validate_session_event
 from .read_context import ImportReadContext
 from .change_plan import build_plan, verify_plan, encoded
@@ -73,14 +73,18 @@ def import_queue_rows(event_id, decision_id=None):
     from collections import defaultdict
     from types import SimpleNamespace
     from sqlalchemy import case, cast, column, func, JSON, true
-    from models import ImportApproval, ImportSession, ImportSessionEvent
+    from models import Athlete, ImportApproval, ImportSession, ImportSessionEvent
 
     session, version, history, approval = ImportSession, ImportSessionVersion, ImportSessionEvent, ImportApproval
     sessions = (db.session.query(session.id, session.nation, session.status, session.discipline,
-                                 session.created_at, session.current_version_id)
+                                 session.created_at, session.current_version_id, session.imported_at)
                 .filter(session.event_id == event_id).order_by(session.created_at.desc()).all())
     if not sessions:
         return []
+
+    unresolved_by_nation = dict(db.session.query(Athlete.nation_code, func.count(Athlete.id))
+        .filter(Athlete.event_id == event_id, Athlete.accommodation_requirement == 'UNRESOLVED')
+        .group_by(Athlete.nation_code).all())
 
     preview = func.json_to_record(cast(func.nullif(version.preview_json, ''), JSON)).table_valued(
         column('replacementScope', JSON), column('submissionSources', JSON),
@@ -135,6 +139,8 @@ def import_queue_rows(event_id, decision_id=None):
             errors=(current_version.errors or 0) if current_version else 0,
             warnings=(current_version.warnings or 0) if current_version else 0,
             pendingDecisions=pending[row.id], hasOpenSubmissions=any(item.id not in imported for item in heads.values()),
+            importedAt=row.imported_at.isoformat() + 'Z' if row.imported_at else None,
+            unresolvedAccommodationCount=unresolved_by_nation.get(row.nation, 0),
             **({'matchesDecision': True} if row.id == decision_session_id else {})))
     return result
 
@@ -219,39 +225,65 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False):
         key = person['matchKey']
         rooms = [r for r in source.get('rooms', []) if key in (r.get('person1Key'), r.get('person2Key'))]
-        if any(parse_date(r.get('checkInDate')) != start or parse_date(r.get('checkOutDate')) != end for r in rooms):
-            return False
         paired = [r for r in rooms if r.get('person2Key') or r.get('sharedWithRawName')]
         if not paired:
-            return not person.get('sharedWithName')
-        if len(rooms) != 1 or normalize_string(person.get('roomType')) != 'double shared':
+            return not person.get('sharedWithName') and all(
+                (parse_date(r.get('checkInDate')), parse_date(r.get('checkOutDate'))) == (start, end) for r in rooms)
+        if len(rooms) != len(paired) or len(paired) > 2 or normalize_string(person.get('roomType')) != 'double shared':
             return False
         room = paired[0]
-        if (normalize_string(room.get('roomType')) != 'double shared'
-                or any(room.get(field) and parse_date(room[field]) != expected
-                       for field, expected in (('sharedArrivalSource', start), ('sharedDepartureSource', end)))):
-            return False
         members = [next((p for p in source['people'] if p['matchKey'] == room.get(field)), None)
                    for field in ('person1Key', 'person2Key')]
-        if (not all(members) or members[0]['matchKey'] == members[1]['matchKey']
-                or _match_room_partner(room.get('sharedWithRawName'), person['nationCode'], source['people']) is not members[1]):
+        if not all(members) or members[0]['matchKey'] == members[1]['matchKey']:
             return False
+        people_by_key = {member['matchKey']: member for member in members}
+        periods = {member['matchKey']: (parse_date(member.get('arrivalDate')), parse_date(member.get('departureDate')))
+                   for member in members}
+        if (periods[key] != (start, end) or any(not first or not last or first >= last for first, last in periods.values())
+                or max(first for first, _ in periods.values()) >= min(last for _, last in periods.values())):
+            return False
+        staggered = len(set(periods.values())) > 1
+
+        # A Room List row dates its primary person. Partner dates, when
+        # reported, refer to the partner's own stay, even when it differs.
+        primary_keys = set()
+        for row in paired:
+            primary, partner = row.get('person1Key'), row.get('person2Key')
+            if ({primary, partner} != people_by_key.keys() or primary in primary_keys
+                    or normalize_string(row.get('roomType')) != 'double shared'
+                    or _match_room_partner(row.get('sharedWithRawName'), person['nationCode'], source['people']) is not people_by_key[partner]
+                    or (parse_date(row.get('checkInDate')), parse_date(row.get('checkOutDate'))) != periods[primary]
+                    or any(row.get(field) and parse_date(row[field]) != expected
+                           for field, expected in zip(('sharedArrivalSource', 'sharedDepartureSource'), periods[partner]))):
+                return False
+            primary_keys.add(primary)
+
         for member, other in (members, members[::-1]):
+            member_key = member['matchKey']
             evidence = member.get('entryAccommodationSource') or member
             named = evidence.get('sharedWithName')
             if (member['nationCode'] != person['nationCode']
                     or not (member.get('fisCode') or member.get('competitorId'))
-                    or parse_date(member.get('arrivalDate')) != start or parse_date(member.get('departureDate')) != end
                     or normalize_string(evidence.get('roomType')) != 'double shared'
                     or (named and _match_room_partner(named, person['nationCode'], source['people']) is not other)
-                    or member['matchKey'] in source.get('accommodationRequirementOverrides', {})
-                    or any(r is not room and member['matchKey'] in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
+                    or (staggered and member_key not in primary_keys and not named
+                        and not (room.get('sharedArrivalSource') and room.get('sharedDepartureSource')))
+                    or member_key in source.get('accommodationRequirementOverrides', {})
+                    or any(r not in paired and member_key in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
                 return False
             existing = _find_existing_athlete(member, context.athlete_maps)
-            if existing and not (
+            if existing and staggered:
+                member_start, member_end = periods[member_key]
+                if identical and protected_accommodation(existing, member_start, member_end):
+                    continue
+                if ((existing.arrival_date, existing.departure_date) != periods[member_key]
+                        or not (identical or (importing_remaining and member_key in imported_keys))
+                        or not can_defer_imported_requirement(existing)):
+                    return False
+            elif existing and not (
                     (identical and not existing.room_booking_memberships and not existing.single_room_decision_id
                      and not existing.accommodation_rate_approval_id)
-                    or (importing_remaining and member['matchKey'] in imported_keys and can_defer_imported_requirement(existing))
+                    or (importing_remaining and member_key in imported_keys and can_defer_imported_requirement(existing))
                     or protected_accommodation(existing, start, end)):
                 return False
         return True
@@ -280,6 +312,19 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     source_only_keys = set()
     critical = ('firstname','lastname','nationCode','gender','function','arrivalDate','departureDate',
                 'roomType','accommodationRequirement','accommodationRateCategory','singleRoomQuotaExemptReason')
+    def conflict_source(version, source, person, fields):
+        return {'family': source['replacementScope']['family'], 'versionId': version.id,
+                'row': person.get('sourceRowNumber', person.get('rowNumber')),
+                'values': {field: person.get(field) for field in fields}}
+
+    def person_conflict(target, incoming, prior_version, prior_source, version, source, fields):
+        return {'personKey': target['matchKey'], 'personName': f"{target['firstname']} {target['lastname']}",
+                'fields': fields, 'sourceRows': target['sourceRows'] + incoming['sourceRows'],
+                'sources': [conflict_source(prior_version, prior_source, target, fields),
+                            conflict_source(version, source, incoming, fields)],
+                'nextAction': ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. Korrigierte Teilmeldung erneut prüfen.'
+                               if 'function' in fields else 'Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. Keine automatische Übernahme.')}
+
     def comparable(person, field):
         return normalize_gender(person.get(field)) if field=='gender' else normalize_string(str(person.get(field) or ''))
     for version, source in sources:
@@ -299,18 +344,30 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 prior_version,prior_source=next((v,s) for v,s in sources if v.id==target['sourceRows'][0]['versionId'])
                 left,right=harmonize_missing(target,incoming,prior_source,source)
                 if target.get('sharedWithName') and incoming.get('sharedWithName') and normalize_string(target['sharedWithName'])!=normalize_string(incoming['sharedWithName']):
-                    partner_checks.append((target['sourceRows'][0]['versionId'],target['matchKey'],version.id,original['matchKey']))
+                    partner_checks.append((target['sourceRows'][0]['versionId'],target['matchKey'],version.id,original['matchKey'],
+                        person_conflict(target, incoming, prior_version, prior_source, version, source, ['sharedWithName'])))
                 conflicts = [field for field in critical if comparable(target,field) != comparable(incoming,field)
                              and not (field in {'roomType','sharedWithName'} and (not target.get(field) or not incoming.get(field)))]
                 if left and right and left!=right and 'accommodationRequirement' not in conflicts:conflicts.append('accommodationRequirement')
                 linked=target.get('confirmedOfficialLinkId') or incoming.get('confirmedOfficialLinkId')
+                # These two roles use the same Officials quota classification.
+                # Preserve the source roles; do not promote one to the shared person.
+                shared_official_function = None
+                if (linked and 'function' in conflicts and not {'firstname', 'lastname', 'nationCode', 'gender',
+                        'arrivalDate', 'departureDate'}.intersection(conflicts)
+                        and {comparable(p, 'function') for p in (target, incoming)} == {'nsa coach', 'nsa professional'}):
+                    existing = _find_existing_athlete(target, context.athlete_maps)
+                    if existing is None or normalize_string(existing.function) in {'official', 'nsa coach', 'nsa professional'}:
+                        shared_official_function = existing.function if existing else 'Official'
+                        conflicts.remove('function')
                 housing={'roomType','accommodationRequirement','arrivalDate','departureDate'}
                 can_defer = False
                 retained_decision = None
                 deferred_imported_id = None
                 if (allow_unresolved and conflicts and set(conflicts) <= {'roomType', 'accommodationRequirement'}
                         and {left, right} == {'REQUIRED', 'NO_ROOM'}
-                        and {comparable(p, 'roomType') for p in (target, incoming)} == {'double shared', 'no room'}):
+                        and all(source_requirement([(p.get('entryAccommodationSource') or p).get('roomType')])[0] == requirement
+                                for p, requirement in ((target, left), (incoming, right)))):
                     strong_identity = linked or any(target.get(key) and target[key] == incoming.get(key)
                                                     for key in ('fisCode', 'competitorId'))
                     agreed_start, agreed_end = parse_date(target.get('arrivalDate')), parse_date(target.get('departureDate'))
@@ -372,7 +429,9 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     shared_issues.append(issue(target,incoming,conflicts,left,right))
                 elif conflicts:
                     raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Widersprüchliche Personen-, Aufenthalts- oder Zimmerangaben in den Teilmeldungen.',
-                        details={'fields':conflicts,'sourceRows':target['sourceRows']+incoming['sourceRows']})
+                        details=person_conflict(target, incoming, prior_version, prior_source, version, source, conflicts))
+                if shared_official_function is not None:
+                    target['function'] = shared_official_function
                 for field in ('fisCode','competitorId','roomType','sharedWithName'):
                     if not target.get(field) and not ((can_defer or retained_decision is not None) and field in {'roomType', 'sharedWithName'}):
                         target[field]=incoming.get(field)
@@ -396,13 +455,13 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 other=next((member for member in members if member and member!=key),None)
                 if other:return aliases.get((version_id,other))
         return None
-    for left,left_key,right,right_key in partner_checks:
+    for left,left_key,right,right_key,details in partner_checks:
         if partner(left,left_key) is None or partner(left,left_key)!=partner(right,right_key):
             linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
             if aliases.get((left,left_key)) in linked_keys:
                 shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',details={'personKey':aliases.get((left,left_key))}))
             else:
-                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.')
+                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.', details=details)
     room_for_person, by_signature = {}, {}
     for version, source in sources:
         for original in source.get('rooms', []):
@@ -424,7 +483,19 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                         shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber'),
                                 'personKey': owner_key}))
                     else:
-                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche Zimmerzuordnungen in den Teilmeldungen.',details={'sourceVersionId':version.id,'row':room.get('rowNumber')})
+                        previous_room = item['room']
+                        previous_version, previous_source = next((v, s) for v, s in sources if v.id == item['versionId'])
+                        fields = [key for key in ('roomType', 'checkInDate', 'checkOutDate', 'lateCheckout', 'firstMeal', 'lastMeal', 'specialMeal')
+                                  if (normalize_string(previous_room.get(key)) != normalize_string(room.get(key))
+                                      if key == 'roomType' else previous_room.get(key) != room.get(key))]
+                        if item['keys'] != keys:
+                            fields.extend(['person1Name', 'person2Name'])
+                        name = ' / '.join(f"{p['firstname']} {p['lastname']}" for p in people if p['matchKey'] in set(keys) & set(item['keys']))
+                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche Zimmerzuordnungen in den Teilmeldungen.',
+                            details={'personName': name, 'fields': fields, 'sourceVersionId': version.id, 'row': room.get('rowNumber'),
+                                     'sources': [conflict_source(previous_version, previous_source, previous_room, fields),
+                                                 conflict_source(version, source, room, fields)],
+                                     'nextAction': 'Zimmerwunsch und Aufenthaltsdaten gemeinsam mit der Nation klären. Keine automatische Zimmerzuordnung.'})
             source_rows = [
                 {**entry, 'versionId': version.id, 'version': version.version}
                 for entry in room.get('sourceRows', [{'row': room.get('rowNumber')}])
@@ -463,15 +534,33 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     if shared_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
+    def reviewed_values(field, value):
+        if field == 'accommodationRateOverrides':
+            return {'accommodationRateCategory': value.get('category')}
+        if field == 'accommodationRequirementOverrides':
+            return {'accommodationRequirement': value.get('requirement')}
+        if field == 'operativeAccommodationOverrides':
+            return {key: command.get('new') for key, command in value.items()}
+        return {field: value}
+
     for field in ('accommodationRateOverrides','accommodationRequirementOverrides','operativeAccommodationOverrides','singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions'):
         commands={}
+        command_sources={}
         for version,source in sources:
             for key,value in source.get(field,{}).items():
                 canonical=aliases.get((version.id,key))
                 if canonical is None:continue
                 if canonical in commands and commands[canonical]!=value:
-                    raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche geprüfte Vorgaben in den Teilmeldungen.')
+                    person = next(p for p in people if p['matchKey'] == canonical)
+                    raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Widersprüchliche geprüfte Vorgaben in den Teilmeldungen.',
+                        details={'personKey': canonical, 'personName': f"{person['firstname']} {person['lastname']}", 'fields': [field],
+                                 'sourceRows': person['sourceRows'],
+                                 'sources': [{**command_sources[canonical], 'values': reviewed_values(field, commands[canonical])},
+                                             {'family': source['replacementScope']['family'], 'versionId': version.id,
+                                              'values': reviewed_values(field, value)}],
+                                 'nextAction': 'Geprüfte Vorgaben beider Teilmeldungen abgleichen und den gemeinsamen Entwurf erneut prüfen.'})
                 commands[canonical]=deepcopy(value)
+                command_sources[canonical] = {'family': source['replacementScope']['family'], 'versionId': version.id}
         result[field]=commands
     if allow_unresolved and shared_issues:
         # Reuse the explicit decision only when the exact source files recur.

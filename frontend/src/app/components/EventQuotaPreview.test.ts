@@ -11,11 +11,21 @@ before(async()=>{
   const mod=await server.ssrLoadModule('/src/app/components/DataImport.tsx');Preview=mod.PreviewCard;rows=mod.athleteQuotaRows;nationReviewSelection=mod.nationReviewSelection;PrimaryAction=mod.SessionPrimaryAction;Queue=(await server.ssrLoadModule('/src/app/components/ImportQueue.tsx')).ImportQueue;
 });
 after(async()=>{await server?.close()});
+test('the import route and quota dialog have distinct component exports', async () => {
+  const importPage = await server.ssrLoadModule('/src/app/components/DataImport.tsx');
+  const quota = await server.ssrLoadModule('/src/app/components/QuotaOverviewDialog.tsx');
+  assert.equal(typeof importPage.DataImport, 'function');
+  assert.equal(typeof quota.QuotaOverviewDialog, 'function');
+  assert.equal(typeof quota.QuotaOverviewContent, 'function');
+  assert.equal(typeof quota.AthleteQuotaPreviewStatus, 'function');
+  assert.equal(quota.DataImport, undefined);
+});
+
 const check={topLevelDiscipline:'Snowboard',athleteQuotaUsed:40,athleteQuotaLimit:36,athleteGenderUsed:{M:21,F:19},athleteGenderLimit:20,athleteQuotaStatus:'EXCEEDED',decisionStatus:'PENDING',approvedExtent:{total:2,M:1,F:0},uncoveredExtent:{total:2,M:0,F:0}};
 const preview={people:[],rooms:[],errors:[],warnings:[],quotaChecks:[],athleteQuotaChecks:[check],dispositionAnalysis:{changes:[]}};
 test('four responsive preview tiles show actual family data and open decisions',()=>{
   const html=renderToStaticMarkup(createElement(Preview,{preview,peopleRows:[],roomRows:[],onOpen:()=>{}}));
-  for(const label of ['Personen','Zimmerzuordnungen','Officials-Limit und EZ-Planungsbedarf','Athletenquote und Wettbewerbsstarts','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
+  for(const label of ['Personen','Zimmerzuordnungen','Officials &amp; EZ','Athletenquote &amp; Wettbewerbsstarts','40 / 36','Familienquote','Genehmigung erforderlich'])assert.ok(html.includes(label),label);
   assert.match(html,/sm:grid-cols-2 2xl:grid-cols-4/);
   assert.deepEqual(rows(preview)[0],['Snowboard','40 / 36','21 / 20','19 / 20','Gesamtgrenze: 2 · Männer: 1 · Frauen: 0','Gesamtgrenze: 2 · Männer: 0 · Frauen: 0','Offen']);
 });
@@ -133,19 +143,20 @@ test('closed sessions ignore historical open submissions and never auto-recheck'
  }
 });
 
-test('queue excludes closed sessions from normal count and keeps collapsed history',()=>{
- const sessions=['PROFESSIONALLY_REVIEWED','IMPORTED','ARCHIVED','CANCELLED'].map((status,i)=>({...sourceSession,id:String(i),nation:['ARG','ITA','JPN','CAN'][i],status,submissions:[],errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false}));
+test('queue groups the current draft with the last import and only shows actionable nations by default',()=>{
+ const row={...sourceSession,uploadedAt:'2026-12-01T10:00:00Z',errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false};
+ const sessions=[
+  {...row,id:'1',nation:'AUT',status:'IMPORTED',importedAt:'2026-12-01T10:00:00Z'},
+  {...row,id:'2',nation:'AUT',status:'DRAFT',hasOpenSubmissions:true},
+  {...row,id:'3',nation:'JPN',status:'IMPORTED',unresolvedAccommodationCount:2},
+  {...row,id:'4',nation:'CAN',status:'IMPORTED',warnings:4},
+ ];
  const html=renderToStaticMarkup(createElement(Queue,{sessions,selectedId:null,onSelect:()=>{},onClose:()=>{}}));
- assert.ok(html.includes('Importwarteschlange (2)'));
- const open=html.slice(html.indexOf('Offene Nationen'),html.indexOf('Importierte Nationen'));
- assert.ok(open.includes('ARG')&&!open.includes('JPN')&&!open.includes('CAN'));
- const imported=html.slice(html.indexOf('Importierte Nationen'),html.indexOf('<details'));
- assert.ok(imported.includes('ITA')&&!imported.includes('JPN')&&!imported.includes('CAN'));
- assert.match(html,/<details class="mt-5 text-sm"><summary/);
- assert.ok(html.includes('Geschlossene Importsessions (2)'));
+ assert.match(html,/Nationen \(3\)/);
+ assert.equal((html.match(/<strong>AUT<\/strong>/g)??[]).length,1);
+ for(const text of ['Letzter Import','Teilmeldung offen','Weitere Importsessions (1)','Unterkunft im Bestand offen']) assert.ok(html.includes(text),text);
+ assert.ok(!html.includes('<strong>CAN</strong>'));
  assert.equal((html.match(/title="Importsession aus Warteschlange entfernen"/g)??[]).length,2);
- const readonly=renderToStaticMarkup(createElement(Queue,{sessions,selectedId:null,onSelect:()=>{}}));
- assert.ok(!readonly.includes('Importsession aus Warteschlange entfernen'));
 });
 
 test('read-only users can inspect the import but cannot upload, recheck, release or confirm',()=>{

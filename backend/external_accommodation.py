@@ -6,7 +6,7 @@ import json
 from datetime import date
 from types import SimpleNamespace
 from models import db, Athlete, Hotel, RoomBooking
-from accommodation_coverage import person_accommodation_coverage
+from accommodation_coverage import athlete_accommodation_coverage
 from accommodation_split import SplitError, require, person_bookings, _copy, validate_partition_source, partition_booking
 from accommodation_coverage import booking_intervals_overlap
 
@@ -52,11 +52,13 @@ def external_plan(data):
         person = event_get(Athlete, identity)
         require(person is not None, 'PERSON_NOT_FOUND', 'Person wurde entfernt. Bitte Ansicht aktualisieren.', 409)
         bookings = sorted(person_bookings(identity), key=lambda b:b.id)
-        before = person_accommodation_coverage(person.arrival_date, person.departure_date, bookings, person.accommodation_requirement)
+        before = athlete_accommodation_coverage(person, bookings)
         require(before['coverageStatus'] != 'CONFLICT', 'STALE_EXTERNAL_STAY', 'Aufenthalt prüfen. Bitte Ansicht aktualisieren.', 409)
         if not replace_standard:
             require(frozen in before['openIntervals'], 'STALE_EXTERNAL_STAY', 'Offener Aufenthalt hat sich geändert. Bitte Ansicht aktualisieren.', 409)
-        require(person.arrival_date and person.departure_date and person.arrival_date <= start < end <= person.departure_date,
+        from accommodation_coverage import operative_stay_segment
+        require(operative_stay_segment(person, start, end) if person.operative_stay_segments else
+                person.arrival_date and person.departure_date and person.arrival_date <= start < end <= person.departure_date,
                 'OUTSIDE_PERSON_STAY', 'Daten müssen innerhalb des Gesamtaufenthalts liegen.')
         require(frozen['checkInDate'] <= start.isoformat() < end.isoformat() <= frozen['checkOutDate'],
                 'OUTSIDE_OPEN_INTERVAL', 'Daten müssen innerhalb des gewählten Aufenthalts liegen.')
@@ -74,7 +76,7 @@ def external_plan(data):
             for occupant in booking.occupants:
                 other = occupant.athlete
                 current = person_bookings(other.id)
-                require(person_accommodation_coverage(other.arrival_date, other.departure_date, current, other.accommodation_requirement)['coverageStatus'] != 'CONFLICT',
+                require(athlete_accommodation_coverage(other, current)['coverageStatus'] != 'CONFLICT',
                         'STALE_EXTERNAL_STAY', 'Geteilten Aufenthalt prüfen. Bitte Ansicht aktualisieren.', 409)
                 state.append([other.id, other.arrival_date, other.departure_date, [b.to_dict() for b in sorted(current, key=lambda b:b.id)]])
             replacements[booking.id] = {'bookingId':str(booking.id),'athleteIds':[str(o.athlete_id) for o in booking.occupants if o.athlete_id in ids],
@@ -85,7 +87,7 @@ def external_plan(data):
                 retained.append(_copy(booking, -booking.id*3-1, end, booking.check_out_date))
         projected = SimpleNamespace(id=-1, hotel_id=hotel.id, hotel=hotel, room_type_id=None, room_type=None,
             room_number=None, check_in_date=start, check_out_date=end, counts_as_single=flag)
-        coverage = person_accommodation_coverage(person.arrival_date, person.departure_date, [*retained, projected], person.accommodation_requirement)
+        coverage = athlete_accommodation_coverage(person, [*retained, projected])
         require(coverage['coverageStatus'] != 'CONFLICT', 'ACCOMMODATION_CONFLICT', 'Aufenthalt prüfen.')
         people.append({'personId': str(person.id), 'name': f'{person.firstname} {person.lastname}'.strip(),
                        'accommodationCoverage': coverage})

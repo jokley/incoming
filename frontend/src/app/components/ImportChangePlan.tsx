@@ -5,7 +5,7 @@ export function ImportChangePlan({ plan, stale, editable, destructiveConfirmed, 
   plan?: Plan | null; stale?: boolean; editable: boolean; destructiveConfirmed: boolean;
   onDestructive: (value: boolean) => void; onRecheck?: () => void; busy: boolean;
 }) {
-  return <section aria-labelledby="import-change-plan" className="space-y-3 rounded-xl border border-[var(--ops-border)] p-4">
+  return <section aria-labelledby="import-change-plan" className="space-y-3 py-3 text-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 id="import-change-plan" className="font-bold">Änderungsplan</h3>{onRecheck&&<OpsButton onClick={onRecheck} disabled={busy}>Erneut prüfen / Reimport vorbereiten</OpsButton>}</div>
     {stale && <InfoPanel tone="warning" title="Prüfstand veraltet">Der relevante Datenstand wurde geändert. Erneut prüfen und anschließend neu freigeben.</InfoPanel>}
     {!plan ? <p className="text-sm">Vor der Freigabe ist eine erneute Prüfung erforderlich.</p> : <>

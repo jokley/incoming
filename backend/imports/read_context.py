@@ -86,7 +86,8 @@ def load_operative_accommodation(athletes):
         athlete = ids[entity_id]
         if category == OPERATIVE_AUDIT_CATEGORY:
             if record.get('eventId') == athlete.event_id:
-                recorded.setdefault(athlete.id, {}).update(record['operativeAccommodation'])
+                recorded.setdefault(athlete.id, {}).update({key: value for key, value in
+                    record['operativeAccommodation'].items() if key in OPERATIVE_FIELDS})
             continue
         refs = json.loads(references or '{}')
         if refs.get('_scope') != 'OPERATIONAL_EVENT' or str(refs.get('championshipEventId')) != str(athlete.event_id):

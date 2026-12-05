@@ -5,6 +5,89 @@
 table th, table td { white-space: nowrap; }
 table .ops-table-wrap { white-space: normal; }
 
+/* Import workspace and its dialogs share one disclosure / detail-action pattern. */
+.ops-import-ui summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  min-height: 2.75rem;
+  padding: .5rem .65rem;
+  border-radius: .375rem;
+  color: var(--ops-text);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.ops-import-ui summary::-webkit-details-marker { display: none; }
+.ops-import-ui summary::after {
+  content: '';
+  width: .45rem;
+  height: .45rem;
+  flex-shrink: 0;
+  margin-right: .25rem;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+.ops-import-ui details[open] > summary {
+  background: var(--ops-surface-elevated);
+}
+.ops-import-ui details[open] > summary::after { transform: rotate(45deg); }
+.ops-import-action {
+  display: block;
+  position: relative;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: .65rem 2rem .65rem .75rem;
+  border: 1px solid var(--ops-border-strong);
+  border-radius: .5rem;
+  background: var(--ops-surface);
+  color: var(--ops-text);
+  text-align: left;
+  cursor: pointer;
+}
+.ops-import-action::after {
+  content: '›';
+  position: absolute;
+  right: .75rem;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ops-primary);
+  font-size: 1.5rem;
+}
+.ops-import-action > strong { color: var(--ops-primary); }
+.ops-import-ui summary:hover, .ops-import-action:hover {
+  background: var(--ops-tone-primary-surface);
+  color: var(--ops-text);
+}
+.ops-import-action:hover { border-color: var(--ops-primary); }
+.ops-import-ui summary:active, .ops-import-action:active { background: var(--ops-surface-overlay); }
+.ops-import-ui :is(button, a, summary, input, select, [tabindex]):focus-visible,
+.ops-import-action:focus-visible {
+  outline: 2px solid var(--ops-primary);
+  outline-offset: 3px;
+}
+.ops-import-link {
+  min-height: 2rem;
+  padding: .25rem .4rem;
+  border-radius: .25rem;
+  color: var(--ops-primary);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.ops-import-link:hover { background: var(--ops-tone-primary-surface); }
+.ops-import-ui table thead { background: var(--ops-surface-elevated); color: var(--ops-text); }
+.ops-import-ui table tbody tr { border-bottom: 1px solid var(--ops-divider); }
+.ops-import-ui table tbody tr:hover { background: var(--ops-surface-elevated); }
+.ops-import-ui .ops-import-primary > button:not(:disabled) {
+  background: var(--ops-primary);
+  color: var(--ops-on-accent);
+  border-color: var(--ops-primary);
+}
+.ops-import-ui .ops-import-primary > button:not(:disabled):hover { background: var(--ops-primary-emphasis); }
+
 /* Person cards prioritize identity over density and adapt to their host card, not the viewport. */
 .ops-occupant-card { container-type: inline-size; }
 .ops-occupant-card__content {

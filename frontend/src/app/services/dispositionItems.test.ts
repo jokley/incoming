@@ -59,3 +59,17 @@ test('assigned browsing is read-only, distinct by person and never changes open 
  assert.equal(booked[0].assignedBookingId,'10');assert.equal(booked[0].occupants[0].athleteId,'1');
  assert.equal(all.filter(item=>item.canAssign).length,1);
 });
+
+test('operative sections carry different wishes and never inherit pairing from a booking', () => {
+  const splitPerson = person('1', [period(14,17), period(19,21)]);
+  splitPerson.operativeStaySegments = [
+    {...period(14,17), roomType:'Double shared', sharedWithName:'Person 2'},
+    {...period(19,21), roomType:'Double alone'},
+  ];
+  const items = dispositionItems([unit([splitPerson]), unit([person('2',[period(14,17)])])], hotel());
+  const splitItems = items.filter(item => item.occupants[0].athleteId === '1');
+  assert.deepEqual(splitItems.map(item => [item.openPeriod, item.roomType, item.occupants.length]), [
+    [period(14,17), 'Double shared', 1], [period(19,21), 'Double alone', 1],
+  ]);
+  assert.equal(splitItems[0].occupants[0].sharedWithName, 'Person 2');
+});

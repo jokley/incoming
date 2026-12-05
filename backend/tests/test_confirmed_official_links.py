@@ -936,17 +936,18 @@ def test_partial_import_protects_manual_requirement(owner, booked):
     assert str(person_id) not in {p['athleteId'] for unit in units for p in unit['occupants']}
 
 
-def test_joint_import_blocks_changed_protected_stay(owner):
+@pytest.mark.parametrize('room_type', ['Double shared', 'Single'])
+def test_joint_import_blocks_changed_protected_stay(owner, room_type):
     from test_safe_reimport import booking
 
-    _, draft, _ = paired(owner, 'FS', 'SB', left=staff('FS', 'Double shared'),
+    _, draft, _ = paired(owner, 'FS', 'SB', left=staff('FS', room_type),
                          right=staff('SB', 'No room', departure='23.03.2027'), import_first=True)
     person = Athlete.query.one()
     person_id = person.id
     booking([person])
     before = protected_housing_snapshot(person_id)
 
-    corrected = upload(owner, 'FS', data=staff('FS', 'Double shared', departure='23.03.2027'))
+    corrected = upload(owner, 'FS', data=staff('FS', room_type, departure='23.03.2027'))
     assert corrected['session']['id'] == draft['session']['id']
     joint = compose(corrected, owner)
     assert joint.status_code == 200, joint.json
@@ -992,3 +993,337 @@ def test_explicit_shared_stay_deferral_imports_one_person_without_fabricating_da
     assert not repeated.json['preview']['errors']
     run({'session': repeated.json}, owner)
     assert Athlete.query.count() == 1
+
+
+def fra_style_workbooks(owner, room_type, nation='FRA'):
+    """Two synthetic officials, explicitly linked across sports."""
+    def source(part, wish):
+        people = []
+        for i in range(2):
+            person = staff(part, wish)[0]
+            person.update(Firstname=f'Synthetic{i}', Nationcode=nation)
+            person['Competitorid/Staff ID'] = f'{nation.lower()}-{part}-{i}'
+            people.append(person)
+        return people
+
+    freestyle, snowboard = source('FS', room_type), source('SB', 'No room')
+    workbooks = {}
+    fs = upload(owner, 'FS', freestyle, workbooks=workbooks)
+    proposal = upload(owner, 'SB', snowboard, expected=422, workbooks=workbooks)
+    assert proposal['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert len(proposal['details']['candidates']) == 2
+    accepted = confirm(proposal)
+    assert accepted.status_code == 201, accepted.json
+    sb = upload(owner, 'SB', snowboard, workbooks=workbooks)
+    return fs, sb, snowboard, workbooks
+
+
+@pytest.mark.parametrize('room_type', ['Single', 'Double alone'])
+@pytest.mark.parametrize('nation', ['FRA', 'SUI', 'NZL', 'AUS'])
+def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimport(owner, room_type, nation):
+    # Synthetic cross-nation cases, not the live review versions.
+    fs, sb, snowboard, workbooks = fra_style_workbooks(owner, room_type, nation)
+    source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs, sb)]
+    sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
+    joint = compose(sb, owner)
+    assert joint.status_code == 200, joint.json
+    preview = joint.json['preview']
+    assert preview['errors'] == []
+    assert len(preview['people']) == 2
+    assert {p['accommodationRequirement'] for p in preview['people']} == {'UNRESOLVED'}
+    assert all(len(p['sourceRows']) == 2 for p in preview['people'])
+    assert run({'session': joint.json}, owner)['summary']['peopleCreated'] == 2
+    saved = Athlete.query.order_by(Athlete.id).all()
+    ids = [person.id for person in saved]
+    assert all(person.accommodation_requirement == 'UNRESOLVED' and person.room_type is None for person in saved)
+    assert RoomBooking.query.count() == 0
+    client = app.test_client()
+    detail = client.get(f'/api/athletes/{ids[0]}').json
+    assert {row['roomType'].lower() for row in detail['reportedAccommodationRequests']} == {room_type.lower(), 'no room'}
+    response = client.patch(f'/api/athletes/{ids[0]}', json={'accommodationRequirement': 'NO_ROOM'})
+    assert response.status_code == 200, response.json
+    repeated = upload(owner, 'SB', snowboard, workbooks=workbooks)
+    rechecked = compose(repeated, owner)
+    assert rechecked.status_code == 200 and not rechecked.json['preview']['errors'], rechecked.json
+    assert run({'session': rechecked.json}, owner)['summary']['peopleCreated'] == 0
+    assert [(person.id, person.accommodation_requirement, person.accommodation_requirement_source)
+            for person in Athlete.query.order_by(Athlete.id)] == [
+        (ids[0], 'NO_ROOM', 'MANUAL'), (ids[1], 'UNRESOLVED', 'IMPORT')]
+    assert RoomBooking.query.count() == 0
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
+
+
+def staggered_fra_pair(owner, *, changed_person_stay=False):
+    periods = [('06.03.2027','21.03.2027'), ('12.03.2027','22.03.2027')]
+    workbooks = {}
+    people = {}
+    for part in ('FS', 'SB'):
+        people[part] = []
+        for i, (start, end) in enumerate(periods):
+            person = staff(part, 'Double shared' if part == 'FS' else 'No room', start, end)[0]
+            person.update(Firstname=f'Synthetic{i}', Nationcode='FRA')
+            person['Competitorid/Staff ID'] = f'fra-staggered-{part}-{i}'
+            if changed_person_stay and part == 'SB' and i == 0:
+                person['Arrival_date'] = '07.03.2027'
+            people[part].append(person)
+    rooms = [dict(Firstname=f'Synthetic{i}', Lastname='Official', Nationcode='FRA',
+                  Room_type='Double shared', Arrival_date=start, Departure_date=end,
+                  **{'Shared with Name': f'Official, Synthetic{1-i}'})
+             for i, (start,end) in enumerate(periods)]
+    fs = upload(owner,'FS',people['FS'],room_data=rooms,workbooks=workbooks)
+    proposal = upload(owner,'SB',people['SB'],expected=422,workbooks=workbooks)
+    assert proposal['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert len(proposal['details']['candidates']) == 2
+    confirmed = confirm(proposal)
+    assert confirmed.status_code == 201, confirmed.json
+    sb = upload(owner,'SB',people['SB'],workbooks=workbooks)
+    return fs, sb, people['SB'], workbooks
+
+
+def test_fra_staggered_reciprocal_partner_stays_import_without_operational_pair(owner):
+    fs, sb, snowboard, workbooks = staggered_fra_pair(owner)
+    source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs,sb)]
+    sources = {i: db.session.get(ImportSessionVersion,i).preview_json for i in source_ids}
+    joint = compose(sb,owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    preview = joint.json['preview']
+    assert len(preview['rooms']) == 2 and all(room['sourceOnlyPartner'] for room in preview['rooms'])
+    run({'session':joint.json},owner)
+    client = app.test_client()
+    saved = Athlete.query.order_by(Athlete.firstname).all()
+    ids = [person.id for person in saved]
+    assert len(saved) == 2
+    for i, (person, (start,end)) in enumerate(zip(saved, [('2027-03-06','2027-03-21'), ('2027-03-12','2027-03-22')])):
+        assert person.accommodation_requirement == 'UNRESOLVED' and person.shared_with_name is None
+        assert (person.arrival_date.isoformat(),person.departure_date.isoformat()) == (start,end)
+        requests = {row['family']: row for row in client.get(f'/api/athletes/{person.id}').json['reportedAccommodationRequests']}
+        assert requests['Freestyle']['partner'] == f'Synthetic{1-i} Official'
+        assert requests['Snowboard']['roomType'].lower() == 'no room'
+        assert all((row['arrivalDate'],row['departureDate']) == (start,end) for row in requests.values())
+    assert RoomBooking.query.count() == 0
+    repeated = upload(owner,'SB',snowboard,workbooks=workbooks)
+    recheck = compose(repeated,owner)
+    assert recheck.status_code == 200 and not recheck.json['preview']['errors'], recheck.json
+    assert run({'session':recheck.json},owner)['summary']['peopleCreated'] == 0
+    response = client.patch(f'/api/athletes/{ids[0]}',json={'accommodationRequirement':'NO_ROOM'})
+    assert response.status_code == 200 and response.json['accommodationRequirement'] == 'NO_ROOM'
+    recheck = compose(repeated,owner)
+    assert recheck.status_code == 200 and not recheck.json['preview']['errors'], recheck.json
+    assert run({'session':recheck.json},owner)['summary']['peopleCreated'] == 0
+    assert [(person.id, person.accommodation_requirement) for person in Athlete.query.order_by(Athlete.firstname)] == [
+        (ids[0],'NO_ROOM'), (ids[1],'UNRESOLVED')]
+    assert {i: db.session.get(ImportSessionVersion,i).preview_json for i in source_ids} == sources
+
+
+
+def test_fra_partner_deferral_keeps_same_person_stay_conflict_blocking(owner):
+    _, sb, _, _ = staggered_fra_pair(owner, changed_person_stay=True)
+    joint = compose(sb,owner)
+    assert joint.status_code == 200, joint.json
+    preview = joint.json['preview']
+    conflict = next(error for error in preview['errors'] if 'arrivalDate' in error.get('details', {}).get('fields', ()))
+    key = conflict['details']['personKey']
+    response = app.test_client().patch(f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{key}", json={
+        'versionId':joint.json['currentVersionId'], 'planDigest':preview['changePlan']['digest'],
+        'accommodationRequirement':'UNRESOLVED',
+    })
+    assert response.status_code == 409 and response.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
+    assert review({'session':joint.json},owner).status_code == 409
+
+
+def test_fra_saves_reported_stay_when_resolving_legacy_open_person(owner):
+    fs, sb, _, _ = staggered_fra_pair(owner)
+    joint = compose(sb, owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    run({'session': joint.json}, owner)
+    first, second = Athlete.query.order_by(Athlete.firstname).all()
+    # Existing drafts can have open operative dates from explicit shared deferral.
+    for person in (first, second):
+        person.arrival_date = person.departure_date = None
+    db.session.commit()
+    source_ids = [int(uploaded['session']['currentVersionId']) for uploaded in (fs, sb)]
+    sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
+    client = app.test_client()
+    expected = {'arrivalDate': None, 'departureDate': None}
+    endpoint = f'/api/athletes/{second.id}'
+    details = client.get(endpoint).json
+    wish = next(row for row in details['reportedAccommodationRequests'] if row['family'] == 'Freestyle')
+    command = {'expectedStayDates': expected, 'accommodationRequirement': 'REQUIRED',
+               'roomType': wish['roomType'], 'sharedWithName': wish['partner'],
+               'arrivalDate': wish['arrivalDate'], 'departureDate': wish['departureDate']}
+    bad = client.patch(endpoint, json={**command, 'departureDate': wish['arrivalDate']})
+    assert bad.status_code == 400 and bad.json['field'] == 'departureDate'
+    assert db.session.get(Athlete, second.id).accommodation_requirement == 'UNRESOLVED'
+
+    saved = client.patch(endpoint, json=command)
+    assert saved.status_code == 200, saved.json
+    reopened = client.get(endpoint).json
+    assert (reopened['arrivalDate'], reopened['departureDate'], reopened['accommodationRequirement']) == (
+        '2027-03-12', '2027-03-22', 'REQUIRED')
+    assert reopened['sharedWithName'] == 'Synthetic0 Official'
+    assert db.session.get(Athlete, first.id).accommodation_requirement == 'UNRESOLVED'
+    assert RoomBooking.query.count() == 0
+
+    stale = client.patch(endpoint, json={**command, 'arrivalDate': '2027-03-11'})
+    assert stale.status_code == 409 and stale.json['field'] == 'arrivalDate'
+    assert client.get(endpoint).json['arrivalDate'] == '2027-03-12'
+
+    other = f'/api/athletes/{first.id}'
+    no_room = next(row for row in client.get(other).json['reportedAccommodationRequests'] if row['family'] == 'Snowboard')
+    saved = client.patch(other, json={'accommodationRequirement':'NO_ROOM', 'expectedStayDates':expected,
+                                        'arrivalDate':no_room['arrivalDate'], 'departureDate':no_room['departureDate']})
+    assert saved.status_code == 200, saved.json
+    reopened = client.get(other).json
+    assert (reopened['arrivalDate'], reopened['departureDate'], reopened['accommodationRequirement']) == (
+        '2027-03-06', '2027-03-21', 'NO_ROOM')
+    assert RoomBooking.query.count() == 0
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
+
+
+def test_aus_october_reference_pair_reports_role_and_stay_conflict(owner):
+    """Historical repository fixture only, not the current AUS review 19."""
+    def upload_reference(name):
+        source = json.loads((Path(__file__).parent / 'fixtures' / 'real_entries' / f'{name}.json').read_text())
+        files = {}
+        for field, part, filename in [('entries', 'entriesList', 'sourceEntries'), ('rooms', 'roomListDetailed', 'sourceRooms')]:
+            stream = io.BytesIO()
+            pd.DataFrame(source[field]).to_excel(stream, index=False, sheet_name='Data')
+            stream.seek(0)
+            files[part] = (stream, source[filename])
+        return app.test_client().post('/api/import/fis/preview', data={'eventId': str(owner.id), 'createSession': 'true', **files})
+
+    sb = upload_reference('AUS')
+    assert sb.status_code == 200 and len(sb.json['people']) == 58
+    proposal = upload_reference('AUS_FREESTYLE')
+    assert proposal.status_code == 422 and proposal.json['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert len(proposal.json['details']['candidates']) == 21
+    assert confirm(proposal.json).status_code == 201  # Isolated fixture consent, not a live identity decision.
+    fs = upload_reference('AUS_FREESTYLE')
+    assert fs.status_code == 200 and len(fs.json['people']) == 61
+    versions = [int(p.json['session']['currentVersionId']) for p in (sb, fs)]
+    saved = {i: db.session.get(ImportSessionVersion, i).preview_json for i in versions}
+    result = compose(fs.json, owner)
+    assert result.status_code == 409 and result.json['error'] == 'IMPORT_SHARED_PERSON_CONFLICT'
+    details = result.json['details']
+    assert details['personName'] and set(details['fields']) == {'function', 'arrivalDate', 'roomType', 'accommodationRequirement'}
+    values = {s['family']: s['values'] for s in details['sources']}
+    assert values['Freestyle']['function'] == 'NSA Coach' and values['Snowboard']['function'] == 'NSA Professional'
+    assert values['Freestyle']['accommodationRequirement'] == 'REQUIRED' and values['Snowboard']['accommodationRequirement'] == 'NO_ROOM'
+    assert Athlete.query.count() == RoomBooking.query.count() == 0
+    assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in versions} == saved
+
+
+def test_aus_shared_official_keeps_source_roles_and_defers_accommodation(owner):
+    left = staff('SB', room='No room')
+    left[0]['Function'] = 'NSA Professional'
+    right = staff('FS')
+    _, latest, _ = paired(owner, left=left, right=right)
+    combined = compose(latest, owner)
+    assert combined.status_code == 200, combined.json
+    person, = combined.json['preview']['people']
+    assert person['function'] == 'Official'
+    assert person['accommodationRequirement'] == 'UNRESOLVED'
+    assert {i['family']: i['function'] for i in person['sourceIdentities']} == {
+        'Freestyle': 'NSA Coach', 'Snowboard': 'NSA Professional',
+    }
+    run({'session': combined.json}, owner)
+    saved = Athlete.query.one()
+    person_id = saved.id
+    assert saved.function == 'Official' and saved.accommodation_requirement == 'UNRESOLVED'
+    assert RoomBooking.query.count() == 0
+    repeat = upload(owner, 'FS', data=right)
+    combined = compose(repeat, owner)
+    assert combined.status_code == 200, combined.json
+    run({'session': combined.json}, owner)
+    assert Athlete.query.one().id == person_id
+    assert Athlete.query.one().accommodation_requirement == 'UNRESOLVED'
+    assert RoomBooking.query.count() == 0
+
+
+def test_aus_november_original_sources(owner, monkeypatch):
+    directory = os.environ.get('AUS_NOVEMBER_SOURCE_DIR')
+    if not directory:
+        pytest.skip('Set AUS_NOVEMBER_SOURCE_DIR with the four AUS original workbooks')
+    paths = list(Path(directory).glob('ENTRIES*AUS*.xlsx'))
+    assert len(paths) == 4
+
+    def send(family, reuse=True):
+        entries = next(p for p in paths if f'ENTRIES-LIST_2027_{family}_' in p.name)
+        rooms = next(p for p in paths if f'ENTRIES-ROOM-LIST-DETAILED_2027_{family}_' in p.name)
+        return app.test_client().post('/api/import/fis/preview', data={
+            'eventId': str(owner.id), 'createSession': 'true', 'snapshotScope': 'AUTO',
+            'reuseKnownFiles': str(reuse).lower(),
+            'entriesList': (io.BytesIO(entries.read_bytes()), entries.name),
+            'roomListDetailed': (io.BytesIO(rooms.read_bytes()), rooms.name),
+        })
+
+    import excel_import
+    parse = excel_import.parse_entries_list
+
+    def legacy_duplicate(*args, **kwargs):
+        parsed = parse(*args, **kwargs)
+        parsed['errors'].append({'code': 'ENTRY_DUPLICATE_PERSON', 'message': 'Duplicate entry',
+                                 'details': {'row': 42, 'previousRow': 41}})
+        parsed['cancelledPeople'] = [p for p in parsed['cancelledPeople'] if not p.get('supersededByActiveRow')]
+        return parsed
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(excel_import, 'parse_entries_list', legacy_duplicate)
+        blocked = send('FS')
+    assert [issue['code'] for issue in blocked.json['errors']] == ['ENTRY_DUPLICATE_PERSON']
+    previous_id = int(blocked.json['session']['currentVersionId'])
+    previous = db.session.get(ImportSessionVersion, previous_id).preview_json
+    fs = send('FS')
+    assert fs.status_code == 200 and not fs.json['errors'], fs.json
+    assert int(fs.json['session']['currentVersionId']) != previous_id
+    assert fs.json['session']['id'] == blocked.json['session']['id']
+    assert db.session.get(ImportSessionVersion, previous_id).preview_json == previous
+    proposal = send('SB')
+    assert proposal.status_code == 422 and proposal.json['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED'
+    assert confirm(proposal.json).status_code == 201  # Isolated fixture consent.
+    sb = send('SB')
+    assert sb.status_code == 200 and not sb.json['errors'], sb.json
+    result = compose(sb.json, owner)
+    assert result.status_code == 200, result.json
+    assert not result.json['preview']['errors'], result.json['preview']['errors']
+    person, = [p for p in result.json['preview']['people'] if p['lastname'] == 'COX']
+    assert person['accommodationRequirement'] == 'UNRESOLVED'
+    assert person['function'] == 'Official'
+    assert not person['sharedWithName']
+    evidence = [p for p in result.json['preview']['cancelledPeople'] if p.get('supersededByActiveRow')]
+    assert len(evidence) == 2
+    expected_people = len(result.json['preview']['people'])
+    assert expected_people == 96
+    from test_event_quota_rules import decision
+
+    def approve_fixture_quota(session):
+        pending = [a for a in session['approvals'] if a['decision'] == 'PENDING']
+        if pending:
+            assert review({'session': session}, owner).status_code == 409
+        for approval in pending:
+            details = approval['quotaDetails']
+            if details['decisionKind'] == 'ATHLETE_QUOTA':
+                accepted = decision(session['id'], approval['id'], details['uncoveredExtent'])
+            else:
+                assert details['decisionKind'] == 'SINGLE_ROOM'
+                keys = [p['personKey'] for p in details['singleRoomCandidates']][:details['excessCount']]
+                accepted = app.test_client().patch(
+                    f"/api/import/sessions/{session['id']}/approvals/{approval['id']}",
+                    json=dict(decision='APPROVED', approvalType='NATION_APPROVED', approvalMethod='EMAIL',
+                              approvalBy='Synthetic AUS fixture', approvalDate='2026-11-28T15:00:00Z',
+                              approvedPersonKeys=keys))
+            assert accepted.status_code == 200, accepted.json
+
+    approve_fixture_quota(result.json)
+    imported = run({'session': result.json}, owner)
+    assert imported['summary']['peopleCreated'] == expected_people
+    person_ids = {p.id for p in Athlete.query.all()}
+    assert len(person_ids) == expected_people and RoomBooking.query.count() == 0
+    assert Athlete.query.filter_by(lastname='COX').one().accommodation_requirement == 'UNRESOLVED'
+    repeated = send('FS', reuse=False)
+    assert repeated.status_code == 200 and repeated.json['knownFiles'], repeated.json
+    result = compose(repeated.json, owner)
+    assert result.status_code == 200 and not result.json['preview']['errors'], result.json.get('error')
+    imported = run({'session': result.json}, owner)
+    assert imported['summary']['peopleCreated'] == 0
+    assert {p.id for p in Athlete.query.all()} == person_ids

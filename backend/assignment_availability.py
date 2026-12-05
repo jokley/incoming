@@ -37,11 +37,58 @@ def inventory_guard(inventories, bookings, start, end):
     return None
 
 
+def is_standard_multibed_room(capacity, name, layout):
+    from app import _room_type_label
+    if layout or not 2 <= capacity <= 4:
+        return False
+    room_kind = _room_type_label(name)
+    # A 3BZ/4BZ designation describes the room, even when it is offered as a DZ.
+    return room_kind == 'multi' or (capacity >= 3 and room_kind != 'appartment')
+
+
+def shared_room_use(room_type, single_status):
+    """An explicit sole-use wish or approval is never an implicit shared assignment."""
+    from app import _room_type_label, _normalize_text
+    return (single_status != 'APPROVED_EXTRA'
+            and _room_type_label(room_type) != 'single'
+            and _normalize_text(room_type) != 'double alone')
+
+
+def standard_join_period(booking, start, end, *, shared_use):
+    """Use one physical room for the union, with a genuine shared period."""
+    from app import _room_type_label
+    if booking.check_in_date == start and booking.check_out_date == end:
+        return (start, end), None
+    if (booking.hotel.accommodation_type == 'EXTERNAL' or not booking.room_type
+            or booking.room_type.apartment_layout or _room_type_label(booking.room_type.name) == 'appartment'
+            or not (booking.room_number or '').strip()
+            or booking.effective_counts_as_single or not shared_use
+            or not booking.check_in_date or not booking.check_out_date
+            or not booking_intervals_overlap(booking.check_in_date, booking.check_out_date, start, end)):
+        return None, 'Unterschiedliche Aufenthalte können nur im selben eindeutig zugeordneten Mehrbettzimmer mit gemeinsamen Nächten verbunden werden.'
+    return (min(start, booking.check_in_date), max(end, booking.check_out_date)), None
+
+
+def standard_join_inventory_guard(inventories, inventory, rows, start, end, *, assigned_rows, same_room):
+    """Check the target as one occupied room across every night of the union."""
+    failure = inventory_guard(inventories, rows, start, end)
+    if failure:
+        return failure
+    if not inventory or not inventory_covers(inventory, start, end):
+        return NO_SINGLE_CONTINGENT
+    failure = inventory_guard([inventory], assigned_rows, start, end)
+    if failure:
+        return failure
+    if any(booking_intervals_overlap(b.check_in_date, b.check_out_date, start, end) for b in same_room):
+        return 'ROOM_BOOKING_OVERLAP', 'Zimmer im benötigten Zeitraum nicht verfügbar.'
+    return None
+
+
 def load_context():
     """Bulk-load only accommodation evidence, without quota/audit projections."""
     from app import _build_virtual_slots
     from models import Athlete, Hotel, HotelRoomInventory, RoomBooking, db
-    from accommodation_coverage import person_accommodation_coverage
+    from accommodation_coverage import athlete_accommodation_coverage
     people = event_query(Athlete).all()
     bookings = event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants),
         db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all()
@@ -55,9 +102,8 @@ def load_context():
     occupants = [{'athleteId':str(person.id),
         'accommodationRequirement':person.accommodation_requirement,
         'single_room_status':person.single_room_status,
-        'roomType':person.room_type,
-        'accommodationCoverage':person_accommodation_coverage(person.arrival_date,
-            person.departure_date,by_person.get(person.id,[]),person.accommodation_requirement)} for person in people]
+        'roomType':person.room_type, 'operativeStaySegments':person.operative_stay_segments or [],
+        'accommodationCoverage':athlete_accommodation_coverage(person, by_person.get(person.id,[]))} for person in people]
     sections = []
     inventories = []
     for hotel in hotels:
@@ -80,20 +126,30 @@ def project(planning, needs, population_ids, loaded=None):
     from models import HotelRoomInventory, RoomBooking, db
     inventories, bookings = loaded if loaded is not None else (
         event_query(HotelRoomInventory).all(),
-        event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants)).all())
+        event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants),
+            db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all())
     inv_index, booking_index = {}, {}
     for inv in inventories:
         inv_index.setdefault((str(inv.hotel_id), str(inv.room_type_id)), []).append(inv)
     for b in bookings:
         booking_index.setdefault((str(b.hotel_id), str(b.room_type_id)), []).append(b)
     people = {p['athleteId']: p for u in planning['units']['assigned'] + planning['units']['unassigned'] for p in u['occupants']}
+    def requested_room(identity, start, end):
+        person = people[identity]
+        return next((row['roomType'] for row in person.get('operativeStaySegments', [])
+                     if row['checkInDate'] <= start.isoformat() < end.isoformat() <= row['checkOutDate']),
+                    person.get('roomType'))
+
+    def shared_use(ids, start, end):
+        return all(shared_room_use(requested_room(i, start, end), people[i].get('single_room_status')) for i in ids)
+
     validated = []
     seen = set()
     for need in needs:
         ids = list(dict.fromkeys(str(i) for i in need['athleteIds']))
         interval = {k: need[k] for k in ('checkInDate', 'checkOutDate')}
         start, end = (date.fromisoformat(interval[k]) for k in ('checkInDate', 'checkOutDate'))
-        valid = bool(ids and len(ids) <= 2 and start < end)
+        valid = bool(ids and len(ids) <= 4 and start < end)
         for identity in ids:
             person = people.get(identity)
             coverage = (person or {}).get('accommodationCoverage', {})
@@ -149,7 +205,11 @@ def project(planning, needs, population_ids, loaded=None):
         # Keep larger apartments and all capacity/date/occupancy guards unchanged.
         if slot['capacity'] == 2:
             allowed.append('appartment')
-        if _room_type_label(slot['roomTypeName']) not in allowed:
+        slot_kind = _room_type_label(slot['roomTypeName'])
+        shared_multibed = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
+        if shared_multibed and not shared_use(ids, start, end):
+            return 'Zimmer passt nicht zur gewünschten Einzelnutzung.'
+        if not shared_multibed and slot_kind not in allowed:
             return 'Zimmer passt nicht zum Zimmerwunsch.'
         key = (hotel['hotelId'], slot['roomTypeId'])
         rows = booking_index.get(key, []) + extra
@@ -166,8 +226,13 @@ def project(planning, needs, population_ids, loaded=None):
         if (booking.effective_counts_as_single
                 and not (booking.is_double_room and len(booking.occupants) == len(ids) == 1)):
             return 'Zimmer durch EZ-Nutzung gesperrt.'
-        if booking.check_in_date != start or booking.check_out_date != end:
-            return 'Aufenthaltsdaten stimmen nicht überein.'
+        use_shared = shared_use(ids, start, end)
+        if is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout')) and not use_shared:
+            return 'Zimmer passt nicht zur gewünschten Einzelnutzung.'
+        period, reason = standard_join_period(booking, start, end, shared_use=use_shared)
+        if reason:
+            return reason
+        start, end = period
         key = (hotel['hotelId'], slot['roomTypeId'])
         rows = [b for b in booking_index.get(key, []) if b.id != booking.id] + extra
         count = len(booking.occupants) + len(ids)
@@ -183,12 +248,15 @@ def project(planning, needs, population_ids, loaded=None):
                 'Ausnahme erforderlich: ' + ', '.join(rules) if rules else None)
         if count > slot['capacity']:
             return f"Nur {max(0, slot['capacity'] - len(booking.occupants))} Platz verfügbar."
-        failure = cached_guard((hotel['hotelId'],slot['roomTypeId']),slot,rows,start,end,excluded=booking.id,extra=extra)
-        if failure:
-            return failure[1]
-        if any((_planned_room_key(b.room_number) or b.room_number)==(_planned_room_key(booking.room_number) or booking.room_number) and booking_intervals_overlap(b.check_in_date,b.check_out_date,start,end) for b in rows):
-            return 'Zimmer im benötigten Zeitraum nicht verfügbar.'
-        return None
+        inventory_id = slot['inventoryId']
+        assigned = [b for b in rows if booking_inventory.get(str(b.id)) in (None, inventory_id)
+                    and (b.id >= 0 or str(_inventory_room_coordinates(b.room_number)[0]) == inventory_id)]
+        room_key = _planned_room_key(booking.room_number) or booking.room_number
+        same_room = [b for b in rows if belongs_to_slot(b, slot)
+                     or (_planned_room_key(b.room_number) or b.room_number) == room_key]
+        failure = standard_join_inventory_guard(inv_index.get(key, []), inventories_by_id.get(inventory_id),
+            rows, start, end, assigned_rows=assigned, same_room=same_room)
+        return failure[1] if failure else None
 
     def join_target(booking, reason):
         release = not reason and booking.effective_counts_as_single
@@ -273,6 +341,12 @@ def project(planning, needs, population_ids, loaded=None):
                 if (len(booking.occupants)+joined_counts.get(booking.id,0)+len(ids) <= slot['capacity']
                         and join_reason(hotel,slot,booking,ids,start,end,valid,extra_by_type.get(slot['roomTypeId'],[])) is None):
                     joined_counts[booking.id]=joined_counts.get(booking.id,0)+len(ids)
+                    extra = extra_by_type.setdefault(slot['roomTypeId'], [])
+                    for left, right in ((start, booking.check_in_date), (booking.check_out_date, end)):
+                        if left < right:
+                            extra.append(SimpleNamespace(id=-len(extra)-1, room_number=slot['roomNumber'],
+                                check_in_date=left, check_out_date=right, capacity=slot['capacity'],
+                                occupant_count=len(ids), counts_as_single=True))
                     accommodated.update((identity,key) for identity in ids)
                     joined=True
                     break
@@ -309,7 +383,7 @@ def project(planning, needs, population_ids, loaded=None):
                     continue
                 if eligibility(hotel, slot, ids, start, end, valid, extra) is None:
                     single_use = default_counts_as_single(slot['capacity'], len(ids),
-                        single_request=any(_room_type_label(people[i].get('roomType')) == 'single' for i in ids),
+                        single_request=any(_room_type_label(requested_room(i, start, end)) == 'single' for i in ids),
                         approved_extra=any(people[i].get('single_room_status') == 'APPROVED_EXTRA' for i in ids))
                     extra.append(SimpleNamespace(id=-len(extra)-1, room_number=slot['roomNumber'],
                         check_in_date=start, check_out_date=end, capacity=slot['capacity'],

@@ -19,6 +19,12 @@ export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 
  return finding.category === 'accommodation' ? 'Unterkunft' : 'Meldedaten';
 }
 
+export function findingSummary(finding: ImportFinding) {
+ if (finding.code === 'ENTRY_DUPLICATE_PERSON') return 'Doppelte Personenmeldung';
+ if (finding.code === 'ROOM_PERSON_NOT_FOUND') return 'Person in der Zimmerliste nicht gefunden';
+ return `${findingField(finding)} prüfen`;
+}
+
 const stable=(value:unknown):string=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))):v);
 const versionOf=(details?:Record<string,unknown>)=>details?.sourceVersionId==null?null:String(details.sourceVersionId);
 

@@ -1,7 +1,7 @@
 import {FisAccommodationRequests, fisAccommodationRequirement} from './FisAccommodationRequests';
 import {AccommodationRequirementField, FisDeviationBadge} from './AccommodationRequirementField';
 import type {AccommodationRateCategory, AccommodationRequirement, OperativeAccommodationChanges, OperativeAccommodationField, FisAccommodationRequest} from '../types';
-import { requirementLabel } from '../services/accommodationRequirement';
+import { isOperativeRoomType, operativeRoomTypeOptions, requirementLabel } from '../services/accommodationRequirement';
 import {MenuItem,TextField,Tooltip} from '@mui/material';
 import type {NNPlanningControls} from '../types';
 import {stayWindowText,stayWindowDetails} from '../services/stayWindow';
@@ -13,7 +13,7 @@ import type {ImportSession} from '../data/importSessions';
 import {ContentCard,EnterpriseDialog,EnterpriseDialogActions,OpsButton,SectionHeader} from '../design-system';
 import {disciplineDisplayName,sportAreaLabel} from '../services/competitionPresentation';
 import {stayWindowNights} from '../services/stayWindow';
-import {importFindings,findingField,sourceComparison,type ImportFinding} from '../services/importFindings';
+import {importFindings,findingField, findingSummary,sourceComparison,type ImportFinding} from '../services/importFindings';
 import {AccommodationRateField} from './AccommodationRate';
 
 export const visibleControlIssues=(control:ImportControl)=>control.issues.filter(issue=>issue.code!=='MULTIPLE_MEMBERSHIPS');
@@ -44,14 +44,15 @@ export function PersonControlDetails({person, preview, control, findings, requir
   const otherIssues = issues.filter(issue => !requirementIssues.includes(issue) && !stayIssues.includes(issue) && !partnerIssues.includes(issue) && !typeIssues.includes(issue));
   const messages = (items: ImportFinding[]) => [...new Set(items.map(item => item.code === 'IMPORT_SHARED_STAY_SECTIONS'
     ? 'Die Meldungen enthalten getrennte Aufenthalte. Diese können hier noch nicht gemeinsam korrigiert werden.'
-    : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
+    : item.category === 'technical' ? findingSummary(item) : item.message))].map(message => <p key={message} className={items.some(item => item.kind === 'error')
       ? 'text-sm text-[var(--ops-warning)]' : 'text-sm text-[var(--ops-text-muted)]'}>{message}</p>);
   const source = person.entryAccommodationSource ?? person.operativeAccommodationSource;
-  return <div className="space-y-4 [overflow-wrap:anywhere]">
+  return <div className="ops-import-ui space-y-4 [overflow-wrap:anywhere]">
     <p className="text-sm text-[var(--ops-text-muted)]">{[person.nationCode, person.function,
       row?.competitions.map(competition => competition.name).join(', ') || disciplineDisplayName(person.discipline ?? '')].filter(Boolean).join(' · ')}</p>
     {suggestions}
-    <section aria-label="Aufenthalt und Unterkunft" className="space-y-2">
+    <section aria-label="Aufenthalt und Unterkunft" className="space-y-3 border-t border-[var(--ops-divider)] pt-3">
+      {dates && <h3 className="text-sm font-bold">Operative Entscheidung</h3>}
       {dates ?? <dl className="grid gap-2 sm:grid-cols-2">
         <Fact label="Anreise">{value(person.arrivalDate)}</Fact>
         <Fact label="Abreise">{value(person.departureDate)}</Fact>
@@ -62,11 +63,11 @@ export function PersonControlDetails({person, preview, control, findings, requir
       {suggestions && requirementIssues.length
         ? <p className="text-sm text-[var(--ops-warning)]">Unterkunftsbedarf klären.</p>
         : messages(requirementIssues)}
-      <dl className="grid gap-2 sm:grid-cols-2">
-        {roomType ?? <Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact>}
-        <Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
-          ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact>
-      </dl>
+      <div className="grid items-start gap-3 sm:grid-cols-2">
+        {roomType ?? <dl><Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact></dl>}
+        <dl className="min-w-0"><Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
+          ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact></dl>
+      </div>
       {suggestions && otherIssues.length
         ? <p className="text-sm text-[var(--ops-warning)]">Weitere Prüfpunkte stehen in den Details.</p>
         : messages(otherIssues)}
@@ -77,7 +78,7 @@ export function PersonControlDetails({person, preview, control, findings, requir
       <p className="mt-2">Entries List · {person.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${person.rowNumber}`}</p>
       <p>{value(source ? source.roomType : person.roomType)} · {value(source ? source.arrivalDate : person.arrivalDate)} – {value(source ? source.departureDate : person.departureDate)}</p>
       {rooms.map((room, index) => <p key={index}>Room List · {room.sourceRows?.map(item => `Version ${item.version} · Zeile ${item.row ?? '–'}`).join(', ') || `Zeile ${room.rowNumber}`} · {room.roomType} · {value(room.checkInDate)} – {value(room.checkOutDate)} · {value(room.sharedWithRawName)}</p>)}
-      {issues.map(issue=><p key={issue.id}>{issue.message}</p>)}
+      {issues.map(issue=><p key={issue.id}>{issue.message} · {issue.code}</p>)}
       {issues.flatMap(issue => sourceComparison(issue, preview)).map((entry, index) =>
         <p key={index}>{entry.family} · Zeile {entry.row ?? '–'} · {entry.requirement} · {entry.arrival} – {entry.departure}</p>)}
       <p>EZ-Status · {entitlement(person.singleRoomEntitlement)}{person.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' && ' · Weltmeister-EZ-Ausnahme'}</p>
@@ -107,7 +108,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     && findings.some(issue => issue.code === 'ACCOMMODATION_DEFERRED' && issue.personKeys.includes(person.matchKey));
   const hasSharedDeferralConflict = Boolean(person.confirmedOfficialLinkId && preview.submissionSources
     && blockers.some(issue => ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(issue.code)));
-  const canDefer = !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
+  const conflictingStay = blockers.some(({code, details}) =>
+    ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(code)
+    && Array.isArray(details?.requirements) && details.requirements.includes('REQUIRED') && details.requirements.includes('NO_ROOM')
+    && Array.isArray(details?.fields) && details.fields.some(field => field === 'arrivalDate' || field === 'departureDate'));
+  const canDefer = !conflictingStay && !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
     && (hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
       'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code)));
   const operative = correction?.field === 'operative' ? correction.value : {};
@@ -169,7 +174,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         if (request.departureDate !== person.departureDate) changes.departureDate = request.departureDate;
       }
       const type = request.roomType;
-      if (current === 'REQUIRED' && requested === 'REQUIRED' && type && type !== person.roomType)
+      if (current === 'REQUIRED' && requested === 'REQUIRED' && isOperativeRoomType(type) && type !== person.roomType)
         changes.roomType = type;
       choose(Object.keys(changes).length ? {field: 'operative', value: changes} : null);
     } else {
@@ -184,7 +189,10 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     setSelectedSuggestion(index);
     setSuggestionNotice(notice);
   };
-  const allowOperative = canWrite && !busy && (!correction || correction.field === 'operative');
+  const deferredByReview = person.accommodationRequirement === 'UNRESOLVED' && !stagedOpen
+    && (person.unresolvedSourceAccommodation || findings.some(issue =>
+      issue.code === 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED' && issue.personKeys.includes(person.matchKey)));
+  const allowOperative = canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
   const fieldMessage = (field: OperativeAccommodationField) => {
     if (errorField === field) return error;
     if (field === 'arrivalDate' && invalidDates && !arrival) return 'Bitte eine Anreise eingeben.';
@@ -207,7 +215,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       <FisDeviationBadge person={person} field={field}/>
     </div>;
   };
-  const roomOptions = [...new Set(['Single', 'Double', 'Double shared', 'Double single', 'Apartment', person.roomType, operative.roomType].filter(Boolean))];
+  const roomTypeValue = operative.roomType ?? person.roomType ?? '';
   const rateProtected = person.accommodationRateSource === 'APPROVAL'
     || person.accommodationRateApprovalId != null || Boolean(person.accommodationRateApprovalIds?.length)
     || ['NO_DISPO', 'NO_ROOM', 'UNRESOLVED'].includes(person.accommodationRequirement ?? '');
@@ -218,19 +226,20 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     <PersonControlDetails person={person} preview={preview} control={session?.importControl} findings={findings}
       suggestions={<>
         <FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
-          confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag übernehmen"
+          confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag ins Formular übernehmen"
           selected={selectedSuggestion} onSelect={canWrite ? selectSuggestion : undefined} disabled={() => busy}/>
         {suggestionNotice && <p role="status" className="text-sm text-[var(--ops-warning)]">{suggestionNotice}</p>}
       </>}
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}
       roomType={<div className="flex items-center gap-1.5">
-        <TextField select fullWidth size="small" label="Zimmertyp" value={operative.roomType ?? person.roomType ?? ''}
+        <TextField id="import-operative-room-type" select fullWidth size="small" label="Zimmertyp" value={roomTypeValue}
+          slotProps={{inputLabel: {shrink: true}, select: {notched: true, SelectDisplayProps: {'aria-label': 'Zimmertyp'}}}}
           disabled={!allowOperative || person.accommodationRequirement !== 'REQUIRED'}
           error={errorField === 'roomType'} helperText={fieldMessage('roomType')}
           FormHelperTextProps={{sx: {color: errorField !== 'roomType' ? 'warning.main' : undefined}}}
           onChange={event => editOperative('roomType', event.target.value)}>
-          <MenuItem value="" disabled>Keine Angabe</MenuItem>
-          {roomOptions.map(option => <MenuItem key={option} value={option}>{option === 'Single' ? 'Einzelzimmer' : option === 'Double' ? 'Doppelzimmer' : option}</MenuItem>)}
+          {roomTypeValue && !isOperativeRoomType(roomTypeValue) && <MenuItem value={roomTypeValue} disabled>{roomTypeValue}</MenuItem>}
+          {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
         </TextField>
         <FisDeviationBadge person={person} field="roomType"/>
       </div>}
@@ -244,6 +253,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
+        {deferredByReview && <p className="text-sm text-[var(--ops-warning)]">
+          Unterkunft wird offen importiert. Bedarf{person.reportedAccommodationRequests?.some(request => request.partner) ? ' und Zimmerpartner' : ''} später im Athletendetail klären.
+        </p>}
         {stagedOpen && <OpsButton disabled={!canWrite} onClick={() => choose({field: 'requirement', value: null})}>
           Offene Übernahme zurücknehmen
         </OpsButton>}
@@ -321,7 +333,7 @@ export function CompetitionDistribution({grouped=false,control,preview,nation,on
    {genders.map(({competition,reported,entry},i)=>{
     const aboveRegular=entry&&entry.regularMax!=null&&entry.status!=='INCOMPLETE'&&entry.status!=='TEAM_RULE'&&(entry.aboveRegular??0)>0;
     return <td key={i} className="whitespace-nowrap px-1 py-1 text-right tabular-nums sm:px-2">
-    {onPeople&&nation&&entry?<button type="button" className="font-bold text-[var(--ops-primary)] underline decoration-dotted" style={{fontSize:'inherit'}} aria-label={`${competition?.name}: ${reported} Athleten anzeigen`} onClick={()=>onPeople({nation,role:'athletes',personKeys:entry.personKeys,competition:competition?.name})}>{reported}</button>:reported} / {aboveRegular?<Tooltip title={`${reported} gemeldet, ${entry.regularMax} regulär erlaubt. ${entry.status==='TITLE_COVERED'?'Verifiziertes Weltmeisterrecht berücksichtigt.':'Sportliche Übermeldung prüfen.'}`}><span tabIndex={0} className="font-semibold text-[var(--ops-warning)]">{entry.regularMax}</span></Tooltip>:entry?.regularMax??'—'}
+    {onPeople&&nation&&entry?<button type="button" className="ops-import-link" style={{fontSize:'inherit'}} aria-label={`${competition?.name}: ${reported} Athleten anzeigen`} onClick={()=>onPeople({nation,role:'athletes',personKeys:entry.personKeys,competition:competition?.name})}>{reported}</button>:reported} / {aboveRegular?<Tooltip title={`${reported} gemeldet, ${entry.regularMax} regulär erlaubt. ${entry.status==='TITLE_COVERED'?'Verifiziertes Weltmeisterrecht berücksichtigt.':'Sportliche Übermeldung prüfen.'}`}><span tabIndex={0} className="font-semibold text-[var(--ops-warning)]">{entry.regularMax}</span></Tooltip>:entry?.regularMax??'—'}
 
    </td>;})}
    <td className="ops-table-wrap px-1 py-1 sm:px-2 [&_svg]:hidden sm:[&_svg]:block" title={hint}>{chip}</td>

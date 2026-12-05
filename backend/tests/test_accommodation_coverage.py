@@ -196,6 +196,8 @@ def test_person_status_reuses_coverage_and_keeps_independent_dimensions(ranges,c
     ('single',2,2,False,'MISMATCH'), ('double',2,2,False,'MATCH'),
     ('single',2,1,True,'MATCH'), ('double',2,1,True,'MISMATCH'),
     ('double',2,1,False,'UNKNOWN'), ('double',1,1,False,'MISMATCH'),
+    ('Double alone',2,1,False,'MATCH'), ('Double alone',2,1,True,'MATCH'),
+    ('Double alone',2,2,False,'MISMATCH'), ('Double alone',1,1,True,'MISMATCH'),
     (None,1,1,True,'UNKNOWN'), ('single',None,1,True,'UNKNOWN'),
 ])
 def test_room_preference_preserves_physical_category_and_single_valuation(wish,capacity,occupants,single,expected):

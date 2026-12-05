@@ -721,6 +721,7 @@ class Athlete(db.Model):
     wc_sbx_m = db.Column(db.Boolean, default=False)
 
     # Travel
+    operative_stay_segments = db.Column(db.JSON(none_as_null=True))
     arrival_date = db.Column(db.Date)
     arrival_time = db.Column(db.String(20))
     arrival_by = db.Column(db.String(50))
@@ -817,6 +818,7 @@ class Athlete(db.Model):
             'singleRoomQuotaExemptReason': self.single_room_quota_exempt_reason,
             'singleRoomExemptionSource': self.single_room_exemption_source,
             'single_room_decision_id': self.single_room_decision_id,
+            'operativeStaySegments': self.operative_stay_segments or [],
             'arrivalDate': self.arrival_date.isoformat() if self.arrival_date else None,
             'arrivalTime': self.arrival_time,
             'arrivalBy': self.arrival_by,
