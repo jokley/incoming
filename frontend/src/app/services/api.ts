@@ -718,9 +718,9 @@ class ApiService {
     return this.request<AssignmentPlanningView>('/assignments/planning-view?includeValidations=false');
   }
 
-  async getAssignmentAvailability(needs:{key:string;athleteIds:string[];checkInDate:string;checkOutDate:string}[], populationIds:string[]=[]) {
+  async getAssignmentAvailability(needs:{key:string;athleteIds:string[];checkInDate:string;checkOutDate:string}[], populationIds:string[]=[], hotelId?: string) {
     return this.request<{targets:Record<string,import('../types').AssignmentValidationResult[]>;hotels:Record<string,import('./assignmentSuitability').HotelFit>}>(
-      '/assignments/availability',{method:'POST',body:JSON.stringify({needs,populationIds})});
+      '/assignments/availability',{method:'POST',body:JSON.stringify({needs,populationIds,hotelId})});
   }
 
   async getAssignmentValidations(validationKey: string, interval?:import('../types').AccommodationInterval, athleteIds?:string[]): Promise<AssignmentValidationView> {
