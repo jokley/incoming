@@ -2299,7 +2299,19 @@ def preview_fis_import():
                 scope = result.get('replacementScope') or {}
                 heads = submission_heads(session)
                 known = heads.get(scope.get('family')) if scope.get('kind') == 'SPORT_FAMILY' else None
-                if known and known.source_hash == source_hash:
+                # A known workbook may need a fresh source revision when an old
+                # parser discarded a row from a provably active/cancelled pair.
+                reuse_known = known is not None and known.source_hash == source_hash
+                if reuse_known:
+                    recovered_pairs = {frozenset((row['rowNumber'], row['supersededByActiveRow']))
+                        for row in result.get('cancelledPeople', []) if row.get('supersededByActiveRow') is not None}
+                    if recovered_pairs:
+                        reuse_known = not any(
+                            error.get('code') == 'ENTRY_DUPLICATE_PERSON'
+                            and frozenset((error['details'].get('row'), error['details'].get('previousRow'))) in recovered_pairs
+                            for error in json.loads(known.preview_json).get('errors', []) if error.get('details')
+                        )
+                if reuse_known:
                     imported = imported_submission_ids(session)
                     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
                                                        share_detail_context=True)

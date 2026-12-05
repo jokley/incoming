@@ -209,3 +209,43 @@ def test_unmapped_withdrawal_needs_a_current_strong_id_not_only_a_name(owner):
     result=upload(owner,'SB',data=data,expected=422)
     assert result['error']=='IMPORT_SNAPSHOT_SCOPE_REQUIRED'
     assert Athlete.query.count()==4
+
+
+@pytest.mark.parametrize('cancelled_first', [False, True])
+def test_active_row_supersedes_one_cancelled_row_with_same_identity(owner, cancelled_first):
+    data = rows('SB')
+    cancelled = {**data[0], 'Present': 'CANCELLED', 'Function': 'NSA Guest'}
+    data[0]['Present'] = 'YES'
+    data.insert(0 if cancelled_first else 1, cancelled)
+    payload = upload(owner, 'SB', data=data)
+    assert not payload['errors']
+    evidence, = payload['cancelledPeople']
+    assert evidence['sourceValues']['Function'] == 'NSA Guest'
+    assert evidence['rowNumber'] == (2 if cancelled_first else 3)
+    assert evidence['supersededByActiveRow'] == (3 if cancelled_first else 2)
+    run(payload, owner)
+    prior = {person.id for person in Athlete.query.all()}
+    repeat = upload(owner, 'SB', data=data)
+    assert not repeat['changePlan']['people']['remove']
+    run(repeat, owner)
+    assert {person.id for person in Athlete.query.all()} == prior
+
+
+@pytest.mark.parametrize('status, name', [('YES', 'SyntheticSB0'), ('CANCELLED', 'Different')])
+def test_active_duplicate_or_conflicting_cancelled_identity_stays_blocking(owner, status, name):
+    data = rows('SB')
+    data.insert(1, {**data[0], 'Present': status, 'Firstname': name, 'Function': 'NSA Guest'})
+    payload = upload(owner, 'SB', data=data)
+    assert [error['code'] for error in payload['errors']] == ['ENTRY_DUPLICATE_PERSON']
+    assert review(payload, owner).status_code == 409
+
+
+def test_cancelled_official_with_different_staff_id_cannot_withdraw_same_sport(owner):
+    active = {**rows('SB')[0], 'Fiscode': None, 'Function': 'NSA Coach', 'Present': 'YES'}
+    first = upload(owner, 'SB', data=[active])
+    run(first, owner)
+    existing = Athlete.query.one()
+    cancelled = {**active, 'Competitorid/Staff ID': 'different-staff-id', 'Present': 'CANCELLED'}
+    blocked = upload(owner, 'SB', data=[cancelled], expected=422)
+    assert blocked['error'] == 'IMPORT_IDENTITY_CONFLICT'
+    assert Athlete.query.one().id == existing.id

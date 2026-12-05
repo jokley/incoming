@@ -23,7 +23,7 @@ from imports.normalization import (DAY_COLUMN_PATTERN, DATETIME_FORMATS,
     parse_datetime, _col_key, normalize_columns, detect_day_columns,
     validate_required_columns)
 from imports.identity import (build_name_key, _build_existing_athlete_maps,
-    _find_existing_athlete, _index_people, validate_people_identities)
+    _find_existing_athlete, _index_people, validate_people_identities, cancellation_is_source_only)
 from imports.read_context import ImportReadContext
 from imports.event_context import import_event_id, validate_session_event
 from imports.normalization import canonical_fis_code
@@ -421,20 +421,36 @@ def parse_entries_list(df, athlete_maps, competition_mapping=None, event_name=No
                 'details': {'row': row_number, 'value': normalize_whitespace(row.get('Fiscode'))}})
             continue
         unique_key = fis_code or competitor_id or build_name_key(lastname, firstname, nation_code)
-        if unique_key in seen_keys:
-            errors.append({
-                'code': 'ENTRY_DUPLICATE_PERSON',
-                'message': f'Duplicate person found in ENTRIES-LIST at row {row_number}',
-                'details': {'row': row_number, 'previousRow': seen_keys[unique_key]},
-            })
-            continue
-        seen_keys[unique_key] = row_number
-        # Presence is not an identity signal. Only the explicit cancellation status
-        # withdraws an entry; missing/NO keep their historical meaning.
-        if normalize_string(row.get('Present')) == 'cancelled':
-            cancelled.append(dict(rowNumber=row_number, firstname=firstname, lastname=lastname,
+        # Cancellation is a source fact, separate from the active roster.
+        is_cancelled = normalize_string(row.get('Present')) == 'cancelled'
+        identity = (build_name_key(lastname, firstname, nation_code), fis_code, competitor_id,
+                    normalize_string(row.get('Gender')))
+        prior_number, prior_identity, prior_cancelled, prior_evidence = seen_keys.get(
+            unique_key, (None, None, None, None))
+        evidence = None
+        if is_cancelled:
+            evidence = dict(rowNumber=row_number, firstname=firstname, lastname=lastname,
                 nationCode=nation_code, fisCode=fis_code, competitorId=competitor_id,
-                matchKey=unique_key, present='CANCELLED'))
+                matchKey=unique_key, present='CANCELLED',
+                sourceValues={str(column): str(value) for column, value in row.items() if pd.notna(value)})
+        if prior_number is not None:
+            if (prior_identity == identity and (fis_code or competitor_id) and lastname and firstname and nation_code
+                    and prior_cancelled != is_cancelled
+                    and (prior_evidence or {}).get('supersededByActiveRow') is None):
+                (evidence if is_cancelled else prior_evidence)['supersededByActiveRow'] = prior_number if is_cancelled else row_number
+            else:
+                errors.append({
+                    'code': 'ENTRY_DUPLICATE_PERSON',
+                    'message': f'Duplicate person found in ENTRIES-LIST at row {row_number}',
+                    'details': {'row': row_number, 'previousRow': prior_number},
+                })
+                continue
+        if is_cancelled and prior_number is not None:
+            seen_keys[unique_key] = (prior_number, identity, False, evidence)
+        else:
+            seen_keys[unique_key] = (row_number, identity, is_cancelled, prior_evidence or evidence)
+        if is_cancelled:
+            cancelled.append(evidence)
             continue
 
         arrival_date = parse_date(row.get('Arrival_date'))
@@ -528,7 +544,8 @@ def parse_entries_list(df, athlete_maps, competition_mapping=None, event_name=No
                 'details': {'personKey': unique_key, 'row': row_number}})
         people.append(person)
 
-    validate_people_identities(people + cancelled, athlete_maps)
+    validate_people_identities(people + [entry for entry in cancelled
+        if not cancellation_is_source_only(entry, athlete_maps, source_family)], athlete_maps)
     if cancelled:
         warnings.append(dict(code='ENTRY_CANCELLED', message=f'{len(cancelled)} stornierte Meldung(en) werden nicht als aktive Meldungen dieses Importumfangs berücksichtigt.',
             details=dict(rows=[p['rowNumber'] for p in cancelled])))

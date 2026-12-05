@@ -350,6 +350,16 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                              and not (field in {'roomType','sharedWithName'} and (not target.get(field) or not incoming.get(field)))]
                 if left and right and left!=right and 'accommodationRequirement' not in conflicts:conflicts.append('accommodationRequirement')
                 linked=target.get('confirmedOfficialLinkId') or incoming.get('confirmedOfficialLinkId')
+                # These two roles use the same Officials quota classification.
+                # Preserve the source roles; do not promote one to the shared person.
+                shared_official_function = None
+                if (linked and 'function' in conflicts and not {'firstname', 'lastname', 'nationCode', 'gender',
+                        'arrivalDate', 'departureDate'}.intersection(conflicts)
+                        and {comparable(p, 'function') for p in (target, incoming)} == {'nsa coach', 'nsa professional'}):
+                    existing = _find_existing_athlete(target, context.athlete_maps)
+                    if existing is None or normalize_string(existing.function) in {'official', 'nsa coach', 'nsa professional'}:
+                        shared_official_function = existing.function if existing else 'Official'
+                        conflicts.remove('function')
                 housing={'roomType','accommodationRequirement','arrivalDate','departureDate'}
                 can_defer = False
                 retained_decision = None
@@ -420,6 +430,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 elif conflicts:
                     raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Widersprüchliche Personen-, Aufenthalts- oder Zimmerangaben in den Teilmeldungen.',
                         details=person_conflict(target, incoming, prior_version, prior_source, version, source, conflicts))
+                if shared_official_function is not None:
+                    target['function'] = shared_official_function
                 for field in ('fisCode','competitorId','roomType','sharedWithName'):
                     if not target.get(field) and not ((can_defer or retained_decision is not None) and field in {'roomType', 'sharedWithName'}):
                         target[field]=incoming.get(field)
