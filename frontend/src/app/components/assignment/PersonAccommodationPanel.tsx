@@ -1,3 +1,4 @@
+import { competitionMembershipList } from '../../services/competitionPresentation';
 import { requiresAccommodation } from '../../services/accommodationRequirement.ts';
 import { FisDeviationBadge } from '../AccommodationRequirementField';
 import { AccommodationRateField } from '../AccommodationRate';
@@ -36,8 +37,10 @@ export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposi
       const coverage=coverageFor(person);
       if(!coverage) return null;
       const view=accommodationView(coverage);
+      const competitions=competitionMembershipList(person.competitions);
       return <div key={person.athleteId} className="space-y-2 rounded-lg border border-[var(--ops-border)] p-3 text-xs">
         <div className="flex flex-wrap justify-between gap-2"><b>{person.name}</b><span>{view.label}</span></div>
+        {competitions && <p className="text-[var(--ops-text-muted)]">Bewerbe · {competitions}</p>}
         <div className="max-w-sm"><AccommodationRateField decision={person} value={person.accommodationRateCategory} disabled={!canEdit || busy} compact onChange={async accommodationRateCategory=>{
           setBusy(true);setError('');
           try {await api.updateAthlete(person.athleteId,{accommodationRateCategory});await onChanged(person.athleteId);}

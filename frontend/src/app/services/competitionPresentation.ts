@@ -53,7 +53,37 @@ export function competitionDisplayList(names?: Array<string | null> | null, fall
     .join(' • ');
 }
 
-/** Concrete memberships only: no fallback from an Event Group or legacy label. */
-export function competitionMembershipList(memberships?: ReadonlyArray<{name:string;displayName?:string}>) {
-  return [...new Set((memberships??[]).map(c=>disciplineDisplayName(c.displayName||c.name)).filter(Boolean))].join(' · ');
+export type CompetitionMembership = { name: string; displayName?: string; sport?: string; family?: string };
+
+const teamBaseNames = new Map([
+  ['Aerials Team', 'Aerials'],
+  ['Snowboard Cross Team', 'Snowboard Cross'],
+  ['Ski Cross Team', 'Ski Cross'],
+  ['Dual Moguls Team', 'Dual Moguls'],
+]);
+
+/** UI aliases for catalogued events. Parallel Team has no single base event. */
+export function competitionBaseName(membership: CompetitionMembership): string {
+  const name = competitionDisplayName(membership.displayName || membership.name).trim();
+  if (name === 'Slopestyle' && (membership.sport ?? membership.family) === 'Snowboard') return 'Snowboard Slopestyle';
+  return teamBaseNames.get(name) ?? (name === 'Snowboard Slopestyle' ? name : disciplineDisplayName(name));
+}
+
+export function competitionBaseNames(memberships?: readonly CompetitionMembership[]) {
+  return [...new Set(memberships?.map(competitionBaseName).filter(Boolean))];
+}
+
+export function competitionSummary(memberships?: readonly CompetitionMembership[]) {
+  const bases = competitionBaseNames(memberships);
+  return bases.length > 1 ? 'Multi' : bases[0] ?? '';
+}
+
+/** Exact source names for tooltips and details, with no legacy or quota fallback. */
+export function competitionMembershipList(memberships?: readonly CompetitionMembership[]) {
+  return [...new Set(memberships?.map(item => item.name).filter(Boolean))].join(' · ');
+}
+
+export function competitionSearchText(memberships?: readonly CompetitionMembership[]): string {
+  return [...competitionBaseNames(memberships), ...(memberships ?? []).flatMap(item =>
+    [item.name, item.displayName ?? ''])].join(' ');
 }

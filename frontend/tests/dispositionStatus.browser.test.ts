@@ -37,7 +37,7 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
   return {rows:[],unallocatedSingleRooms:[],personStatuses:records,personSummary:{peopleTotal:records.length,accommodationPeopleRequired:records.length,fullyAssigned:count('FULLY_ASSIGNED'),unassigned:count('UNASSIGNED'),partiallyAssigned:count('PARTIALLY_ASSIGNED'),accommodationConflicts:count('CONFLICT'),roomPreferenceMismatches:records.filter(p=>p.roomPreference.hasMismatch).length,pendingSingleRoomPeople:records.filter(p=>p.singleRoom.status==='PENDING').length,contextlessPendingSingleRoomPeople:records.filter(p=>p.singleRoom.status==='PENDING').length},personFilters:{nationCode:query.get('nationCode'),discipline:query.get('discipline'),gender:query.get('gender'),sportFamily:query.get('sportFamily'),personType:query.get('personType'),personalGender:null,contextlessPendingIncluded:true}};
  };
  const planning=()=>{
-  const occupants=people().map(p=>({athleteId:p.personId,name:p.name,firstname:p.name,lastname:'Synthetic',nationCode:p.nationCode,function:p.function,gender:p.personalGender,quotaDisciplines:p.quotaDisciplines,roomType:p.personId==='open'&&singleWish?'Single':'Double shared',accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',accommodationRateSource:'DEFAULT',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,accommodationCoverage:p.accommodation,hasPendingReview:false,importChangeTypes:[],importChangeDetails:[],single_room_status:'NONE',single_room_decision_id:p.singleRoom.storedApprovalId}));
+  const occupants=people().map(p=>({athleteId:p.personId,name:p.name,firstname:p.name,lastname:'Synthetic',nationCode:p.nationCode,function:p.function,gender:p.personalGender,quotaDisciplines:p.quotaDisciplines,competitions:p.quotaDisciplines.map(name=>({id:name,name,displayName:name})),roomType:p.personId==='open'&&singleWish?'Single':'Double shared',accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',accommodationRateSource:'DEFAULT',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,accommodationCoverage:p.accommodation,hasPendingReview:false,importChangeTypes:[],importChangeDetails:[],single_room_status:'NONE',single_room_decision_id:p.singleRoom.storedApprovalId}));
   for (const person of occupants.filter(item=>['open','full'].includes(item.athleteId))) Object.assign(person,{
     hasFisAccommodationDeviation:true, fisAccommodationDeviationReasons:['Zimmertyp'],
   });
@@ -195,7 +195,7 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  const statusFilters=page.getByText('Status',{exact:true}).locator('..');
  await statusFilters.getByRole('button',{name:'Zugewiesen',exact:true}).click();
  let cards=page.locator('[role="group"][aria-label*=" · "]');
- await page.getByText('3 Einträge · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('3 Einträge',{exact:true}).waitFor();
  assert.equal(await cards.count(),3);
  assert.ok((await cards.all()).length>0);
  for(const card of await cards.all())assert.equal(await card.getAttribute('draggable'),'false');
@@ -203,10 +203,10 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  await nation.selectOption('AUT');
  assert.equal(await cards.count(),2);
  await statusFilters.getByRole('button',{name:'Alle',exact:true}).click();
- await page.getByText('5 Einträge · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('5 Einträge',{exact:true}).waitFor();
  assert.equal(await cards.count(),5);
  await statusFilters.getByRole('button',{name:'Offen',exact:true}).click();
- await page.getByText('3 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('3 namentliche Aufgaben',{exact:true}).waitFor();
  assert.equal(await cards.count(),3);
  await nation.selectOption('');
  // A valid join is a hotel target even when there is no free-room target.
@@ -447,7 +447,7 @@ test('provisional real people remain draggable and blocked selections preserve r
  const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
  const interval={checkInDate:'2027-03-11',checkOutDate:'2027-03-23'};
  let total:number|null=4,blocked=false;
- const people=Array.from({length:8},(_,i)=>({id:String(i+1),firstname:'Real'+i,lastname:'Athlete',name:'Real'+i+' Athlete',nationCode:'FIN',function:'Athlete',gender:'M',quotaDisciplines:['Freeski Park & Pipe'],roomType:'Double shared',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,single_room_status:'NONE',accommodationRequirement:'REQUIRED',accommodationCoverage:{overallInterval:interval,coverageStatus:'UNASSIGNED',segments:[],coveredIntervals:[],openIntervals:[interval],conflicts:[]}}));
+ const people=Array.from({length:8},(_,i)=>({id:String(i+1),firstname:'Real'+i,lastname:'Athlete',name:'Real'+i+' Athlete',nationCode:'FIN',function:'Athlete',gender:'M',quotaDisciplines:['Freeski Park & Pipe'],competitions:[] as {id:string;name:string;displayName:string}[],roomType:'Double shared',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,single_room_status:'NONE',accommodationRequirement:'REQUIRED',accommodationCoverage:{overallInterval:interval,coverageStatus:'UNASSIGNED',segments:[],coveredIntervals:[],openIntervals:[interval],conflicts:[]}}));
  const row=()=>({areaId:'stable-area',eventId:'1',nationCode:'FIN',discipline:'Freeski Park & Pipe',personalGender:'M',sportFamilies:['Freestyle'],reportedCount:8,expectedTotal:null,selectedCount:blocked?null:total,usesVirtualPlanning:false,virtualPlaces:0,replacedPersonIds:blocked?[]:people.slice(total??8).map(p=>p.id),bookedPeopleCount:blocked?2:0,status:blocked?'CONFLICT':'PLANNED',conflict:blocked,reasons:blocked?['Importreihenfolge nicht eindeutig; Unterkunftsbedarf klären.']:[],editable:true,worldChampionCount:0,people:[],...interval,note:null,baseToken:'current',revision:0,updatedBy:null,updatedAt:null});
  const policy=()=>({replacedPersonIds:row().replacedPersonIds,provisionalPersonIds:blocked?[]:people.slice(0,total??8).map(p=>p.id),groups:blocked?[row()]:[],zeroGroups:[],controlledAreas:1,zeroAreas:0,virtualPlaces:0,conflicts:blocked?1:0});
  const units=()=>people.map(p=>({unitId:'u'+p.id,nationCode:'FIN',sourceRowKey:p.id,occupants:[{...p,athleteId:p.id,provisionalAccommodation:Boolean(policy().provisionalPersonIds.includes(p.id))}],roomType:'Double shared',roomTypeLabel:'double',roomCategoryLabel:'dz',occupantCount:1,...interval,specialMealFlags:[],statusBadges:[],assignmentWarnings:[],isFullyAssigned:false}));
@@ -463,7 +463,7 @@ test('provisional real people remain draggable and blocked selections preserve r
   return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
  });
  await page.goto(`${origin}/assignments`);
- await page.getByText('8 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('8 namentliche Aufgaben',{exact:true}).waitFor();
  const cards=page.locator('aside div[role="group"][draggable="true"]');
  assert.equal(await cards.count(),8);assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),4);
  const source=cards.last(),transfer=await page.evaluateHandle(()=>new DataTransfer());
@@ -473,14 +473,41 @@ test('provisional real people remain draggable and blocked selections preserve r
  await page.screenshot({path:'/workspace/artifacts/provisional-queue-dark.png',animations:'disabled'});
  await page.getByRole('button',{name:'Helles Theme verwenden',exact:true}).click();
  await page.screenshot({path:'/workspace/artifacts/provisional-queue-light.png',animations:'disabled'});
- total=5;await page.reload();await page.getByText('8 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),5);
+ total=5;await page.reload();await page.getByText('8 namentliche Aufgaben',{exact:true}).waitFor();assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),5);
  blocked=true;
  people.slice(0,2).forEach(person=>Object.assign(person.accommodationCoverage,{coverageStatus:'FULLY_ASSIGNED',openIntervals:[],coveredIntervals:[interval]}));
- await page.reload();await page.getByText('6 namentliche Aufgaben · 1 Planungsklärungen',{exact:true}).waitFor();
+ await page.reload();await page.getByText('6 namentliche Aufgaben',{exact:true}).waitFor();
  assert.equal(await cards.count(),6);await page.getByRole('button',{name:'Vollständig 2 / Klärung',exact:true}).waitFor();
- assert.match(await page.getByRole('article',{name:/Planungsklärung/}).innerText(),/Importreihenfolge nicht eindeutig/);
+ assert.equal(await page.getByText(/Importreihenfolge nicht eindeutig/).count(),0);
  await page.getByRole('button',{name:'Nicht zugewiesen 6',exact:true}).click();
  assert.equal(await page.getByRole('dialog').getByRole('list',{name:'Betroffene Personen'}).locator('li').count(),6);
+ await page.keyboard.press('Escape');
+ const aerials={id:'a',name:"Men's Aerials",displayName:'Aerials'};
+ const team={id:'at',name:'Aerials Team',displayName:'Aerials Team'};
+ const moguls={id:'m',name:"Men's Moguls",displayName:'Moguls'};
+ people.push(...Array.from({length:55},(_,i)=>({...people[2],id:String(100+i),
+   name:'Extra '+i,firstname:'Extra '+i,competitions:[]})));
+ Object.assign(people[7], {function:'NSA Coach', competitions:[team,moguls]});
+ Object.assign(people.at(-1), {competitions:[aerials]});
+ await page.reload();
+ const competitionFilter=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Bewerbe'})});
+ await competitionFilter.waitFor();
+ assert.equal(await cards.count(),50);
+ const lateCard=page.getByRole('group',{name:/^Extra 54 ·/});
+ assert.equal(await lateCard.count(),0);
+ assert.deepEqual(await competitionFilter.locator('option').allTextContents(),['Alle Bewerbe','Aerials','Moguls']);
+ await competitionFilter.selectOption('Aerials');
+ await lateCard.getByText(/Aerials$/).waitFor();
+ const official=page.getByRole('group',{name:/^Real7 Athlete ·/});
+ await official.getByText(/NSA Coach · Multi/).waitFor();
+ assert.match(await official.locator('[title*="Aerials Team"]').getAttribute('title') ?? '',/Moguls/);
+ await competitionFilter.selectOption('Moguls');
+ await official.waitFor();
+ assert.equal(await lateCard.count(),0);
+ await competitionFilter.selectOption('');
+ await page.getByPlaceholder('Athleten suchen...').fill('Aerials Team');
+ await official.waitFor();
+ assert.equal(await cards.count(),1);
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
 });
 

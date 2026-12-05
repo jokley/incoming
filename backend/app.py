@@ -1292,6 +1292,11 @@ def _build_partial_unit_variant(unit, occupant):
     }
 
 
+def _planning_competitions(athlete):
+    return [{'id': str(item.id), 'name': item.name, 'displayName': item.display_name}
+            for item in athlete.competitions]
+
+
 def _build_room_booking_units(accommodation_decisions=None, *, open_accommodation=None, athlete_ids=None, hotel_ids=(), forecast_people=None):
     athletes_query = event_query(Athlete)
     if athlete_ids is not None:
@@ -1425,6 +1430,7 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
                 'nationCode': athlete.nation_code,
                 'discipline': athlete.discipline,
                 'quotaDisciplines': quota_disciplines(athlete.competitions),
+                'competitions': _planning_competitions(athlete),
                 'approvedQuotaDisciplines': approved_quota_disciplines(athlete),
                 'approvedQuotaContexts': approved_quota_contexts(athlete),
                 'gender': normalize_gender(athlete.gender),
@@ -1603,6 +1609,7 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
                                     'lastname': occ.athlete.lastname,
                                     'discipline': occ.athlete.discipline,
                                     'quotaDisciplines': quota_disciplines(occ.athlete.competitions),
+                                    'competitions': _planning_competitions(occ.athlete),
                                     'approvedQuotaDisciplines': approved_quota_disciplines(occ.athlete),
                                     'approvedQuotaContexts': approved_quota_contexts(occ.athlete),
                                     'gender': normalize_gender(occ.athlete.gender),

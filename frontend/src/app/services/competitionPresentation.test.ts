@@ -3,7 +3,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { competitionMembershipList, disciplineDisplayName, matchesDisciplineAndGender, matchesDisciplineMembership, sportAreaLabel } from './competitionPresentation.ts';
+import { competitionBaseNames, competitionSummary, competitionSearchText, competitionMembershipList, disciplineDisplayName, matchesDisciplineAndGender, matchesDisciplineMembership, sportAreaLabel } from './competitionPresentation.ts';
 
 test('area labels normalize existing sport names without inferring competition identities', () => {
   assert.equal(sportAreaLabel('Snowboard'), 'Snowboard');
@@ -56,9 +56,18 @@ test('quota filters never infer membership from legacy display discipline', () =
 });
 
 
-test('concrete memberships are compact, gender-neutral and duplicate-free',()=>{
- assert.equal(competitionMembershipList([{name:"Men's Snowboard Slopestyle"},{name:"Women's Snowboard Slopestyle"},{name:'Snowboard Big Air'},{name:'Halfpipe'}]),'Slopestyle · Big Air · Halfpipe');
- assert.equal(competitionMembershipList([{name:'Moguls'},{name:'Dual Moguls'}]),'Moguls · Dual Moguls');
- assert.equal(competitionMembershipList(), '');
- assert.equal(competitionMembershipList([]), '');
+test('operational labels are compact while detail and search retain the reported events', () => {
+  const aerials = {name:"Women's Aerials", displayName:'Aerials'};
+  const team = {name:'Aerials Team'};
+  const moguls = {name:"Men's Dual Moguls"};
+  assert.equal(competitionSummary([aerials]), 'Aerials');
+  assert.equal(competitionSummary([aerials, team]), 'Aerials');
+  assert.equal(competitionSummary([aerials, team, moguls]), 'Multi');
+  assert.equal(competitionMembershipList([aerials, team, team]), "Women's Aerials · Aerials Team");
+  assert.match(competitionSearchText([team, moguls]), /Aerials Team/);
+  assert.deepEqual(competitionBaseNames([{name:'Mixed Snowboard Cross Team'}, {name:'Ski Cross Team'},
+    {name:'Dual Moguls Team'}, {name:'Mixed Parallel Team'}, {name:"Men's Slopestyle",family:'Snowboard'}]),
+    ['Snowboard Cross','Ski Cross','Dual Moguls','Parallel Team','Snowboard Slopestyle']);
+  assert.equal(competitionSummary(), '');
+  assert.equal(competitionMembershipList([]), '');
 });
