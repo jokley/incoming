@@ -1,5 +1,5 @@
 import type { Athlete } from '../types.ts';
-import { disciplineDisplayName, sportAreaLabel, sportAreaValue } from './competitionPresentation.ts';
+import { competitionBaseName, sportAreaLabel, sportAreaValue } from './competitionPresentation.ts';
 
 export type CompetitionFilterGroup = {
   value: string; label: string; count: number;
@@ -9,10 +9,8 @@ export type CompetitionFilterGroup = {
 export function competitionFilterGroups(athletes: Pick<Athlete,'id'|'competitions'>[]): CompetitionFilterGroup[] {
   const groups = new Map<string,{ids:Set<string>;names:Set<string>;sports:Set<string>;people:Set<string>}>();
   for (const athlete of athletes) for (const competition of athlete.competitions ?? []) {
-    // displayName is the structured neutral event name. The existing UI formatter
-    // removes only known sport qualifiers from Big Air/Halfpipe/Slopestyle labels.
-    // Older payloads without displayName use its deterministic name fallback.
-    const label = disciplineDisplayName(competition.displayName || competition.name);
+    const label = competitionBaseName(competition);
+    if (!label) continue;
     const group = groups.get(label) ?? {ids:new Set<string>(),names:new Set<string>(),sports:new Set<string>(),people:new Set<string>()};
     group.ids.add(competition.id); group.names.add(competition.name);
     group.sports.add(competition.sport); group.people.add(athlete.id);

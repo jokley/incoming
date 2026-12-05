@@ -1,3 +1,4 @@
+import { competitionSummary, type CompetitionMembership } from './competitionPresentation.ts';
 import type { AssignmentSlot, RoomBookingUnit, RoomBookingUnitOccupant } from '../types.ts';
 
 export function explicitRoomRequest(roomType?: string | null): string {
@@ -13,16 +14,15 @@ export function assignmentPersonContext(person: {
   nationCode?: string | null;
   gender?: string | null;
   function?: string | null;
-  quotaDisciplines?: string[];
+  competitions?: CompetitionMembership[];
 }): string {
   const gender = person.gender?.trim().toUpperCase();
-  const groups = [...new Set(person.quotaDisciplines?.map(group => group.trim()).filter(Boolean))];
   return [
     person.nationCode?.trim().toUpperCase() || '—',
     gender === 'M' || gender === 'W' ? gender : '—',
     person.function?.trim() || '—',
-    groups.join(' / ') || '—',
-  ].join(' · ');
+    competitionSummary(person.competitions),
+  ].filter(Boolean).join(' · ');
 }
 
 /** Display only: person room request from the canonical planning projection.

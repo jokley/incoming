@@ -311,6 +311,14 @@ class AssignmentPlanningProjectionTest(unittest.TestCase):
             db.session.commit()
             booking_id = booking.id
 
+        planning = app.test_client().get('/api/assignments/planning-view?includeValidations=false').get_json()
+        occupant = planning['units']['assigned'][0]['occupants'][0]
+        self.assertEqual([(item['name'], item['displayName']) for item in occupant['competitions']],
+                         [('Big Air M', 'Snowboard Big Air'), ('Slopestyle M', 'Snowboard Slopestyle')])
+        self.assertEqual(len({item['id'] for item in occupant['competitions']}), 2)
+        booked = next(b for h in planning['hotels'] for slot in h['slots'] for b in slot['bookings'])
+        self.assertEqual(booked['occupants'][0]['competitions'], occupant['competitions'])
+
         response = app.test_client().get('/api/fis/official-quotas?nationCode=BRA')
         self.assertEqual(response.status_code, 200)
         disposition = {row['discipline']: (row['peopleAssigned'], row['peopleTotal'])

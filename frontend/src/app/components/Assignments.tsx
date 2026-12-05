@@ -9,7 +9,7 @@ import { periodLabel } from '../services/dispositionItems';
 import { assignmentCapacityPeak, bookingFreeCapacity } from '../services/assignmentRoomUsage';
 import {hotelFitLabel,queueDemandSummary,matchesHotelFit,compareHotelFit,type HotelFit} from '../services/assignmentSuitability';
 import { DispositionDragContext } from './assignment/DispositionDragContext';
-import { DispositionQueueCard,PlanningClarification } from './assignment/DispositionQueueCard';
+import { DispositionQueueCard } from './assignment/DispositionQueueCard';
 import { SplitAssignmentDialog } from './assignment/SplitAssignmentDialog';
 import { dispositionItems, itemContainsPeople, periodLabel as intervalLabel, type DispositionItem } from '../services/dispositionItems';
 import { PersonAccommodationPanel } from './assignment/PersonAccommodationPanel';
@@ -53,7 +53,7 @@ import type { OperationsLocationState } from '../operationsContext';
 import { usePermissions } from '../auth/AuthProvider';
 import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
-import { competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
+import { competitionBaseName, competitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
 import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
@@ -73,7 +73,7 @@ type RoomCategoryFilter = '' | 'ez' | 'dz';
 type AssignmentFilterCriteria = {
   search: string;
   nation: string;
-  discipline: string;
+  competitionIds?: ReadonlySet<string>;
   gender: string;
   status: QueueStatus;
   roomCategory: RoomCategoryFilter;
@@ -161,6 +161,7 @@ export function Assignments() {
   const [hotelSearch, setHotelSearch] = useState('');
   const [filterNation, setFilterNation] = useState('');
   const [filterDiscipline, setFilterDiscipline] = useState('');
+  const [filterCompetition, setFilterCompetition] = useState('');
   const [filterGender, setFilterGender] = useState('');
   const [filterPersonType, setFilterPersonType] = useState<QueuePersonType>('');
   const requestedWorkflow = routeQuery.get('workflow') || (routeQuery.get('status') === 'open' ? 'open' : '');
@@ -456,6 +457,20 @@ export function Assignments() {
     [allUnitsCombined,planning?.athletePlanning]
   );
 
+  const queueCompetitions = useMemo(() => {
+    const groups = new Map<string, Set<string>>();
+    for (const unit of allUnitsCombined) for (const person of unit.occupants) {
+      for (const membership of person.competitions ?? []) {
+        const label = competitionBaseName(membership);
+        if (!label) continue;
+        const ids = groups.get(label) ?? new Set<string>();
+        ids.add(membership.id);
+        groups.set(label, ids);
+      }
+    }
+    return groups;
+  }, [allUnitsCombined]);
+  const competitionOptions = useMemo(() => [...queueCompetitions.keys()].sort((a,b) => a.localeCompare(b,'de')), [queueCompetitions]);
   const disciplineOptions = useMemo(() => {
     const values = new Set<string>();
     for (const unit of allUnitsCombined) {
@@ -494,12 +509,12 @@ export function Assignments() {
   const assignmentFilters = useMemo<AssignmentFilterCriteria>(() => ({
     search: queueSearch,
     nation: filterNation,
-    discipline: filterDiscipline,
+    competitionIds: filterCompetition ? queueCompetitions.get(filterCompetition) ?? new Set<string>() : undefined,
     gender: filterGender,
     status: filterStatus,
     roomCategory: filterRoomCategory,
     importReview: filterImportReview,
-  }), [filterDiscipline, filterGender, filterImportReview, filterNation, filterRoomCategory, filterStatus, queueSearch]);
+  }), [filterCompetition, queueCompetitions, filterGender, filterImportReview, filterNation, filterRoomCategory, filterStatus, queueSearch]);
 
   const queueUnits = useMemo(
     () => filterQueuePersonType(openItems.map(unit=>({...unit,occupants:unit.occupants.filter(person=>matchesAssignmentFilters({...unit,nationCode:person.nationCode,occupants:[person]},assignmentFilters))})).filter(unit=>unit.occupants.length>0), filterPersonType),
@@ -607,7 +622,7 @@ export function Assignments() {
   const selectedAssignedUnit = selectedBookingContext ? findAssignedUnitForBooking(selectedBookingContext.booking.bookingId, assignedUnits) : null;
 
   const showDisposition=(ids:string[],interval?:import('../types').AccommodationInterval)=>{
-    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterGender('');setFilterPersonType('');
+    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterCompetition('');setFilterGender('');setFilterPersonType('');
     setFilterStatus('pending');setFilterRoomCategory('');setFilterImportReview(false);setReveal({ids,interval});
   };
   useEffect(()=>{
@@ -905,7 +920,6 @@ export function Assignments() {
           {view === 'dispatch' && <aside className="relative z-[1] min-h-0 border-r border-[var(--ops-assignment-sidebar-border)] bg-[var(--ops-assignment-sidebar)] shadow-[var(--ops-assignment-sidebar-shadow)]">
             <AssignmentPerformanceBoundary id="Queue">
             <QueueSidebar
-              planningClarifications={(planning?.athletePlanning?.groups??[]).filter(group=>filterPersonType!=='officials'&&(!filterNation||group.nationCode===filterNation)&&(!filterDiscipline||group.discipline===filterDiscipline||!group.editable)&&(!filterGender||group.personalGender===filterGender||!group.editable)&&!filterRoomCategory&&!filterImportReview&&(!queueSearch||`${group.nationCode} ${group.discipline??''}`.toLowerCase().includes(queueSearch.toLowerCase())))}
               units={queueUnits}
               onExternal={setExternalItem}
               onSplit={setSplitBookingId}
@@ -917,8 +931,8 @@ export function Assignments() {
               shareRequests={shareRequests}
               filterNation={filterNation}
               onFilterNation={setFilterNation}
-              filterDiscipline={filterDiscipline}
-              onFilterDiscipline={setFilterDiscipline}
+              filterCompetition={filterCompetition}
+              onFilterCompetition={setFilterCompetition}
               filterPersonType={filterPersonType}
               onFilterPersonType={setFilterPersonType}
               filterGender={filterGender}
@@ -933,7 +947,7 @@ export function Assignments() {
               search={queueSearch}
               onSearch={setQueueSearch}
               nationOptions={nationOptions}
-              disciplineOptions={disciplineOptions}
+              competitionOptions={competitionOptions}
               genderOptions={genderOptions}
               draggingUnitId={focusedNeed?.unitId || null}
               draggingAthleteIds={dragging?.athleteIds || []}
@@ -1324,7 +1338,6 @@ function AlertBanner({
 }
 
 function QueueSidebar({
-  planningClarifications=[],
   units,
   filterMode,
   onFilterMode,
@@ -1332,8 +1345,8 @@ function QueueSidebar({
   shareRequests,
   filterNation,
   onFilterNation,
-  filterDiscipline,
-  onFilterDiscipline,
+  filterCompetition,
+  onFilterCompetition,
   filterPersonType,
   onFilterPersonType,
   filterGender,
@@ -1348,7 +1361,7 @@ function QueueSidebar({
   search,
   onSearch,
   nationOptions,
-  disciplineOptions,
+  competitionOptions,
   genderOptions,
   draggingUnitId,
   draggingAthleteIds,
@@ -1361,7 +1374,6 @@ function QueueSidebar({
   pendingAction,
   hotelName,highlightedItems,onSplit,splitOptionsFor,onExternal,
 }: {
-  planningClarifications?:import('../types').ArrivalPlanningRow[];
   hotelName?:string;highlightedItems:string[];
   onSplit:(bookingId:string)=>void;
   onExternal:(unit:DispositionItem)=>void;
@@ -1373,8 +1385,8 @@ function QueueSidebar({
   shareRequests: Array<{ unit: DispositionItem; compatible: boolean; mixed: boolean }>;
   filterNation: string;
   onFilterNation: (value: string) => void;
-  filterDiscipline: string;
-  onFilterDiscipline: (value: string) => void;
+  filterCompetition: string;
+  onFilterCompetition: (value: string) => void;
   filterPersonType: QueuePersonType;
   onFilterPersonType: (value: QueuePersonType) => void;
   filterGender: string;
@@ -1389,7 +1401,7 @@ function QueueSidebar({
   search: string;
   onSearch: (value: string) => void;
   nationOptions: string[];
-  disciplineOptions: string[];
+  competitionOptions: string[];
   genderOptions: string[];
   draggingUnitId: string | null;
   draggingAthleteIds: string[];
@@ -1404,7 +1416,7 @@ function QueueSidebar({
   const pageSize = 50;
   const scrollArea = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
-  const filterKey = JSON.stringify([search, filterNation, filterDiscipline, filterGender,
+  const filterKey = JSON.stringify([search, filterNation, filterCompetition, filterGender,
     filterPersonType, filterStatus, filterRoomCategory, filterImportReview]);
   const [renderedCards, setRenderedCards] = useState({key: filterKey, count: pageSize});
   const cards = useMemo(() => [...shareRequests.map(({unit}) => unit), ...regularUnits],
@@ -1443,16 +1455,16 @@ function QueueSidebar({
         <div className="mb-2 flex items-center justify-between">
           <div>
             <div className="text-sm font-bold uppercase tracking-wide text-[var(--ops-assignment-text-strong)]">Dispo-Warteschlange</div>
-            <div className="text-xs text-[var(--ops-assignment-text-muted)]">{units.length} {filterStatus==='pending'?'namentliche Aufgaben':'Einträge'} · {planningClarifications.filter(group => group.conflict).length} Planungsklärungen{planningClarifications.some(group => !group.conflict) ? ' · Planungshinweise' : ''}</div>
+            <div className="text-xs text-[var(--ops-assignment-text-muted)]">{units.length} {filterStatus==='pending'?'namentliche Aufgaben':'Einträge'}</div>
           </div>
         </div>
 
-        {filterMode==='synchronized' && <QueueDemandSummary units={units.filter(unit=>!unit.isFullyAssigned)} context={[filterNation,filterDiscipline && disciplineDisplayName(filterDiscipline),filterGender,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
+        {filterMode==='synchronized' && <QueueDemandSummary units={units.filter(unit=>!unit.isFullyAssigned)} context={[filterNation,filterCompetition,filterGender,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
         <SearchInput value={search} onChange={onSearch} placeholder="Athleten suchen..." />
 
         <div className="mt-3 grid grid-cols-3 gap-1.5">
           <DarkSelect value={filterNation} onChange={onFilterNation} options={nationOptions} placeholder="Alle Nationen" />
-          <DarkSelect value={filterDiscipline} onChange={onFilterDiscipline} options={disciplineOptions} placeholder="Alle Disziplinen" labelMap={Object.fromEntries(disciplineOptions.map(value => [value, disciplineDisplayName(value)]))} />
+          <DarkSelect value={filterCompetition} onChange={onFilterCompetition} options={competitionOptions} placeholder="Alle Bewerbe" label="Bewerb" />
           <DarkSelect value={filterGender} onChange={onFilterGender} options={genderOptions} placeholder="Alle Gender" labelMap={{ M: 'Männlich', F: 'Weiblich' }} />
         </div>
 
@@ -1486,7 +1498,6 @@ function QueueSidebar({
       <div ref={scrollArea} className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">
           <div className="space-y-2">
-            {planningClarifications.map(group=><PlanningClarification key={group.areaId} group={group}/>)}
             {cards.slice(0, visibleCount).map(unit => (
               <DispositionQueueCard
                 key={unit.unitId}
@@ -1508,7 +1519,7 @@ function QueueSidebar({
             {visibleCount < cards.length && <button type="button" ref={more}
               className="w-full rounded-md border border-[var(--ops-border)] px-3 py-2 text-sm"
               onClick={showMore}>Weitere Aufgaben anzeigen</button>}
-            {!regularUnits.length && !shareRequests.length && !planningClarifications.length && (
+            {!regularUnits.length && !shareRequests.length && (
               <div className="rounded-2xl border border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface-elevated)] px-4 py-10 text-center text-sm text-[var(--ops-assignment-text-body)]">
                 Keine Einheiten mit den aktuellen Filtern.
               </div>
@@ -3080,16 +3091,19 @@ function DarkSelect({
   options,
   placeholder,
   labelMap,
+  label,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: string[];
   placeholder: string;
   labelMap?: Record<string, string>;
+  label?: string;
 }) {
   return (
     <div className="relative">
       <select
+        aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="w-full appearance-none rounded-xl border border-[var(--ops-assignment-input-border)] bg-[var(--ops-assignment-input)] px-3 py-2 text-sm text-[var(--ops-assignment-select-text)] transition-all hover:border-[var(--ops-assignment-input-hover-border)] hover:bg-[var(--ops-assignment-input-hover)] focus:border-[var(--ops-assignment-input-focus)] focus:outline-none focus:shadow-[var(--ops-assignment-input-focus-ring)]"
@@ -3200,15 +3214,16 @@ function matchesAssignmentFilters(unit: RoomBookingUnit, filters: AssignmentFilt
   if (filters.status === 'pending' && unit.isFullyAssigned) return false;
   if (filters.status === 'assigned' && !unit.isFullyAssigned) return false;
   if (filters.nation && unit.nationCode !== filters.nation) return false;
-  if ((filters.discipline || filters.gender) && !unit.occupants.some((occupant) =>
-    matchesDisciplineAndGender(occupant, filters.discipline, filters.gender))) return false;
+  if ((filters.competitionIds || filters.gender) && !unit.occupants.some(person =>
+    matchesDisciplineAndGender(person, '', filters.gender)
+    && (!filters.competitionIds || person.competitions?.some(item => filters.competitionIds?.has(item.id))))) return false;
   if (filters.roomCategory && getUnitRoomCategory(unit) !== filters.roomCategory) return false;
   if (filters.importReview && !unit.occupants.some((occupant) => occupant.hasPendingReview)) return false;
 
   const query = filters.search.trim().toLowerCase();
   if (!query) return true;
   const haystack = `${unit.nationCode} ${unit.roomTypeLabel} ${unit.occupants
-    .map((occupant) => `${occupant.firstname} ${occupant.lastname}`)
+    .map((occupant) => `${occupant.firstname} ${occupant.lastname} ${competitionSearchText(occupant.competitions)}`)
     .join(' ')}`.toLowerCase();
   return haystack.includes(query);
 }
@@ -3217,7 +3232,7 @@ function hasActiveAssignmentFilters(filters: AssignmentFilterCriteria) {
   return Boolean(
     filters.search.trim()
     || filters.nation
-    || filters.discipline
+    || filters.competitionIds
     || filters.gender
     || filters.status !== 'all'
     || filters.roomCategory
