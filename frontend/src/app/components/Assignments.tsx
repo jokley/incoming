@@ -227,9 +227,14 @@ export function Assignments() {
     void loadInitialData();
   }, []);
 
+  const planningLoaded = planning !== null;
   useEffect(() => {
-    void loadQuotaUsage();
-  }, [filterNation, filterDiscipline, filterGender,filterPersonType,statusFamily]);
+    if (!planningLoaded) return;
+    // Give the first useful planning render a paint before starting the background read.
+    let second = 0;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => void loadQuotaUsage()); });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [planningLoaded, filterNation, filterDiscipline, filterGender, filterPersonType, statusFamily]);
   useEffect(()=>()=>{quotaRequest.current+=1;},[]);
 
   useEffect(() => {
@@ -392,8 +397,14 @@ export function Assignments() {
   const allUnits = useMemo(()=>allUnitsCombined.filter(unit=>!unit.isFullyAssigned),[allUnitsCombined]);
   const assignedUnits = useMemo(()=>allUnitsCombined.filter(unit=>unit.isFullyAssigned),[allUnitsCombined]);
   const allHotels = useMemo(() => planning?.hotels ?? [], [planning]);
-  const currentQuotaUsage = useMemo(() => evaluateCurrentQuotaUsage(quotaUsage, quotaAssignmentsFromPlanning(allHotels)), [allHotels, quotaUsage]);
-  const singleRoomEvaluations = useMemo(() => new Map(evaluateAllQuotaGroups(quotaUsage, quotaAssignmentsFromPlanning(allHotels)).flatMap(group => group.people.map(person => [person.personId, person] as const))), [allHotels, quotaUsage]);
+  const quotaProjection = useMemo(() => {
+    if (!quotaUsage.length) return {rows: quotaUsage, people: new Map<string, PersonQuotaEvaluation>()};
+    const assignments = quotaAssignmentsFromPlanning(allHotels);
+    const groups = evaluateAllQuotaGroups(quotaUsage, assignments);
+    return {rows: evaluateCurrentQuotaUsage(quotaUsage, assignments, groups),
+      people: new Map(groups.flatMap(group => group.people.map(person => [person.personId, person] as const)))};
+  }, [allHotels, quotaUsage]);
+  const {rows: currentQuotaUsage, people: singleRoomEvaluations} = quotaProjection;
   const openItems=useMemo(()=>dispositionItems(allUnitsCombined,allHotels,true),[allUnitsCombined,allHotels]);
   const unitById = useMemo(() => {
     const map = new Map<string, RoomBookingUnit>();
@@ -420,6 +431,25 @@ export function Assignments() {
     }
     return map;
   }, [allHotels]);
+
+  const splitBookings = useMemo(() => {
+    const conflicting = new Set(allUnitsCombined.flatMap(unit => unit.occupants)
+      .flatMap(person => person.accommodationCoverage?.coverageStatus === 'CONFLICT'
+        ? person.accommodationCoverage.segments.map(segment => segment.bookingId) : []));
+    const byPerson = new Map<string, Array<{bookingId: string; label: string}>>();
+    for (const {booking, hotel} of bookingContextById.values()) {
+      if (!booking.checkInDate || !booking.checkOutDate || conflicting.has(booking.bookingId)
+          || Date.parse(booking.checkOutDate) - Date.parse(booking.checkInDate) <= 86400000) continue;
+      const option = {bookingId: booking.bookingId,
+        label: `${periodLabel({checkInDate: booking.checkInDate, checkOutDate: booking.checkOutDate})} · ${hotel.hotelName} · ${booking.occupants.map(p => p.name).join(' + ')}`};
+      for (const {athleteId} of booking.occupants) {
+        const entries = byPerson.get(athleteId) ?? [];
+        entries.push(option);
+        byPerson.set(athleteId, entries);
+      }
+    }
+    return byPerson;
+  }, [allUnitsCombined, bookingContextById]);
 
   const nationOptions = useMemo(
     () => Array.from(new Set([...allUnitsCombined.map((unit) => unit.nationCode),...(planning?.athletePlanning?.groups??[]).map(group=>group.nationCode)].filter(Boolean))).sort(),
@@ -477,21 +507,30 @@ export function Assignments() {
   );
 
   // Matching assigned people remain part of the context for "Bereits genutzt".
-  const syncPopulation=useMemo(()=>filterQueuePersonType(allUnitsCombined.map(unit=>({...unit,occupants:unit.occupants.filter(person=>matchesAssignmentFilters({...unit,nationCode:person.nationCode,occupants:[person]},{...assignmentFilters,status:'all'}))})).filter(unit=>unit.occupants.length>0) as DispositionItem[],filterPersonType),[allUnitsCombined,assignmentFilters,filterPersonType]);
+  const syncPopulation=useMemo(()=>filterMode==='synchronized'
+    ? filterQueuePersonType(allUnitsCombined.map(unit=>({...unit,occupants:unit.occupants.filter(person=>matchesAssignmentFilters({...unit,nationCode:person.nationCode,occupants:[person]},{...assignmentFilters,status:'all'}))})).filter(unit=>unit.occupants.length>0) as DispositionItem[],filterPersonType)
+    : [],[allUnitsCombined,assignmentFilters,filterPersonType,filterMode]);
   useEffect(()=>{
-    if(filterMode!=='synchronized' && !activeHotelId) {setHotelFits({});setQueueTargets({});return;}
+    if (!planning || (filterMode!=='synchronized' && !activeHotelId)) {
+      setHotelFits({});setQueueTargets({});return;
+    }
+    const hotelScope = filterMode === 'synchronized' ? undefined : activeHotelId ?? undefined;
     let current=true;
     setHotelFits({});
     setQueueTargets({});
     const generation=validationGenerationRef.current;
     const timer=window.setTimeout(()=>{
       const needs=queueUnits.filter(u=>u.canAssign && u.checkInDate && u.checkOutDate).map(u=>({key:u.unitId,athleteIds:u.occupants.map(p=>p.athleteId),checkInDate:u.checkInDate!,checkOutDate:u.checkOutDate!}));
-      void api.getAssignmentAvailability(needs,syncPopulation.flatMap(u=>u.occupants.map(p=>p.athleteId))).then(result=>{if(current && generation===validationGenerationRef.current){
-        setHotelFits(result.hotels);setQueueTargets(result.targets);
+      void api.getAssignmentAvailability(needs,syncPopulation.flatMap(u=>u.occupants.map(p=>p.athleteId)), hotelScope).then(result=>{
+        if (!current || generation !== validationGenerationRef.current) return;
+        setHotelFits(result.hotels);
+        setQueueTargets(result.targets);
+        // Hotel-only results are hints. Full on-demand validation remains authoritative.
+        if (hotelScope) return;
         setValidationByUnit(current=>({...current,...result.targets}));
         for(const need of needs) for(const key of [need.key,...need.athleteIds.map(id=>`${need.key}:athlete:${id}`)])
           validationCacheRef.current[`${key}:${need.checkInDate}:${need.checkOutDate}`]=result.targets[key] ?? [];
-      }}).catch(()=>{if(current)setError('Hotel-Eignung konnte nicht geprüft werden.');});
+      }).catch(()=>{if(current)setError('Hotel-Eignung konnte nicht geprüft werden.');});
     },180);
     return ()=>{current=false;window.clearTimeout(timer);};
   },[filterMode,queueUnits,syncPopulation,planning,activeHotelId]);
@@ -575,8 +614,6 @@ export function Assignments() {
     if(!reveal)return;
     const matches=openItems.filter(item=>itemContainsPeople(item,reveal.ids,reveal.interval));
     setHighlightedItems(matches.map(item=>item.unitId));
-    const frame=requestAnimationFrame(()=>document.getElementById(encodeURIComponent(matches[0]?.unitId ?? ''))?.scrollIntoView({behavior:'smooth',block:'center'}));
-    return ()=>cancelAnimationFrame(frame);
   },[openItems,reveal]);
   const splitComplete=async(result:import('../types').AccommodationSplitResult)=>{
     await refreshConfirmedBooking(result.people.map(person => person.personId), [result.booking.hotel.id]);
@@ -872,14 +909,8 @@ export function Assignments() {
               units={queueUnits}
               onExternal={setExternalItem}
               onSplit={setSplitBookingId}
-              splitOptionsFor={unit=>[
-                ...Array.from(bookingContextById.values()).map(({booking,hotel})=>({bookingId:booking.bookingId,checkInDate:booking.checkInDate,checkOutDate:booking.checkOutDate,hotelName:hotel.hotelName,occupants:booking.occupants})),
-              ].filter(booking=>
-                booking.occupants.some(p=>unit.occupants.some(person=>person.athleteId===p.athleteId)) &&
-                !!booking.checkInDate && !!booking.checkOutDate &&
-                Date.parse(booking.checkOutDate)-Date.parse(booking.checkInDate)>86400000 &&
-                !allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(segment=>segment.bookingId===booking.bookingId))
-              ).map(booking=>({bookingId:booking.bookingId,label:`${periodLabel({checkInDate:booking.checkInDate!,checkOutDate:booking.checkOutDate!})} · ${booking.hotelName} · ${booking.occupants.map(p=>p.name).join(' + ')}`}))}
+              splitOptionsFor={unit => [...new Map(unit.occupants.flatMap(person =>
+                (splitBookings.get(person.athleteId) ?? []).map(option => [option.bookingId, option] as const))).values()]}
               filterMode={filterMode}
               onFilterMode={setFilterMode}
               regularUnits={regularQueueUnits}
@@ -1370,6 +1401,35 @@ function QueueSidebar({
   selectedUnitId: string | null;
   pendingAction: PendingAssignmentAction | null;
 }) {
+  const pageSize = 50;
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const filterKey = JSON.stringify([search, filterNation, filterDiscipline, filterGender,
+    filterPersonType, filterStatus, filterRoomCategory, filterImportReview]);
+  const [renderedCards, setRenderedCards] = useState({key: filterKey, count: pageSize});
+  const cards = useMemo(() => [...shareRequests.map(({unit}) => unit), ...regularUnits],
+    [shareRequests, regularUnits]);
+  const lastHighlighted = cards.reduce((last, unit, index) =>
+    highlightedItems.includes(unit.unitId) ? index : last, -1);
+  const visibleCount = Math.max(renderedCards.key === filterKey ? renderedCards.count : pageSize, lastHighlighted + 1);
+  useEffect(() => {
+    if (!highlightedItems[0]) return;
+    const frame = requestAnimationFrame(() => document.getElementById(encodeURIComponent(highlightedItems[0]))
+      ?.scrollIntoView({behavior: 'smooth', block: 'center'}));
+    return () => cancelAnimationFrame(frame);
+  }, [highlightedItems]);
+  const showMore = () => setRenderedCards({key: filterKey, count: visibleCount + pageSize});
+  useEffect(() => {
+    if (!more.current || !scrollArea.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setRenderedCards({key: filterKey, count: visibleCount + pageSize});
+      }
+    }, {root: scrollArea.current, rootMargin: '200px 0px'});
+    observer.observe(more.current);
+    return () => observer.disconnect();
+  }, [filterKey, visibleCount, cards.length]);
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="border-b border-[var(--ops-border)] px-3 py-2.5">
@@ -1423,29 +1483,11 @@ function QueueSidebar({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollArea} className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">
           <div className="space-y-2">
             {planningClarifications.map(group=><PlanningClarification key={group.areaId} group={group}/>)}
-            {shareRequests.map(({ unit }) => (
-                <DispositionQueueCard
-                  key={unit.unitId}
-                  unit={unit}
-                onSplit={onSplit}
-                splitOptions={splitOptionsFor(unit)}
-                onExternal={()=>onExternal(unit)}
-                  selected={selectedUnitId === unit.unitId}
-                  canEditAssignments={canEditAssignments}
-                  onSelect={() => onSelectUnit(unit.unitId)}
-                  onDragStart={onDragStart}
-                  onDragEnd={onDragEnd}
-                  onQuickAssign={onQuickAssignPair}
-                  hotelName={hotelName}
-                highlighted={highlightedItems.includes(unit.unitId)}
-                pending={pendingAction?.unitId === unit.unitId}
-                />
-              ))}
-            {regularUnits.map((unit) => (
+            {cards.slice(0, visibleCount).map(unit => (
               <DispositionQueueCard
                 key={unit.unitId}
                 unit={unit}
@@ -1463,6 +1505,9 @@ function QueueSidebar({
                 pending={pendingAction?.unitId === unit.unitId}
               />
             ))}
+            {visibleCount < cards.length && <button type="button" ref={more}
+              className="w-full rounded-md border border-[var(--ops-border)] px-3 py-2 text-sm"
+              onClick={showMore}>Weitere Aufgaben anzeigen</button>}
             {!regularUnits.length && !shareRequests.length && !planningClarifications.length && (
               <div className="rounded-2xl border border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface-elevated)] px-4 py-10 text-center text-sm text-[var(--ops-assignment-text-body)]">
                 Keine Einheiten mit den aktuellen Filtern.

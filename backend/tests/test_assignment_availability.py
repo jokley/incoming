@@ -90,6 +90,27 @@ def test_endpoint_bulk_projection(state):
     assert response.get_json()['hotels'][str(state[2].id)]['state']=='FIT_ALL'
 
 
+def test_hotel_only_targets_match_full_projection_without_feasibility_work(state):
+    from models import Hotel
+    client, people, hotel, room = state
+    other = Hotel(name='Second hotel')
+    db.session.add(HotelRoomInventory(hotel=other, room_type=room, room_count=2,
+        available_from=date(2027, 3, 1), available_until=date(2027, 3, 31)))
+    db.session.commit()
+    client.application.add_url_rule('/api/assignments/availability',
+        view_func=routes.get_assignment_availability, methods=['POST'])
+    booking_id = add(state, 14, 27, person=2)['booking']['id']
+    command = {'needs': [{'key': 'selected', 'athleteIds': [str(p.id) for p in people[:2]],
+                         'checkInDate': '2027-03-14', 'checkOutDate': '2027-03-27'}]}
+    full = client.post('/api/assignments/availability', json=command)
+    partial = client.post('/api/assignments/availability', json={**command, 'hotelId': str(hotel.id)})
+    assert full.status_code == partial.status_code == 200
+    assert partial.json['hotels'] == {}
+    assert partial.json['targets'] == {key: [row for row in rows if row['slotId'].startswith(f'{hotel.id}:')
+                                       or row['slotId'] == f'booking:{booking_id}']
+                                        for key, rows in full.json['targets'].items()}
+
+
 def test_multi_inventory_envelope_is_not_valid_contingent(state):
     original=HotelRoomInventory.query.one();original.available_until=date(2027,3,18)
     db.session.add(HotelRoomInventory(hotel=state[2],room_type=state[3],room_count=10,available_from=date(2027,3,20),available_until=date(2027,3,31)))

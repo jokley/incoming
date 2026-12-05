@@ -84,7 +84,7 @@ def standard_join_inventory_guard(inventories, inventory, rows, start, end, *, a
     return None
 
 
-def load_context():
+def load_context(*, hotel_id=None):
     """Bulk-load only accommodation evidence, without quota/audit projections."""
     from app import _build_virtual_slots
     from models import Athlete, Hotel, HotelRoomInventory, RoomBooking, db
@@ -92,7 +92,8 @@ def load_context():
     people = event_query(Athlete).all()
     bookings = event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants),
         db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all()
-    hotels = event_query(Hotel).options(db.joinedload(Hotel.room_inventories).joinedload(HotelRoomInventory.room_type)).all()
+    hotels_query = event_query(Hotel).options(db.joinedload(Hotel.room_inventories).joinedload(HotelRoomInventory.room_type))
+    hotels = (hotels_query if hotel_id is None else hotels_query.filter_by(id=hotel_id)).all()
     by_person = {}
     for booking in bookings:
         from accommodation_scope import validate_serialized_ownership
@@ -120,7 +121,7 @@ def load_context():
     return {'units':{'assigned':[],'unassigned':[{'occupants':occupants}]},'hotels':sections}, (inventories,bookings)
 
 
-def project(planning, needs, population_ids, loaded=None):
+def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
     from app import _room_type_label, _planned_room_key, _inventory_room_coordinates
     from apartment_occupancy import evaluate
     from models import HotelRoomInventory, RoomBooking, db
@@ -329,6 +330,8 @@ def project(planning, needs, population_ids, loaded=None):
                         if belongs_to_slot(booking, slot):
                             reason=join_reason(hotel,slot,booking,[identity],start,end,valid,[])
                             results.append(join_target(booking, reason))
+        if not include_fit:
+            continue
         # A constructive feasibility witness, not an allocation or optimizer.
         # Constrained needs first. A partial result is explicitly a lower bound.
         extra_by_type, accommodated = {}, set()

@@ -138,7 +138,15 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
   const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:[readOnly?'incoming-viewer':'incoming-admin'],permissions:readOnly?['data.read']:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/assignments/planning-view':planning(),'/athletes':people().map(p=>({id:p.personId,firstname:p.name,lastname:'Synthetic',nationCode:'AUT',function:p.function,gender:'M',competitions:[]}))};
   return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{message:'Unexpected synthetic request'}});
  });
+ if (bookingSyncOnly) quotaGate = new Promise<void>(resolve => { releaseQuota = resolve; });
  await page.goto(`${origin}/assignments`);
+ if (bookingSyncOnly) {
+   await page.getByText('Synthetic Hotel',{exact:true}).first().waitFor();
+   assert.equal(await page.getByPlaceholder('Athleten suchen...').isEnabled(), true);
+   assert.equal(requests.filter(path=>path==='GET /assignments/planning-view').length,1);
+   assert.ok(!requests.some(path=>path==='GET /athletes'||path==='POST /assignments/availability'));
+   releaseQuota();
+ }
  const summary=page.locator('section[aria-label="Personen Soll/Ist"]');
  await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor({timeout:30000});
  if(bookingSyncOnly){
