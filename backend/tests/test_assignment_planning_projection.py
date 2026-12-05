@@ -75,6 +75,42 @@ class AssignmentPlanningProjectionTest(unittest.TestCase):
         with app.app_context():
             self.assertEqual([(b.id,b.check_in_date,b.check_out_date,b.counts_as_single) for b in RoomBooking.query.order_by(RoomBooking.id).all()],frozen)
 
+    def test_booking_state_matches_full_projection_only_for_affected_scope(self):
+        with app.app_context():
+            hotel = Hotel.query.one()
+            other = Hotel(name='Unchanged Hotel')
+            first = self.athlete('First', 'Pair', partner='Second Pair')
+            second = self.athlete('Second', 'Pair', partner='First Pair')
+            unrelated = self.athlete('Unchanged', 'Person')
+            db.session.add_all([other, first, second, unrelated])
+            db.session.flush()
+            booking = RoomBooking(hotel=hotel, room_type=RoomType.query.one(), room_number='K1-1',
+                check_in_date=first.arrival_date, check_out_date=first.departure_date, counts_as_single=False)
+            db.session.add(RoomBookingOccupant(athlete=first, room_booking=booking))
+            db.session.commit()
+            first_id, second_id, hotel_id, booking_id = first.id, second.id, hotel.id, booking.id
+
+        client = app.test_client()
+        path = f'/api/assignments/booking-state?athleteIds={first_id}&hotelIds={hotel_id}'
+        for remove in (False, True):
+            if remove:
+                result = client.post(f'/api/assignments/bookings/{booking_id}/unassign').get_json()
+                self.assertEqual(result['athleteIds'], [str(first_id)])
+                self.assertEqual(result['hotelId'], str(hotel_id))
+            response = client.get(path)
+            self.assertEqual(response.status_code, 200)
+            scoped = response.get_json()
+            full = client.get('/api/assignments/planning-view?includeValidations=false').get_json()
+            self.assertEqual(scoped['hotels'], [hotel for hotel in full['hotels'] if hotel['hotelId'] == str(hotel_id)])
+            self.assertEqual(scoped['units']['assigned'], [])
+            scoped_unit, = scoped['units']['unassigned']
+            self.assertEqual({person['athleteId'] for person in scoped_unit['occupants']}, {str(first_id), str(second_id)})
+            full_unit = next(unit for unit in full['units']['unassigned'] if unit['unitId'] == scoped_unit['unitId'])
+            for person in full_unit['occupants']:
+                person.pop('provisionalAccommodation')
+                person.pop('provisionalWorldChampion')
+            self.assertEqual(scoped_unit, full_unit)
+
     def test_existing_hotel_and_contingent_comments_are_projected_without_capacity_changes(self):
         with app.app_context():
             hotel=Hotel.query.one()

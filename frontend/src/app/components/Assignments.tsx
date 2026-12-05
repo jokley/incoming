@@ -127,7 +127,10 @@ export function Assignments() {
   const validationCacheRef = useRef<Record<string, AssignmentValidationResult[]>>({});
   const validationRequestsRef = useRef(new Map<string, Promise<AssignmentValidationResult[]>>());
   const validationGenerationRef = useRef(0);
-  const [athletes, setAthletes] = useState<Athlete[]>([]);
+  const planningQueue = useRef(Promise.resolve());
+  const [bookingSync, setBookingSync] = useState<'pending' | 'stale' | null>(null);
+  const bookingSyncPending = useRef(0);
+  const bookingSyncFailed = useRef(false);
   const [quotaOverview, setQuotaOverview] = useState<OfficialQuotaOverview>({rows:[],unallocatedSingleRooms:[]});
   const {rows:quotaUsage,unallocatedSingleRooms}=quotaOverview;
   const [personStatusError,setPersonStatusError]=useState<string|null>(null);
@@ -137,7 +140,6 @@ export function Assignments() {
   const [statusFamily,setStatusFamily]=useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [manualQuotaValues,setManualQuotaValues]=useState<Record<string,boolean>>({});
   const [pendingAction, setPendingAction] = useState<PendingAssignmentAction | null>(null);
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -176,11 +178,15 @@ export function Assignments() {
   const [dragOverRoomTypeKey, setDragOverRoomTypeKey] = useState<string | null>(null);
   const [dragOverBookingId, setDragOverBookingId] = useState<string | null>(null);
 
-  const replacePlanning = (planningData: AssignmentPlanningView) => {
+  const invalidateValidations = () => {
     validationGenerationRef.current += 1;
     validationCacheRef.current = {};
     validationRequestsRef.current.clear();
     setValidationByUnit({});
+  };
+
+  const replacePlanning = (planningData: AssignmentPlanningView) => {
+    invalidateValidations();
     setPlanning(planningData);
   };
 
@@ -235,12 +241,8 @@ export function Assignments() {
   const loadInitialData = async () => {
     try {
       setLoading(true);
-      const [planningData, athletesData] = await Promise.all([
-        api.getAssignmentPlanningView(),
-        api.getAthletes(),
-      ]);
+      const planningData = await api.getAssignmentPlanningView();
       replacePlanning(planningData);
-      setAthletes(athletesData);
       if (requestedAssignmentId) {
         const booking = planningData.hotels.flatMap(hotel => hotel.slots.flatMap(slot => slot.bookings)).find(candidate => candidate.bookingId === requestedAssignmentId);
         const unit = [...planningData.units.unassigned, ...planningData.units.assigned].find(candidate => candidate.unitId === requestedAssignmentId);
@@ -273,8 +275,11 @@ export function Assignments() {
       if (!silent) {
         setLoading(true);
       }
-      const planningData = await api.getAssignmentPlanningView();
-      replacePlanning(planningData);
+      await enqueuePlanning(async () => {
+        replacePlanning(await api.getAssignmentPlanningView());
+        bookingSyncFailed.current = false;
+        if (!bookingSyncPending.current) setBookingSync(null);
+      });
       setError(null);
     } catch (err) {
       console.error(err);
@@ -286,16 +291,68 @@ export function Assignments() {
     }
   };
 
-  const refreshOperationalState = async () => {
-    const [planningData, athletesData] = await Promise.all([
-      api.getAssignmentPlanningView(),
-      api.getAthletes(),
-      loadQuotaUsage(),
-    ]);
-    replacePlanning(planningData);
-    setAthletes(athletesData);
-    window.dispatchEvent(new CustomEvent('operations:state-changed', { detail: { source: 'disposition' } }));
+  // Reads are applied in order. A late full refresh cannot overwrite a newer booking read.
+  const enqueuePlanning = (read: () => Promise<void>) => {
+    const next = planningQueue.current.then(read);
+    planningQueue.current = next.catch(() => {});
+    return next;
   };
+
+  const announceOperationalChange = () => {
+    window.dispatchEvent(new CustomEvent('operations:state-changed', { detail: { source: 'disposition' } }));
+    void latestQuotaRead.current();
+  };
+
+  const refreshConfirmedBooking = async (athleteIds: string[], hotelIds: string[]) => {
+    invalidateValidations();
+    quotaRequest.current += 1;
+    setQuotaRefreshing(true);
+    bookingSyncPending.current += 1;
+    setBookingSync('pending');
+    try {
+      await enqueuePlanning(async () => {
+        const scope = new Set(athleteIds);
+        for (const unit of [...(planning?.units.assigned ?? []), ...(planning?.units.unassigned ?? [])]) {
+          if (unit.occupants.some(person => scope.has(person.athleteId))) {
+            for (const person of unit.occupants) scope.add(person.athleteId);
+          }
+        }
+        const snapshot = await api.getAssignmentBookingState([...scope], [...new Set(hotelIds)]);
+        for (const unit of [...snapshot.units.unassigned, ...snapshot.units.assigned]) {
+          for (const person of unit.occupants) scope.add(person.athleteId);
+        }
+        setPlanning(current => {
+          if (!current) return current;
+          const hotels = new Map(snapshot.hotels.map(hotel => [hotel.hotelId, hotel]));
+          const previous = new Map([...current.units.assigned, ...current.units.unassigned]
+            .flatMap(unit => unit.occupants.map(person => [person.athleteId, person] as const)));
+          const mergeUnits = (units: RoomBookingUnit[], changed: RoomBookingUnit[]) => [
+            ...units.filter(unit => !unit.occupants.some(person => scope.has(person.athleteId))),
+            ...changed.map(unit => ({...unit, occupants: unit.occupants.map(person => ({
+              ...person, provisionalAccommodation: previous.get(person.athleteId)?.provisionalAccommodation,
+              provisionalWorldChampion: previous.get(person.athleteId)?.provisionalWorldChampion,
+            }))})),
+          ];
+          return {...current, hotels: current.hotels.map(hotel => hotels.get(hotel.hotelId) ?? hotel),
+            units: {assigned: mergeUnits(current.units.assigned, snapshot.units.assigned),
+              unassigned: mergeUnits(current.units.unassigned, snapshot.units.unassigned)}};
+        });
+        invalidateValidations();
+      });
+    } catch (error) {
+      console.error(error);
+      bookingSyncFailed.current = true;
+    } finally {
+      bookingSyncPending.current -= 1;
+      if (!bookingSyncPending.current) {
+        setBookingSync(bookingSyncFailed.current ? 'stale' : null);
+        announceOperationalChange();
+      }
+    }
+  };
+
+  const refreshBooking = (booking: import('../types').RoomBooking) =>
+    refreshConfirmedBooking(booking.occupants.map(occupant => occupant.athlete.id), [booking.hotel.id]);
 
   const loadQuotaUsage = async () => {
     const requestId=++quotaRequest.current;
@@ -322,6 +379,9 @@ export function Assignments() {
       if(requestId===quotaRequest.current)setQuotaRefreshing(false);
     }
   };
+
+  const latestQuotaRead = useRef(loadQuotaUsage);
+  useEffect(() => { latestQuotaRead.current = loadQuotaUsage; });
 
   // Keep collection identities stable while unrelated UI state (saving, dialogs,
   // drag targets) changes. The profiler showed these short-lived arrays invalidated
@@ -454,7 +514,7 @@ export function Assignments() {
   const statusScope=filterNation||filterDiscipline||filterGender||filterPersonType||statusFamily
     ?`Gefilterte Personen: ${[filterNation&&`Nation ${filterNation}`,statusFamily&&`Bereich ${sportAreaLabel(statusFamily)}`,filterDiscipline&&`Event Group ${filterDiscipline}`,filterGender&&`Quoten-Gender ${filterGender}`,filterPersonType&&`Personenart ${filterPersonType==='athletes'?'Athleten':'Officials'}`].filter(Boolean).join(' · ')}`:'Eventgesamt · Personen';
   const filters=quotaOverview.personFilters;
-  const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!personStatusError
+  const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!bookingSync&&!personStatusError
     &&filters?.nationCode===(filterNation||null)&&filters.discipline===(filterDiscipline||null)&&filters.gender===(filterGender||null)
     &&filters.sportFamily===(statusFamily||null)&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
   const personStatusMap=useMemo(()=>new Map((quotaOverview.personStatuses??[]).map(person=>[person.personId,person])),[quotaOverview.personStatuses]);
@@ -519,10 +579,7 @@ export function Assignments() {
     return ()=>cancelAnimationFrame(frame);
   },[openItems,reveal]);
   const splitComplete=async(result:import('../types').AccommodationSplitResult)=>{
-    try {await refreshOperationalState();} catch(error) {
-      setError('Teilung gespeichert. Ansicht konnte nicht aktualisiert werden. Bitte aktualisieren.');
-      setSelected(null);return;
-    }
+    await refreshConfirmedBooking(result.people.map(person => person.personId), [result.booking.hotel.id]);
     const chosen=result.people.filter(p=>p.selected);
     const interval=chosen[0]?.accommodationCoverage.openIntervals.find(p=>p.checkInDate!<=result.splitDate && result.splitDate<p.checkOutDate!);
     setNotice(`Zuweisung geteilt. ${chosen.map(p=>p.name).join(' + ')} · ${interval ? intervalLabel(interval) : ''} · Offen`);
@@ -577,7 +634,7 @@ export function Assignments() {
       setPendingAction({ kind: 'assign', unitId, athleteIds: normalizedAthleteIds, hotelId: slot.hotelId });
       setSaving(true);
       setError(null);
-      await api.addAccommodationSegments({
+      const result = await api.addAccommodationSegments({
         hotelId:slot.hotelId,roomTypeId:slot.roomTypeId,inventoryId:slot.inventoryId ?? undefined,roomNumber:slot.roomNumber || undefined,
         bedroomIndex:slot.bedroomIndex ?? undefined, confirmApartmentException:reason ? true : undefined,
         apartmentExceptionReason:reason, acceptedApartmentRules:rules,
@@ -587,7 +644,7 @@ export function Assignments() {
       setDragOverHotelId(null);
       setDragOverRoomTypeKey(null);
       setDragOverBookingId(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking(normalizedAthleteIds, [result.booking.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Zuweisung fehlgeschlagen'));
     } finally {
@@ -605,9 +662,9 @@ export function Assignments() {
       setPendingAction({ kind: 'unassign', bookingId });
       setSaving(true);
       setError(null);
-      await api.unassignRoomBookingUnit(bookingId);
+      const result = await api.unassignRoomBookingUnit(bookingId);
       setSelected(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking(result.athleteIds, [result.hotelId]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Ausbuchen fehlgeschlagen'));
     } finally {
@@ -625,8 +682,8 @@ export function Assignments() {
       setPendingAction({ kind: 'unassign', bookingId, athleteIds: [athleteId] });
       setSaving(true);
       setError(null);
-      await api.unassignRoomBookingOccupant(bookingId, athleteId);
-      await refreshOperationalState();
+      const result = await api.unassignRoomBookingOccupant(bookingId, athleteId);
+      await refreshConfirmedBooking(result.athleteIds, [result.hotelId]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Teil-Ausbuchung fehlgeschlagen'));
     } finally {
@@ -648,9 +705,8 @@ export function Assignments() {
       setPendingAction({ kind: 'single', bookingId });
       setSaving(true);
       setError(null);
-      await api.updateAssignedUnit(bookingId, { countsAsSingle });
-      setManualQuotaValues(values=>({...values,[bookingId]:countsAsSingle}));
-      await refreshOperationalState();
+      const result = await api.updateAssignedUnit(bookingId, { countsAsSingle });
+      await refreshConfirmedBooking(result.occupants.map(occ => occ.athlete.id), [result.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Quotenbewertung konnte nicht geändert werden'));
     } finally {
@@ -688,17 +744,16 @@ export function Assignments() {
       setPendingAction({ kind: 'assign', unitId, athleteIds: incomingAthleteIds, hotelId: booking.hotelId, bookingId: booking.bookingId });
       setSaving(true);
       setError(null);
-      await api.addAccommodationSegments({athleteIds:incomingAthleteIds,
+      const result = await api.addAccommodationSegments({athleteIds:incomingAthleteIds,
         hotelId:booking.hotelId,roomTypeId:booking.roomTypeId,roomNumber:booking.roomNumber ?? undefined,
         checkInDate:target.checkInDate,checkOutDate:target.checkOutDate,joinBookingId:booking.bookingId,
         ...(confirmed ? {confirmReleaseSingleUse: true} : {}),
       });
-      setManualQuotaValues(values => ({...values, [booking.bookingId]: false}));
       setDragging(null);
       setDragOverHotelId(null);
       setDragOverRoomTypeKey(null);
       setDragOverBookingId(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking([...incomingAthleteIds, ...result.booking.occupants.map(occ => occ.athlete.id)], [result.booking.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Person konnte nicht zum Zimmer hinzugefügt werden'));
     } finally {
@@ -718,7 +773,10 @@ export function Assignments() {
     try {
       setSaving(true);
       await Promise.all(unit.occupants.filter((occ) => occ.hasPendingReview).map((occ) => api.acknowledgeAthleteRoomlistChange(occ.athleteId)));
-      await refreshOperationalState();
+      const ids = unit.occupants.map(person => person.athleteId);
+      await refreshConfirmedBooking(ids, allUnitsCombined.flatMap(item => item.occupants)
+        .filter(person => ids.includes(person.athleteId))
+        .flatMap(person => person.accommodationCoverage?.segments.map(segment => segment.hotelId) ?? []));
     } catch (err) {
       setError(extractErrorMessage(err, 'Prüfung konnte nicht gespeichert werden'));
     } finally {
@@ -740,7 +798,7 @@ export function Assignments() {
   return (
     <>
     <PersonDispositionContext.Provider value={personStatusContext}><DispositionDragContext.Provider value={{
-      onBedroomAssigned:refreshOperationalState,
+      onBedroomAssigned:refreshBooking,
       onAssignSlot:slot=>{
         if(!permissions.canManageAssignments || !focusedNeed)return;
         const validations=validationByUnit[getValidationKey(focusedNeed.unitId,focusedNeed.athleteIds)];
@@ -788,6 +846,17 @@ export function Assignments() {
         />
 
         {view==='dispatch'&&<PersonWorkSummary summary={quotaOverview.personSummary} ready={personStatusReady} loading={quotaRefreshing||saving} error={personStatusError} scope={statusScope} family={statusFamily} onFamily={setStatusFamily} onCategory={category=>{setStatusPersonId(null);setPersonCategory(category);}} onRetry={()=>void loadQuotaUsage()}/>}
+
+        {bookingSync && <div role="status" className="mx-3 my-2 flex gap-2 text-sm">
+          {bookingSync === 'pending' ? 'Buchung gespeichert. Ansicht wird aktualisiert …' : <>
+            Buchung gespeichert. Die Zimmeransicht konnte nicht aktualisiert werden.
+            <button type="button" className="underline" onClick={() => void handleRefresh()}>Ansicht aktualisieren</button>
+          </>}
+        </div>}
+        {(quotaRefreshing || personStatusError) && view !== 'fis-rules' && <div role="status" className="mx-3 my-2 text-xs">
+          {quotaRefreshing ? 'Quoten und Personenstatus werden aktualisiert …' :
+            <>Quoten und Personenstatus sind möglicherweise veraltet. <button type="button" className="underline" onClick={() => void loadQuotaUsage()}>Erneut laden</button></>}
+        </div>}
 
         {notice && <div role="status" className="mx-3 my-2 flex justify-between gap-2 rounded-lg border border-[var(--ops-primary)] px-3 py-2 text-xs"><span>{notice}</span><button onClick={()=>setNotice('')}>Schließen</button></div>}
 
@@ -968,18 +1037,20 @@ export function Assignments() {
             people={selectedUnit?.occupants ?? allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext?.booking.occupants.some(occupant=>occupant.athleteId===person.athleteId))}
             onExternal={people=>{const interval=people[0]?.accommodationCoverage?.overallInterval;if(interval)setExternalItem({occupants:people,openPeriod:interval,replaceStandard:true});}}
             canEdit={permissions.canManageAssignments} onShowDisposition={(id,interval)=>showDisposition([id],interval)}
-            onSplit={setSplitBookingId} canSplit={id=>!allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(s=>s.bookingId===id))} onChanged={async personId=>{
+            onSplit={setSplitBookingId} canSplit={id=>!allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(s=>s.bookingId===id))} onChanged={async (personId, scope) => {
               const unit=allUnitsCombined.find(item=>item.occupants.some(person=>person.athleteId===personId));
-              await refreshOperationalState();
+              const hotels = unit?.occupants.find(person => person.athleteId === personId)?.accommodationCoverage
+                ?.segments.map(segment => segment.hotelId) ?? [];
+              await refreshConfirmedBooking(scope?.athleteIds ?? [personId], scope ? [scope.hotelId] : hotels);
               if(unit) setSelected({type:'unit',id:unit.unitId});
             }}/>
           <DetailPanel
               singleRoomEvaluations={singleRoomEvaluations}
               selectedUnit={selectedUnit}
               selectedBookingContext={selectedBookingContext}
-              onBedroomAssigned={refreshOperationalState}
+              onBedroomAssigned={refreshBooking}
               quotaReason={selectedBookingContext ? ezQuotaReason(Boolean(selectedBookingContext.booking.countsAsSingle),selectedBookingContext.booking.capacity ?? selectedBookingContext.slot.capacity,
-                allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext.booking.occupants.some(p=>p.athleteId===person.athleteId)),manualQuotaValues[selectedBookingContext.booking.bookingId]) : undefined}
+                allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext.booking.occupants.some(p=>p.athleteId===person.athleteId))) : undefined}
               selectedAssignedUnit={selectedAssignedUnit}
               hotels={allHotels}
               onUnassignBooking={handleUnassignBooking}
@@ -992,9 +1063,11 @@ export function Assignments() {
           </AssignmentDialog>
         )}
 
-        {externalItem && <ExternalStayDialog item={externalItem} hotels={allHotels} onClose={()=>setExternalItem(null)} onComplete={async ids=>{
-          try {await refreshOperationalState();setNotice('Externe Unterkunft gespeichert.');showDisposition(ids);}
-          catch {setError('Externe Unterkunft gespeichert. Ansicht konnte nicht aktualisiert werden. Bitte aktualisieren.');}
+        {externalItem && <ExternalStayDialog item={externalItem} hotels={allHotels} onClose={()=>setExternalItem(null)} onComplete={async (result, ids) => {
+          await refreshConfirmedBooking([...ids, ...(result.affectedAthleteIds ?? [])],
+            [result.booking.hotel.id, ...(result.affectedHotelIds ?? [])]);
+          setNotice('Externe Unterkunft gespeichert.');
+          showDisposition(ids);
         }}/>}
         {splitBookingId && (()=>{
           const booking=bookingContextById.get(splitBookingId)?.booking;
@@ -2541,7 +2614,7 @@ function DetailSection({ icon, title, children }: { icon: ReactNode; title: stri
 function LegacyBedroomAssignment({booking, slot, onAssigned}: {
   booking: AssignmentGridBooking;
   slot: AssignmentSlot;
-  onAssigned: () => Promise<void>;
+  onAssigned: (booking: import('../types').RoomBooking) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [bedroom, setBedroom] = useState('');
@@ -2558,7 +2631,7 @@ function LegacyBedroomAssignment({booking, slot, onAssigned}: {
     setSaving(true);
     setError('');
     try {
-      await api.resolveLegacyBedroom(booking.bookingId, {
+      const updated = await api.resolveLegacyBedroom(booking.bookingId, {
         inventoryId: slot.inventoryId, roomNumber: slot.roomNumber, bedroomIndex: Number(bedroom),
         expected: {
           checkInDate: booking.checkInDate ?? null, checkOutDate: booking.checkOutDate ?? null,
@@ -2568,7 +2641,7 @@ function LegacyBedroomAssignment({booking, slot, onAssigned}: {
         },
       });
       setSaved(true);
-      try { await onAssigned(); }
+      try { await onAssigned(updated); }
       catch { setError('Schlafraum gespeichert. Bitte Ansicht neu laden.'); }
     } catch (error) {
       setError(extractErrorMessage(error, 'Der Schlafraum konnte nicht zugeordnet werden.'));
@@ -2624,7 +2697,7 @@ function DetailPanel({
   hotels: AssignmentGridHotel[];
   onUnassignBooking: (bookingId: string) => void;
   onUnassignOccupant: (bookingId: string, athleteId: string) => void;
-  onBedroomAssigned: () => Promise<void>;
+  onBedroomAssigned: (booking: import('../types').RoomBooking) => Promise<void>;
   onMarkBookingAsSingle: (bookingId: string, countsAsSingle: boolean) => void;
   pendingAction: PendingAssignmentAction | null;
   onAcknowledgeImportChanges: (unit: { occupants: AssignmentChangeSubject[] }) => void;

@@ -53,6 +53,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             g.audit_snapshot = existing.to_dict()
         data = data_override if data_override is not None else (request.get_json(silent=True) or {})
         if request.method == 'DELETE':
+            scope = {'hotelId': str(existing.hotel_id), 'athleteIds': [str(o.athlete_id) for o in existing.occupants]}
             db.session.delete(membership)
             db.session.flush()
             remaining = event_query(RoomBookingOccupant).filter_by(room_booking_id=existing.id).count()
@@ -61,7 +62,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             _acknowledge_import_changes([person.id])
             db.session.flush()
             result = {'success': True, 'bookingId': str(booking_id), 'personId': str(person.id),
-                      'booking': None, 'accommodationCoverage': coverage_for(person)}
+                      'booking': None, 'accommodationCoverage': coverage_for(person), **scope}
             if commit:
                 db.session.commit()
             return jsonify(result)
@@ -248,6 +249,7 @@ def add_shared_segment():
         external = bool(hotel and hotel.accommodation_type == 'EXTERNAL')
         if data.get('previewToken') and not external:
             raise SplitError('STALE_EXTERNAL_STAY', 'Externe Unterkunft hat sich geändert. Bitte Vorschau erneut prüfen.', 409)
+        replaced = []
         if external:
             _require(not data.get('joinBookingId'), 'INVALID_JOIN', 'Externe Aufenthalte als neue Zuweisung anlegen.')
             if not data.get('previewToken'):
@@ -259,7 +261,8 @@ def add_shared_segment():
             if data['previewToken'] != plan['previewToken']:
                 raise SplitError('STALE_EXTERNAL_STAY', 'Aufenthalt hat sich geändert. Bitte Vorschau erneut prüfen.', 409)
             if plan['replacedBookings']:
-                g.audit_snapshot = {'replacedBookings':[event_get(RoomBooking, int(row['bookingId'])).to_dict() for row in plan['replacedBookings']]}
+                replaced = [event_get(RoomBooking, int(row['bookingId'])).to_dict() for row in plan['replacedBookings']]
+                g.audit_snapshot = {'replacedBookings': replaced}
                 release_standard_period(plan)
         interval = {key: data.get(key) for key in ('checkInDate', 'checkOutDate')}
         # Exact frozen selection, no implicit intersection or replacement.
@@ -293,6 +296,9 @@ def add_shared_segment():
         db.session.expire(booking, ['occupants'])
         result = {'success': True, 'booking': booking.to_dict(),
                   'people': [{'personId': str(person.id), 'accommodationCoverage': coverage_for(person)} for person in people]}
+        if replaced:
+            result['affectedHotelIds'] = sorted({row['hotel']['id'] for row in replaced})
+            result['affectedAthleteIds'] = sorted({occ['athlete']['id'] for row in replaced for occ in row['occupants']})
         db.session.commit()
         return jsonify(result), 201
     except SplitError as error:
