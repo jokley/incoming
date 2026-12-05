@@ -10,6 +10,12 @@ def lock_accommodation_writes():
         db.session.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 701027001})
 
 
+def lock_accommodation_reads():
+    # Keep a targeted projection consistent across its SQL statements.
+    if db.session.get_bind().dialect.name == 'postgresql':
+        db.session.execute(text('SELECT pg_advisory_xact_lock_shared(:key)'), {'key': 701027001})
+
+
 def physical_room_usage(bookings):
     """Coalesce non-overlapping uses of a named room; retain conflicts conservatively.
 

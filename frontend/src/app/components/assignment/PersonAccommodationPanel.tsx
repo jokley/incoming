@@ -1,3 +1,4 @@
+import { competitionMembershipList } from '../../services/competitionPresentation';
 import { requiresAccommodation } from '../../services/accommodationRequirement.ts';
 import { FisDeviationBadge } from '../AccommodationRequirementField';
 import { AccommodationRateField } from '../AccommodationRate';
@@ -11,7 +12,7 @@ import { accommodationView } from '../../services/segmentWorkflow';
 
 const dateLabel=(value:string|null)=>value ? value.slice(5).split('-').reverse().join('.') : '—';
 
-export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposition,onSplit,canSplit,onExternal}:{people:RoomBookingUnitOccupant[];canEdit:boolean;onChanged:(personId:string)=>Promise<void>;onShowDisposition?:(personId:string,interval:AccommodationInterval)=>void;onSplit?:(bookingId:string)=>void;canSplit?:(bookingId:string)=>boolean;onExternal?:(people:RoomBookingUnitOccupant[])=>void}) {
+export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposition,onSplit,canSplit,onExternal}:{people:RoomBookingUnitOccupant[];canEdit:boolean;onChanged:(personId:string, scope?:{hotelId:string;athleteIds:string[]})=>Promise<void>;onShowDisposition?:(personId:string,interval:AccommodationInterval)=>void;onSplit?:(bookingId:string)=>void;canSplit?:(bookingId:string)=>boolean;onExternal?:(people:RoomBookingUnitOccupant[])=>void}) {
   const [busy,setBusy]=useState(false),[error,setError]=useState('');
   const [current,setCurrent]=useState<Record<string,{source:AccommodationCoverage;value:AccommodationCoverage}>>({});
   const coverageFor=(person:RoomBookingUnitOccupant)=>{
@@ -23,7 +24,8 @@ export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposi
     try {
       const result=await api.mutateAccommodationSegment(person.athleteId,'DELETE',bookingId);
       setCurrent(values=>({...values,[person.athleteId]:{source:person.accommodationCoverage!,value:result.accommodationCoverage}}));
-      await onChanged(person.athleteId);
+      await onChanged(person.athleteId, result.hotelId && result.athleteIds
+        ? {hotelId:result.hotelId,athleteIds:result.athleteIds} : undefined);
     } catch(failure) {setError(failure instanceof Error ? failure.message : 'Zuweisung fehlgeschlagen.');}
     finally {setBusy(false);}
   };
@@ -35,8 +37,10 @@ export function PersonAccommodationPanel({people,canEdit,onChanged,onShowDisposi
       const coverage=coverageFor(person);
       if(!coverage) return null;
       const view=accommodationView(coverage);
+      const competitions=competitionMembershipList(person.competitions);
       return <div key={person.athleteId} className="space-y-2 rounded-lg border border-[var(--ops-border)] p-3 text-xs">
         <div className="flex flex-wrap justify-between gap-2"><b>{person.name}</b><span>{view.label}</span></div>
+        {competitions && <p className="text-[var(--ops-text-muted)]">Bewerbe · {competitions}</p>}
         <div className="max-w-sm"><AccommodationRateField decision={person} value={person.accommodationRateCategory} disabled={!canEdit || busy} compact onChange={async accommodationRateCategory=>{
           setBusy(true);setError('');
           try {await api.updateAthlete(person.athleteId,{accommodationRateCategory});await onChanged(person.athleteId);}

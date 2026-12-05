@@ -1292,8 +1292,22 @@ def _build_partial_unit_variant(unit, occupant):
     }
 
 
-def _build_room_booking_units(accommodation_decisions=None, *, open_accommodation=None):
-    athletes = event_query(Athlete).order_by(
+def _planning_competitions(athlete):
+    return [{'id': str(item.id), 'name': item.name, 'displayName': item.display_name}
+            for item in athlete.competitions]
+
+
+def _build_room_booking_units(accommodation_decisions=None, *, open_accommodation=None, athlete_ids=None, hotel_ids=(), forecast_people=None):
+    athletes_query = event_query(Athlete)
+    if athlete_ids is not None:
+        athletes_query = athletes_query.options(db.load_only(
+            Athlete.id, Athlete.firstname, Athlete.lastname, Athlete.nation_code, Athlete.discipline,
+            Athlete.gender, Athlete.room_type, Athlete.accommodation_requirement, Athlete.shared_with_name,
+            Athlete.operative_stay_segments,
+        ))
+    if forecast_people is not None:
+        athletes_query = athletes_query.options(db.selectinload(Athlete.competitions))
+    athletes = athletes_query.order_by(
         Athlete.nation_code,
         Athlete.discipline,
         Athlete.gender,
@@ -1302,22 +1316,11 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
         Athlete.firstname,
         Athlete.id,
     ).all()
+    if forecast_people is not None:
+        forecast_people.extend(athletes)
     if open_accommodation is not None:
         open_accommodation.extend({'personId': str(a.id), 'name': f'{a.firstname} {a.lastname}', 'nationCode': a.nation_code}
                                   for a in athletes if a.accommodation_requirement == 'UNRESOLVED')
-    if accommodation_decisions is not None:
-        from routes.athletes import fis_accommodation_decisions
-        accommodation_decisions.update(fis_accommodation_decisions(athletes))
-    bookings = event_query(RoomBooking).options(db.joinedload(RoomBooking.occupants).joinedload(RoomBookingOccupant.athlete), db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all()
-    booking_index = {}
-    athlete_booking_index = {}
-    for booking in bookings:
-        from accommodation_scope import validate_serialized_ownership
-        validate_serialized_ownership(booking)
-        booking_index[tuple(_collect_booking_athlete_ids(booking))] = booking
-        for occupant in booking.occupants or []:
-            athlete_booking_index.setdefault(occupant.athlete_id, []).append(booking)
-
     def normalized_name(value):
         return ' '.join((value or '').replace(',', ' ').strip().lower().split())
 
@@ -1348,6 +1351,7 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
             return candidates[0]
         return None
 
+    all_athletes = athletes
     athletes = [a for a in athletes if a.accommodation_requirement not in NO_BOOKABLE_DEMAND]
     athletes_by_name_and_nation = {k: [a for a in values if a.accommodation_requirement not in NO_BOOKABLE_DEMAND] for k, values in athletes_by_name_and_nation.items()}
     athletes_by_name = {k: [a for a in values if a.accommodation_requirement not in NO_BOOKABLE_DEMAND] for k, values in athletes_by_name.items()}
@@ -1363,6 +1367,37 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
             consumed_ids.add(partner.id)
         consumed_ids.add(athlete.id)
         projected_groups.append(occupants)
+
+    booking_query = event_query(RoomBooking).options(
+        db.joinedload(RoomBooking.occupants).joinedload(RoomBookingOccupant.athlete),
+        db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type))
+    if athlete_ids is not None:
+        projected_groups = [group for group in projected_groups if any(a.id in athlete_ids for a in group)]
+        projected_ids = {a.id for group in projected_groups for a in group}
+        booking_query = booking_query.filter(or_(RoomBooking.hotel_id.in_(hotel_ids),
+            RoomBooking.occupants.any(RoomBookingOccupant.athlete_id.in_(projected_ids))))
+        bookings = booking_query.all()
+        affected_people = projected_ids | {occ.athlete_id for booking in bookings for occ in booking.occupants
+                                          if booking.hotel_id in hotel_ids}
+        loaded = {a.id: a for a in event_query(Athlete).filter(Athlete.id.in_(affected_people))
+                  .options(db.selectinload(Athlete.competitions)).all()}
+        projected_groups = [[loaded[a.id] for a in group] for group in projected_groups]
+        decision_people = loaded.values()
+    else:
+        bookings = booking_query.all()
+        decision_people = all_athletes
+    if accommodation_decisions is not None:
+        from routes.athletes import fis_accommodation_decisions
+        accommodation_decisions.update(fis_accommodation_decisions(decision_people))
+    booking_index = {}
+    athlete_booking_index = {}
+    for booking in bookings:
+        from accommodation_scope import validate_serialized_ownership
+        validate_serialized_ownership(booking)
+        booking_index[tuple(_collect_booking_athlete_ids(booking))] = booking
+        for occupant in booking.occupants or []:
+            athlete_booking_index.setdefault(occupant.athlete_id, []).append(booking)
+
 
     units = []
     for unit_athletes in projected_groups:
@@ -1395,6 +1430,7 @@ def _build_room_booking_units(accommodation_decisions=None, *, open_accommodatio
                 'nationCode': athlete.nation_code,
                 'discipline': athlete.discipline,
                 'quotaDisciplines': quota_disciplines(athlete.competitions),
+                'competitions': _planning_competitions(athlete),
                 'approvedQuotaDisciplines': approved_quota_disciplines(athlete),
                 'approvedQuotaContexts': approved_quota_contexts(athlete),
                 'gender': normalize_gender(athlete.gender),
@@ -1482,13 +1518,17 @@ def _build_unit_validations(unit, hotel_sections, bookings_by_slot):
     return validations
 
 
-def _build_assignment_planning_view(validation_keys=None, assignment_interval=None):
+def _build_assignment_planning_view(validation_keys=None, assignment_interval=None, *, athlete_ids=None, hotel_ids=()):
     with _assignment_phase('assignment'):
         accommodation_decisions = {}
         open_accommodation = []
-        units, bookings = _build_room_booking_units(accommodation_decisions, open_accommodation=open_accommodation)
+        forecast_people = [] if athlete_ids is None else None
+        units, bookings = _build_room_booking_units(accommodation_decisions,
+            open_accommodation=open_accommodation if athlete_ids is None else None, athlete_ids=athlete_ids, hotel_ids=hotel_ids,
+            forecast_people=forecast_people)
     rooms_started = time.perf_counter()
-    hotels = event_query(Hotel).options(db.joinedload(Hotel.room_inventories).joinedload(HotelRoomInventory.room_type)).all()
+    hotel_query = event_query(Hotel).options(db.joinedload(Hotel.room_inventories).joinedload(HotelRoomInventory.room_type))
+    hotels = hotel_query.all() if athlete_ids is None else hotel_query.filter(Hotel.id.in_(hotel_ids)).all()
 
     all_dates = []
     for unit in units:
@@ -1505,10 +1545,12 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
     timeline_end = max(all_dates).isoformat() if all_dates else None
 
     bookings_by_hotel_room_type = {}
+    bookings_by_hotel = {}
     bookings_by_slot = {str(booking.id): booking for booking in bookings}
     for booking in bookings:
         hotel_room_type_key = (booking.hotel_id, booking.room_type_id)
         bookings_by_hotel_room_type.setdefault(hotel_room_type_key, []).append(booking)
+        bookings_by_hotel.setdefault(booking.hotel_id, []).append(booking)
 
     hotel_sections = []
     for hotel in hotels:
@@ -1517,8 +1559,9 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
             by_room_type.setdefault(inventory.room_type_id, {'roomType': inventory.room_type, 'inventories': []})
             by_room_type[inventory.room_type_id]['inventories'].append(inventory)
 
-        for booking in bookings:
-            if booking.hotel_id == hotel.id and booking.room_type and hotel.accommodation_type != 'EXTERNAL':
+        hotel_bookings = bookings_by_hotel.get(hotel.id, [])
+        for booking in hotel_bookings:
+            if booking.room_type and hotel.accommodation_type != 'EXTERNAL':
                 by_room_type.setdefault(booking.room_type_id, {'roomType': booking.room_type, 'inventories': []})
 
         slots = []
@@ -1530,7 +1573,7 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
             'hotelId': str(hotel.id),
             'hotelName': hotel.name,
             'accommodationType': hotel.accommodation_type,
-            'externalBookings': [booking.to_dict(accommodation_decisions=accommodation_decisions) for booking in bookings if booking.hotel_id == hotel.id] if hotel.accommodation_type == 'EXTERNAL' else [],
+            'externalBookings': [booking.to_dict(accommodation_decisions=accommodation_decisions) for booking in hotel_bookings] if hotel.accommodation_type == 'EXTERNAL' else [],
             'location': hotel.location,
             'region': hotel.region,
             'comment': hotel.comment,
@@ -1566,6 +1609,7 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
                                     'lastname': occ.athlete.lastname,
                                     'discipline': occ.athlete.discipline,
                                     'quotaDisciplines': quota_disciplines(occ.athlete.competitions),
+                                    'competitions': _planning_competitions(occ.athlete),
                                     'approvedQuotaDisciplines': approved_quota_disciplines(occ.athlete),
                                     'approvedQuotaContexts': approved_quota_contexts(occ.athlete),
                                     'gender': normalize_gender(occ.athlete.gender),
@@ -1618,13 +1662,19 @@ def _build_assignment_planning_view(validation_keys=None, assignment_interval=No
         else:
             unassigned_units.append(unit)
 
+    if athlete_ids is not None:
+        return {'units': {'unassigned': unassigned_units, 'assigned': assigned_units}, 'hotels': hotel_sections}
+
     from arrival_planning import project,operative_projection
-    athlete_planning=operative_projection(project())
+    with _assignment_phase('forecast'):
+        booked_ids = {occupant.athlete_id for booking in bookings for occupant in booking.occupants}
+        athlete_planning = operative_projection(project(people_override=forecast_people, booked_person_ids=booked_ids))
     provisional=set(athlete_planning['provisionalPersonIds'])
+    world_champions=set(athlete_planning['worldChampionPersonIds'])
     for unit in unassigned_units+assigned_units:
         for person in unit['occupants']:
             person['provisionalAccommodation']=person['athleteId'] in provisional
-            person['provisionalWorldChampion']=person['athleteId'] in athlete_planning['worldChampionPersonIds']
+            person['provisionalWorldChampion']=person['athleteId'] in world_champions
     return {
         'athletePlanning':athlete_planning,
         'openAccommodation': open_accommodation,
@@ -4115,9 +4165,11 @@ def get_assignment_availability():
     if not isinstance(payload, dict) or not isinstance(payload.get('needs', []), list) or not isinstance(payload.get('populationIds', []), list):
         return jsonify(error='INVALID_NEEDS', message='Offene Zeiträume prüfen.'), 400
     try:
-        planning, loaded = load_context()
+        hotel_id = int(payload['hotelId']) if payload.get('hotelId') is not None else None
+        planning, loaded = load_context(hotel_id=hotel_id)
         return _assignment_jsonify(project(planning,
-            payload.get('needs', []), set(map(str, payload.get('populationIds', []))), loaded=loaded))
+            payload.get('needs', []), set(map(str, payload.get('populationIds', []))), loaded=loaded,
+            include_fit=hotel_id is None))
     except (KeyError, ValueError, TypeError):
         return jsonify(error='INVALID_NEEDS', message='Offene Zeiträume prüfen.'), 400
 
@@ -4128,6 +4180,22 @@ def get_assignments_planning_view():
     include_validations = request.args.get('includeValidations', 'true').lower() != 'false'
     validation_keys = None if include_validations else set()
     return _assignment_jsonify(_build_assignment_planning_view(validation_keys))
+
+
+@app.route('/api/assignments/booking-state', methods=['GET'])
+def get_assignment_booking_state():
+    try:
+        athlete_ids = {int(value) for value in request.args.get('athleteIds', '').split(',') if value}
+        hotel_ids = {int(value) for value in request.args.get('hotelIds', '').split(',') if value}
+        if not athlete_ids or any(value <= 0 for value in athlete_ids | hotel_ids):
+            raise ValueError()
+    except ValueError:
+        return jsonify(error='INVALID_BOOKING_SCOPE', message='Betroffene Personen und Hotels prüfen.'), 400
+    from accommodation_mutations import lock_accommodation_reads
+    lock_accommodation_reads()
+    response = _assignment_jsonify(_build_assignment_planning_view(set(), athlete_ids=athlete_ids, hotel_ids=hotel_ids))
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.route('/api/assignments/planning-view/validations/<path:validation_key>', methods=['GET'])
@@ -4256,10 +4324,11 @@ def update_assigned_unit(booking_id):
 @_measure_assignment_logic
 def unassign_room_booking_unit(booking_id):
     booking = event_get(RoomBooking, booking_id, required=True)
+    scope = {'hotelId': str(booking.hotel_id), 'athleteIds': list(map(str, _collect_booking_athlete_ids(booking)))}
     _acknowledge_import_changes(_collect_booking_athlete_ids(booking))
     db.session.delete(booking)
     db.session.commit()
-    return _assignment_jsonify({'success': True, 'bookingId': str(booking_id)})
+    return _assignment_jsonify({'success': True, 'bookingId': str(booking_id), **scope})
 
 
 @app.route('/api/assignments/bookings/<int:booking_id>/occupants/<int:athlete_id>/unassign', methods=['POST'])
@@ -4271,6 +4340,7 @@ def unassign_room_booking_occupant(booking_id, athlete_id):
     if not membership:
         return _assignment_jsonify({'error': 'Not found', 'message': 'Occupant is not part of the booking'}), 404
 
+    scope = {'hotelId': str(booking.hotel_id), 'athleteIds': list(map(str, _collect_booking_athlete_ids(booking)))}
     _acknowledge_import_changes([athlete_id])
     db.session.delete(membership)
     db.session.flush()
@@ -4278,7 +4348,7 @@ def unassign_room_booking_occupant(booking_id, athlete_id):
     if remaining == 0:
         db.session.delete(booking)
     db.session.commit()
-    return _assignment_jsonify({'success': True, 'bookingId': str(booking_id), 'athleteId': str(athlete_id)})
+    return _assignment_jsonify({'success': True, 'bookingId': str(booking_id), 'athleteId': str(athlete_id), **scope})
 
 
 @app.route('/api/debug/routes', methods=['GET'])

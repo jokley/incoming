@@ -7,7 +7,7 @@ import type { Athlete, Hotel, RoomBooking } from '../types';
 import type { OfficialQuotaUsage } from '../services/fisRules';
 import { isEvaluatedAsSingle, singleRoomSpecialStatusLabel } from '../services/quotaEvaluation.ts';
 import { athleteWorkCategory, type WorkCategory } from '../services/workflowStatus.ts';
-import { competitionDisplayList, competitionMembershipList, previewEventGroupLabel } from '../services/competitionPresentation.ts';
+import { competitionBaseNames, competitionDisplayList, competitionSummary, competitionMembershipList, previewEventGroupLabel } from '../services/competitionPresentation.ts';
 
 export type ListKind = 'none' | 'hotels' | 'nations' | 'disciplines' | 'roles' | 'contingents';
 
@@ -27,6 +27,8 @@ export interface ListRow {
   discipline: string;
   eventGroups?: string;
   competitionNames?: string;
+  competitionLabel?: string;
+  competitionBases?: string[];
   role: string;
   stayWindow?: string;
   hotelStayNote?:string;
@@ -239,6 +241,8 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       discipline: value(competitionDisplayList(athlete.disciplines, athlete.discipline)),
       eventGroups: previewEventGroupLabel(athlete.quotaDisciplines),
       competitionNames: competitionMembershipList(athlete.competitions),
+      competitionLabel: competitionSummary(athlete.competitions),
+      competitionBases: competitionBaseNames(athlete.competitions),
       role: value(athlete.function),
       stayWindow: stayWindowDeviationText(assessment),
       hotelStayNote:stayWindowHotelNote(assessment),
@@ -275,9 +279,9 @@ export function filterListRows(rows: ListRow[], kind: ListKind, filters: ListFil
   const query = filters.search.trim().toLocaleLowerCase('de');
   return (kind==='hotels'||kind==='contingents'?segmentListRows(rows):rows).filter((row) => {
     if (filters.assignedOnly && !row.assigned) return false;
-    const selection = kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? row.discipline : kind === 'roles' ? row.role : row.contingent;
+    const selection = kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? (row.competitionLabel || '—') : kind === 'roles' ? row.role : row.contingent;
     if (filters.selection && selection !== filters.selection) return false;
-    if (filters.discipline && row.discipline !== filters.discipline) return false;
+    if (filters.discipline && !row.competitionBases?.includes(filters.discipline)) return false;
     if (filters.nation && row.nation !== filters.nation) return false;
     if (filters.role && row.role !== filters.role) return false;
     if (filters.hotel && row.hotel !== filters.hotel && !row.segments.some(segment=>segment.hotel===filters.hotel)) return false;
@@ -318,7 +322,7 @@ export function segmentListRows(rows: ListRow[]): ListRow[] {
 export function groupListRows(rows: ListRow[], kind: ListKind) {
   const groups = new Map<string, ListRow[]>();
   (kind==='hotels'||kind==='contingents'?segmentListRows(rows):rows).forEach((row) => {
-    const primary = kind === 'none' ? 'Alle Personen' : kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? row.discipline : kind === 'roles' ? row.role : row.contingent;
+    const primary = kind === 'none' ? 'Alle Personen' : kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? (row.competitionLabel || '—') : kind === 'roles' ? row.role : row.contingent;
     if (!groups.has(primary)) groups.set(primary, []);
     groups.get(primary)!.push(row);
   });

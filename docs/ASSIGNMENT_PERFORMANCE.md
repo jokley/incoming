@@ -469,3 +469,151 @@ Vor jedem Sprint bleibt die bestehende Funktionalität Referenz. Keine Informati
 wird entfernt; sie wird bei Bedarf über fachlich konsistente, revisionierte Reads
 geladen. Diese Entscheidung optimiert zuerst die beiden gemessenen Engpässe und
 stellt alle nicht belegten Frontendmaßnahmen bewusst zurück.
+
+## Buchungssprint: bestätigte Änderungen gezielt synchronisieren
+
+Der alte Ablauf wartete nach der Mutation auf Planning, Athletenliste und
+Quoten. Der Buchungspfad nutzt jetzt einen Read für betroffene Dispositionseinheiten
+und Hotels. Die Antwort der Mutation bestimmt den Bereich. Beim externen
+Ersatz gehören das bisherige Hotel und die verbleibenden Bewohner dazu.
+Die verfügbaren Zimmer und Aufenthaltsabdeckungen stammen aus derselben
+Backendprojektion wie beim vollständigen Lesen. Die Partnersuche liest
+weiterhin die benötigten Gruppierungsfelder eventweit. Vollständige Personendaten
+und Zimmer werden nur für den gewählten Bereich projiziert.
+
+Planning-Reads derselben Browserinstanz werden in Reihenfolge verarbeitet.
+Der Server hält die gezielte Projektion über die bestehende
+Unterkunftssperre konsistent. Die On-demand-Prüfung wird nach bestätigten
+Änderungen invalidiert. Die Quoten- und Personenbewertung folgt im Hintergrund.
+Bei einem Lesefehler weist die Oberfläche auf den veralteten Bereich und die
+Wiederholungsmöglichkeit hin. Eine bereits bestätigte Mutation bleibt erfolgreich.
+
+### Vergleich im isolierten PostgreSQL-Test
+
+1.500 synthetische Personen, 20 Hotels, 1.145 Stellplätze, zehn Läufe je Aktion
+nach einem Warm-up. Angaben in Millisekunden als Median / empirisches p95 / Maximum.
+Bei zehn Läufen ist das p95 nach Nearest Rank identisch mit dem Maximum.
+Der Referenzpfad ist Mutation plus Maximum der drei separat gemessenen alten
+Reads. Der neue Pfad ist Mutation plus gezielter Read. Das sind API-Zeitmaße
+ohne Browser-Rendering, HTTP-Netzlaufzeit oder konkurrierende Last.
+
+| Aktion | Mutation | Alter API-Pfad | Neuer API-Pfad |
+| --- | ---: | ---: | ---: |
+| Einzelperson zuweisen | 39 / 49 / 49 | 348 / 846 / 846 | 88 / 234 / 234 |
+| Paar zuweisen | 35 / 175 / 175 | 357 / 940 / 940 | 96 / 408 / 408 |
+| Partner hinzufügen | 31 / 67 / 67 | 327 / 468 / 468 | 92 / 201 / 201 |
+| EZ-Nutzung ändern | 12 / 14 / 14 | 332 / 473 / 473 | 72 / 214 / 214 |
+| Ausbuchen | 11 / 30 / 30 | 336 / 510 / 510 | 79 / 358 / 358 |
+| Extern buchen | 37 / 79 / 79 | 322 / 377 / 377 | 86 / 257 / 257 |
+
+Für externe Aufenthalte wurde der Testdatensatz um ein externes Hotel
+erweitert. Die Messung beginnt beim Speichern nach der verbindlichen
+Vorschauentscheidung.
+
+Beispiel Einzelzuweisung mit Antwortgrößen ohne Kompression.
+
+| Read | Median / p95 / Max in ms | SQL-Anweisungen, Median | Bytes, Median |
+| --- | ---: | ---: | ---: |
+| Planning | 303 / 599 / 599 | 15,5 | 3.220.665 |
+| Athleten | 138 / 406 / 406 | 8 | 3.876.072 |
+| Quoten und Personenstatus | 153 / 806 / 806 | 16,5 | 1.367.561 |
+| Gezielt | 48 / 190 / 190 | 9 | 5.148 |
+
+Im Chromium-Vergleich mit modellierten API-Antworten und aus dem EZ-Test
+übernommenen Antwortverzögerungen wurden je Stand zehn Betätigungen der
+EZ-Umschaltung nach Warm-up gemessen. Die sichtbare Änderung erschien nach
+660 / 765 / 765 ms auf `dev` und nach 245 / 350 / 350 ms im Sprint. Ab beobachteter
+Mutationsantwort bis zur sichtbaren Änderung waren es 328 / 342 / 342 ms
+gegenüber 71 / 163 / 163 ms. Diese Browserwerte enthalten UI-Interaktion und
+Darstellung. Serverlaufzeiten stammen aus der separaten PostgreSQL-Messung.
+
+Die dokumentierten 20 Sekunden waren unter diesen Testbedingungen nicht
+reproduzierbar. Die kritische Abhängigkeit von den vollständigen Reads wurde
+entfernt. Die Aussichten für SWR hängen an einer separaten Messung wiederholter,
+identischer Hintergrund-Reads. Für die Sichtbarkeit bestätigter Buchungen hat das
+Entkoppeln dieser Reads den direkt nachweisbaren Effekt.
+
+## Initialer Ladesprint nach PR #479
+
+Der Vergleich verwendet denselben isolierten PostgreSQL-Bestand mit 1.500
+Personen, 20 Hotels, 1.200 Zimmern und 200 Zweierbuchungen. Die schlanke
+Planning View enthält weiterhin die vollständigen Arbeitsdaten für Zimmer und
+Personen. Die Buchungsantworten aus PR #479 verwenden weiterhin die gezielte
+Projektion. Ein vollständiger Planning-Refresh nach einer Mutation bleibt aus.
+
+- Die Planning-Projektion übergibt den bereits geladenen Roster und die
+  Buchungsmitglieder an die Anreiseprognose. Der zweite Roster- und Membership-Read
+  entfällt. Hotelbuchungen werden einmal indiziert.
+- Die Warteschlange rendert zunächst 50 Einträge. Weitere Karten erscheinen beim
+  Scrollen oder über „Weitere Aufgaben anzeigen“. Suche, Filter und Zähler
+  bleiben auf dem vollständigen Bestand. Die Split-Aktionen verwenden einen
+  gemeinsamen Buchungsindex.
+- Quoten und Personenstatus starten nach dem ersten Planning-Paint. Die
+  Oberfläche verwendet eine gemeinsame Quotenauswertung für Status und Badges.
+- Ein geöffnetes Hotel erhält im normalen Modus nur seine eigenen Eignungshinweise.
+  Der explizite Synchronmodus behält den Hotelvergleich. Beim Zuweisen bleibt
+  die bestehende frische On-demand-Prüfung mit serverseitiger Validierung maßgeblich.
+
+### Vorher und nachher
+
+Chromium mit Produktionsbuild, echte API über lokalen HTTP-Proxy. Pro Stand
+ein Warm-up, zehn warme Aufrufe und drei Aufrufe mit frischem Browser-Kontext.
+Der Server und PostgreSQL blieben warm. Zeit in ms, jeweils Median / p95 /
+Maximum nach Nearest Rank. Bedienbarkeit bedeutet, dass der Benutzer nach
+dem sichtbaren Hotelraster tatsächlich die Warteschlangensuche bedienen konnte.
+Der Hintergrund gilt als vollständig, sobald die Quotenanzeige den Request
+verarbeitet hat.
+
+| Phase | `dev` | Ladesprint |
+| --- | ---: | ---: |
+| Erste sichtbare Ansicht, warm | 3.087 / 3.586 / 3.586 | 1.051 / 1.204 / 1.204 |
+| Bedienbarkeit, warm | 3.287 / 3.732 / 3.732 | 1.113 / 1.280 / 1.280 |
+| Hintergrund vollständig, warm | 3.319 / 3.766 / 3.766 | 1.481 / 1.645 / 1.645 |
+| Erste sichtbare Ansicht, kalt | 2.971 / 3.096 / 3.096 | 1.223 / 1.253 / 1.253 |
+| Bedienbarkeit, kalt | 3.241 / 3.348 / 3.348 | 1.286 / 1.344 / 1.344 |
+| Hintergrund vollständig, kalt | 3.270 / 3.377 / 3.377 | 1.687 / 1.705 / 1.705 |
+| Hotel sichtbar nach Klick, zehn Wechsel | 81 / 123 / 123 | 94 / 161 / 161 |
+| Eignungshinweise nach Hotelklick und gesetztem Suchfilter | 491 / 538 / 538 | 438 / 505 / 505 |
+
+Warme Läufe, Werte aus den Client- und Server-Timing-Headern. Die Phasen
+überlappen. Das Lesen des HTTP-Bodys am lokalen Proxy ist kein WAN-Benchmark.
+
+| Phase | `dev` | Ladesprint |
+| --- | ---: | ---: |
+| Planning, Server gesamt | 909 / 1.380 / 1.380 | 418 / 498 / 498 |
+| Planning, SQL-Zeit | 375 / 586 / 586 | 52 / 157 / 157 |
+| Planning, Dispositionseinheiten | 515 / 815 / 815 | 302 / 374 / 374 |
+| Planning, Zimmerprojektion | 31 / 186 / 186 | 20 / 146 / 146 |
+| Planning, Serialisierung | 29 / 46 / 46 | 26 / 35 / 35 |
+| Planning, Header | 934 / 1.393 / 1.393 | 441 / 510 / 510 |
+| Planning, Body lesen | 32 / 54 / 54 | 21 / 60 / 60 |
+| Planning, JSON-Parsing | 10 / 15 / 15 | 12 / 15 / 15 |
+| Quoten, Server gesamt | 877 / 1.304 / 1.304 | 415 / 444 / 444 |
+| Planning, SQL-Anweisungen | 17 | 12 |
+| Quoten, SQL-Anweisungen | 18 | 18 |
+| Planning, Bytes | 3.940.660 | 3.940.660 |
+| Quoten, Bytes | 2.312.517 | 2.312.517 |
+| Eignungshinweise nach Hotelklick, Bytes | 189.885 | 9.355 |
+| DOM-Knoten nach Planning | 30.743 | 2.148 |
+
+Die getrennte Entwicklungsbuild-Messung mit React Profiler zeigte für die
+Warteschlange 1.074 → 121 ms mediane Renderzeit im Planning-Messfenster.
+Die Hotelübersicht lag in beiden Fällen im zweistelligen Millisekundenbereich
+(24 → 31 ms). Der Hauptgewinn beim Öffnen entsteht aus weniger Karten und
+weniger Konkurrenz durch den Quotenread.
+
+Die erste Anzeige verfehlt das Ein-Sekunden-Ziel im warmen Median knapp.
+Die 3,94-MB-Planning-Antwort bleibt der nächste zu messende Kandidat für
+langsamere Netzverbindungen. Separat geladene Hoteldetails brauchen einen
+anderen Vertrag für aggregierte Kapazitäten und Buchungskontext. Bei unter
+161 ms bis zur sichtbaren Detailansicht im Test wurde das zurückgestellt.
+SWR bringt für den ersten Abruf keinen belegten Gewinn. Eine vollständige
+Virtualisierung sollte erst erneut geprüft werden, wenn langes Scrollen
+die DOM-Kosten nachweislich wieder zum Engpass macht.
+
+Der Antwortvergleich über dieselbe Datenbank bestätigt identische Planning-,
+Quoten- und Booking-State-JSON-Daten. Zehn alternierende HTTP-Aufrufe des
+Booking-State-Reads ergaben 89 / 221 / 221 ms auf `dev` und 97 / 210 / 210 ms
+im Ladesprint bei jeweils 12 SQL-Anweisungen und 46.237 Byte. Die
+Mutationsendpunkte und der kritische Pfad nach der Buchung wurden durch diesen
+Sprint fachlich unverändert gelassen.

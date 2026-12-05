@@ -1,3 +1,4 @@
+import { competitionMembershipList, type CompetitionMembership } from '../../services/competitionPresentation';
 import {PersonStatusIcons} from './PersonDispositionStatus';
 import { assignmentPersonContext } from '../../services/assignmentPresentation';
 import type { ReactNode } from 'react';
@@ -12,6 +13,7 @@ export type OccupantCardPerson = {
   nationCode?: string | null;
   gender?: string | null;
   quotaDisciplines?: string[];
+  competitions?: CompetitionMembership[];
   function?: string | null;
   arrivalDate?: string | null;
   departureDate?: string | null;
@@ -42,7 +44,7 @@ export function OccupantCard({ person, status, fallbackArrival, fallbackDepartur
     <div className={`ops-occupant-card__content ${layout === 'horizontal' ? 'ops-occupant-card__content--horizontal' : ''}`}>
       <strong className="ops-occupant-card__name text-xs text-[var(--ops-text)]">{name} <PersonStatusIcons personId={person.athleteId} interactive={statusActions}/></strong>
       <span className="ops-occupant-card__details">
-        <span className="ops-occupant-card__context break-words text-[10px] font-medium text-[var(--ops-text-muted)]">{context}</span>
+        <span title={competitionMembershipList(person.competitions) || undefined} className="ops-occupant-card__context break-words text-[10px] font-medium text-[var(--ops-text-muted)]">{context}</span>
         <span className="ops-occupant-card__stay whitespace-nowrap font-mono text-[10px] font-semibold text-[var(--ops-text-subtle)]">{shortDate(arrival)} → {shortDate(departure)}</span>
       </span>
       <span className="ops-occupant-card__status"><AssignmentStatusChip status={status} /></span>

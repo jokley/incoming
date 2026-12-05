@@ -45,6 +45,8 @@ def test_external_replaces_standard_atomically_and_preserves_shared_partner(stat
     response=client.post('/api/assignments/segments',json=preview.json)
     assert response.status_code==201,response.json
     assert {o['athlete']['id'] for o in response.json['booking']['occupants']}==set(map(str,ids))
+    assert response.json['affectedHotelIds'] == [str(standard.id)]
+    assert set(response.json['affectedAthleteIds']) == {str(person.id) for person in people[:2]}
     for index,person in enumerate(people[:2]):
         coverage=coverage_for(person)
         assert coverage['coverageStatus']=='FULLY_ASSIGNED'
