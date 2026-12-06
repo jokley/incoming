@@ -320,12 +320,21 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 'values': {field: person.get(field) for field in fields}}
 
     def person_conflict(target, incoming, prior_version, prior_source, version, source, fields):
+        if 'function' in fields and {'arrivalDate', 'departureDate'}.intersection(fields):
+            next_action = ('Official-Funktion und Aufenthaltsdaten getrennt mit der Nation klären. '
+                           'Die Funktion ist für die Quotenberechnung relevant. '
+                           'Korrigierte Teilmeldungen erneut gemeinsam prüfen.')
+        elif 'function' in fields:
+            next_action = ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. '
+                           'Korrigierte Teilmeldung erneut prüfen.')
+        else:
+            next_action = ('Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. '
+                           'Keine automatische Übernahme.')
         return {'personKey': target['matchKey'], 'personName': f"{target['firstname']} {target['lastname']}",
                 'fields': fields, 'sourceRows': target['sourceRows'] + incoming['sourceRows'],
                 'sources': [conflict_source(prior_version, prior_source, target, fields),
                             conflict_source(version, source, incoming, fields)],
-                'nextAction': ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. Korrigierte Teilmeldung erneut prüfen.'
-                               if 'function' in fields else 'Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. Keine automatische Übernahme.')}
+                'nextAction': next_action}
 
     def comparable(person, field):
         return normalize_gender(person.get(field)) if field=='gender' else normalize_string(str(person.get(field) or ''))

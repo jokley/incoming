@@ -726,3 +726,23 @@ def test_shared_official_function_and_stay_are_reviewed_separately(owner):
     assert blocked.json['error'] in {'STALE_PREVIEW', 'OFFICIAL_FIELD_REVIEW_BLOCKED'}
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 2
     assert saved.arrival_date.isoformat() == '2027-03-06'
+
+
+def test_joint_official_role_and_arrival_outside_review_eligibility_explain_both_fields(owner):
+    sb, fs = rows('SB'), shared_fs()
+    for row in sb + fs:
+        row['Nationcode'] = 'NZL'
+    sb[0].update(Function='NSA Team Coach', Arrival_date='02.03.2027', Fiscode=None)
+    fs[0].update(Function='NSA Medical', Arrival_date='06.03.2027', Fiscode=None)
+    upload(owner, 'SB', sb)
+    response = compose(upload(owner, 'FS', fs), owner)
+
+    assert response.status_code == 409, response.json
+    assert response.json['error'] == 'IMPORT_SHARED_PERSON_CONFLICT'
+    details = response.json['details']
+    assert {'function', 'arrivalDate'} <= set(details['fields'])
+    sources = {source['family']: source['values'] for source in details['sources']}
+    assert sources['Snowboard'] == {'function': 'NSA Team Coach', 'arrivalDate': 'Tue, 02 Mar 2027 00:00:00 GMT'}
+    assert sources['Freestyle'] == {'function': 'NSA Medical', 'arrivalDate': 'Sat, 06 Mar 2027 00:00:00 GMT'}
+    assert 'getrennt' in details['nextAction']
+    assert Athlete.query.count() == 0
