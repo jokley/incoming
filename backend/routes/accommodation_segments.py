@@ -53,6 +53,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             g.audit_snapshot = existing.to_dict()
         data = data_override if data_override is not None else (request.get_json(silent=True) or {})
         if request.method == 'DELETE':
+            scope = {'hotelId': str(existing.hotel_id), 'athleteIds': [str(o.athlete_id) for o in existing.occupants]}
             db.session.delete(membership)
             db.session.flush()
             remaining = event_query(RoomBookingOccupant).filter_by(room_booking_id=existing.id).count()
@@ -61,7 +62,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             _acknowledge_import_changes([person.id])
             db.session.flush()
             result = {'success': True, 'bookingId': str(booking_id), 'personId': str(person.id),
-                      'booking': None, 'accommodationCoverage': coverage_for(person)}
+                      'booking': None, 'accommodationCoverage': coverage_for(person), **scope}
             if commit:
                 db.session.commit()
             return jsonify(result)
@@ -88,7 +89,8 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
         if release_single_use:
             _require(target and target.is_double_room and len(target.occupants) == 1 and target.effective_counts_as_single,
                      'SINGLE_USE_CHANGED', 'Die EZ-Nutzung oder Zimmerbelegung hat sich geändert. Bitte erneut prüfen.')
-        from assignment_availability import is_standard_multibed_room, shared_room_use, standard_join_period
+        from assignment_availability import (is_standard_multibed_room, shared_room_use, standard_join_period,
+            multibed_use_allowed, MULTIBED_USE_MISMATCH)
         people = [person, *additional_people]
         shared_use = all(shared_room_use(
             (operative_stay_segment(member, start, end) or {}).get('roomType', member.room_type),
@@ -144,8 +146,8 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             payload_data['athleteIds'].extend(str(o.athlete_id) for o in target.occupants)
         room_type = target.room_type if target else db.session.get(RoomType, int(payload_data['roomTypeId'])) if payload_data['roomTypeId'] else None
         if room_type and not existing and is_standard_multibed_room(room_type.max_persons, room_type.name, room_type.apartment_layout):
-            _require(shared_use and not payload_data.get('countsAsSingle'), 'ROOM_USE_MISMATCH',
-                     'Mehrbettzimmer für gemeinsame Nutzung wählen oder die Einzelnutzung separat zuweisen.')
+            _require(not target or multibed_use_allowed(room_type.max_persons, len(people),
+                shared_use=shared_use, counts_as_single=False), 'ROOM_USE_MISMATCH', MULTIBED_USE_MISMATCH)
         payload, _, error = _validate_booking_payload(payload_data,
             existing_booking=target or (existing if not shared else None),
             person_booking_exclusion_id=existing.id if existing else None,
@@ -248,6 +250,7 @@ def add_shared_segment():
         external = bool(hotel and hotel.accommodation_type == 'EXTERNAL')
         if data.get('previewToken') and not external:
             raise SplitError('STALE_EXTERNAL_STAY', 'Externe Unterkunft hat sich geändert. Bitte Vorschau erneut prüfen.', 409)
+        replaced = []
         if external:
             _require(not data.get('joinBookingId'), 'INVALID_JOIN', 'Externe Aufenthalte als neue Zuweisung anlegen.')
             if not data.get('previewToken'):
@@ -259,7 +262,8 @@ def add_shared_segment():
             if data['previewToken'] != plan['previewToken']:
                 raise SplitError('STALE_EXTERNAL_STAY', 'Aufenthalt hat sich geändert. Bitte Vorschau erneut prüfen.', 409)
             if plan['replacedBookings']:
-                g.audit_snapshot = {'replacedBookings':[event_get(RoomBooking, int(row['bookingId'])).to_dict() for row in plan['replacedBookings']]}
+                replaced = [event_get(RoomBooking, int(row['bookingId'])).to_dict() for row in plan['replacedBookings']]
+                g.audit_snapshot = {'replacedBookings': replaced}
                 release_standard_period(plan)
         interval = {key: data.get(key) for key in ('checkInDate', 'checkOutDate')}
         # Exact frozen selection, no implicit intersection or replacement.
@@ -293,6 +297,9 @@ def add_shared_segment():
         db.session.expire(booking, ['occupants'])
         result = {'success': True, 'booking': booking.to_dict(),
                   'people': [{'personId': str(person.id), 'accommodationCoverage': coverage_for(person)} for person in people]}
+        if replaced:
+            result['affectedHotelIds'] = sorted({row['hotel']['id'] for row in replaced})
+            result['affectedAthleteIds'] = sorted({occ['athlete']['id'] for row in replaced for occ in row['occupants']})
         db.session.commit()
         return jsonify(result), 201
     except SplitError as error:

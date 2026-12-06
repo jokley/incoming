@@ -152,8 +152,8 @@ export function quotaAssignmentsFromPlanning(hotels: AssignmentGridHotel[]): Quo
 }
 
 /** Reconciles quota definitions with the current disposition for every consumer. */
-export function evaluateCurrentQuotaUsage(rows: OfficialQuotaUsage[], assignments: QuotaAssignment[]): OfficialQuotaUsage[] {
-  const evaluated = new Map(evaluateAllQuotaGroups(rows, assignments).map(group => [group.key, group]));
+export function evaluateCurrentQuotaUsage(rows: OfficialQuotaUsage[], assignments: QuotaAssignment[], groups = evaluateAllQuotaGroups(rows, assignments)): OfficialQuotaUsage[] {
+  const evaluated = new Map(groups.map(group => [group.key, group]));
   return rows.map(row => {
     const group = evaluated.get(quotaUsageKey(row.nationCode, row.discipline, row.gender));
     return group ? { ...row, singleRoomsUsed: group.usedSingleRooms, requiredSingleRooms: group.usedSingleRooms,

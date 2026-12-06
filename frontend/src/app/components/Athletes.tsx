@@ -34,7 +34,7 @@ import { semanticToneClasses } from '../design-system/components/primitives';
 import { api } from '../services/api';
 import { assignmentWorkspaceHref } from '../services/auditActivity';
 import { competitionFilterGroups, competitionGroupSelected, toggleCompetitionGroup, matchesCompetitionSelection, sportAreaOptions, type CompetitionFilterGroup } from '../services/athleteCompetitionFilters';
-import { competitionDisplayList, competitionMembershipList, previewEventGroupLabel, competitionDisplayName, sportAreaValue } from '../services/competitionPresentation';
+import { competitionSearchText, competitionSummary, competitionMembershipList, previewEventGroupLabel, competitionDisplayName, sportAreaValue } from '../services/competitionPresentation';
 import { accommodationSurchargeEvidence, accommodationSurchargeLabel } from '../services/accommodationSurcharge';
 import { athleteWorkCategory, WORK_CATEGORY_LABELS } from '../services/workflowStatus';
 import { ImportConflictNotice } from './ImportConflictNotice';
@@ -452,7 +452,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
 
         <DialogSection icon={<UserRound size={18} />} title="Stammdaten (FIS)" subtitle="Synchronisiert über den FIS-Import und nicht manuell editierbar." badge={<><LockKeyhole size={13} /> Schreibgeschützt</>}>
           <FieldGrid>
-            <ReadonlyField label="Wettbewerbe" value={competitionDisplayList(athlete?.disciplines, athlete?.discipline)} />
+            <ReadonlyField label="Wettbewerbe" value={competitionMembershipList(athlete?.competitions)} />
             <ReadonlyField label="Gemeldete FIS-Aufenthalte" value={athlete?.stays?.map(stay => `${date(stay.arrivalDate)} – ${date(stay.departureDate)}${stay.discipline ? ` (${competitionDisplayName(stay.discipline)})` : ''}`).join(', ')} />
             <ReadonlyField label="FIS-ID" value={athlete?.fisCode} emptyValue="Keine FIS-ID" />
             <Box sx={{ gridColumn: '1 / -1' }}><ReadonlyField label="Bemerkung Athlet" value={athlete?.additionalItems} emptyValue="Keine FIS-Bemerkung" /></Box>
@@ -577,7 +577,7 @@ export function Athletes() {
 
   const areaCandidates = useMemo(() => athletes.filter(athlete => {
     const term = search.trim().toLocaleLowerCase('de');
-    const searchable = `${athlete.firstname} ${athlete.lastname} ${athlete.nationCode} ${athlete.disciplines?.join(' ') || athlete.discipline || ''} ${athlete.function || ''} ${personAccommodation(athlete).hotelLabel} ${personAccommodation(athlete).details} ${athlete.additionalItems || ''} ${athlete.internalNote || ''}`.toLocaleLowerCase('de');
+    const searchable = `${athlete.firstname} ${athlete.lastname} ${athlete.nationCode} ${competitionSearchText(athlete.competitions)} ${athlete.discipline || ''} ${athlete.function || ''} ${personAccommodation(athlete).hotelLabel} ${personAccommodation(athlete).details} ${athlete.additionalItems || ''} ${athlete.internalNote || ''}`.toLocaleLowerCase('de');
     const singleRoomMatches = !requestedSingleRoomStatus || (athlete.single_room_status === requestedSingleRoomStatus && (requestedSingleRoomStatus!=='PENDING_APPROVAL' || requiresAccommodation(athlete)));
     const reviewMatches = requestedReview !== 'invalid' || athleteWorkCategory(athlete) === 'conflict';
     const movementMatches = !requestedMovement || !requestedDate
@@ -659,7 +659,7 @@ export function Athletes() {
               {filtered.map(athlete => <tr key={athlete.id} tabIndex={0} onClick={() => openPerson(athlete)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') openPerson(athlete); }} className={`group cursor-pointer outline-none transition hover:bg-[var(--ops-surface-elevated)] focus:bg-[var(--ops-tone-primary-surface)] ${athlete.accommodationRequirement === 'NO_DISPO' ? 'bg-[var(--ops-surface-overlay)]' : ''}`}>
                 <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory} decision={athlete}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
                 <Cell><b>{athlete.nationCode}</b></Cell><Cell>{genderLabel(athlete.gender)}</Cell>
-                <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionMembershipList(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
+                <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span title={competitionMembershipList(athlete.competitions) || undefined} className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionSummary(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
                 <Cell>{date(athlete.arrivalDate)}</Cell><Cell>{date(athlete.departureDate)}</Cell>
                 <Cell><span className="block truncate" title={personAccommodation(athlete).details || personAccommodation(athlete).hotelLabel}>{personAccommodation(athlete).hotelLabel==='—' ? '—' : <InlineActionLink onClick={event=>{event.stopPropagation();navigate(personAccommodation(athlete).segments.length>1 ? assignmentWorkspaceHref({personId:athlete.id}) : `/hotels?hotelId=${personAccommodation(athlete).segments[0]?.hotelId || athlete.assignment?.hotelId || ''}`);}}>{personAccommodation(athlete).hotelLabel}</InlineActionLink>}</span></Cell>
                 <Cell><span title={personAccommodation(athlete).details}><InlineActionLink className="ops-table-wrap text-xs" onClick={event=>{event.stopPropagation();navigate(assignmentWorkspaceHref({personId:athlete.id}));}}>{roomTypeLabel(athlete)}</InlineActionLink></span></Cell>

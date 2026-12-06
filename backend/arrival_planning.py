@@ -167,7 +167,7 @@ def provisional_selection(people, event, entry_rows, booked):
             selectionReasons=reasons, selectionWarnings=warnings)
     return result
 
-def project(nation=None, *, people_override=None, entry_rows=None, read_context=None):
+def project(nation=None, *, people_override=None, entry_rows=None, read_context=None, booked_person_ids=None):
     owner=accommodation_event_id()
     query=event_query(Athlete).options(db.selectinload(Athlete.competitions))
     forecasts=event_query(AthleteArrivalForecast)
@@ -177,7 +177,9 @@ def project(nation=None, *, people_override=None, entry_rows=None, read_context=
     titles=defaultdict(list)
     for title in applicable_title_references(db.session.get(Event,owner),[p.fis_code for p in people if p.fis_code]):
         titles[canonical_fis_code(title.fis_code)].append(title.to_dict())
-    booked={row[0] for row in event_query(RoomBookingOccupant).with_entities(RoomBookingOccupant.athlete_id).distinct()}
+    booked = booked_person_ids
+    if booked is None:
+        booked = {row[0] for row in event_query(RoomBookingOccupant).with_entities(RoomBookingOccupant.athlete_id).distinct()}
     event=db.session.get(Event,owner)
     if entry_rows is not None:
         from imports.identity import _build_existing_athlete_maps, _find_existing_athlete

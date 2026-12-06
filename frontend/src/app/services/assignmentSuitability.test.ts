@@ -8,6 +8,9 @@ test('fit filters and sorting keep already-used independent of capacity',()=>{
  assert.equal(matchesHotelFit(fit('FIT_PARTIAL'),'fit'),false);
  assert.equal(matchesHotelFit(fit('FIT_ALL'),'fit'),true);
  assert.equal(matchesHotelFit(undefined,'all'),true);
+ assert.equal(matchesHotelFit(undefined,'fit'),false);
+ assert.equal(matchesHotelFit(fit('FIT_PARTIAL'),'partial'),true);
+ assert.equal(matchesHotelFit(fit('NO_FIT'),'partial'),false);
  assert.ok(compareHotelFit(fit('FIT_ALL'),fit('FIT_PARTIAL'))<0);
  assert.ok(compareHotelFit(fit('FIT_PARTIAL'),fit('NO_FIT'))<0);
 });

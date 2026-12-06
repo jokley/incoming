@@ -1,15 +1,15 @@
 import {PersonDispositionContext,PersonStatusIcons,PersonWorkSummary,PersonStatusDetails} from './assignment/PersonDispositionStatus';
 import {EzQuotaControl} from './assignment/EzQuotaControl';
 import {ezQuotaReason} from '../services/ezQuotaPresentation';
-import {personTaskCategories,personTaskPeople,queueRoomRequest,type PersonTaskCategory,stableRoomSlots} from '../services/assignmentPresentation';
-import { filterQueuePersonType, type QueuePersonType } from '../services/queuePersonType';
+import {personTaskCategories,personTaskPeople,summarizeFilteredPeople,queueRoomRequest,type PersonTaskCategory,stableRoomSlots} from '../services/assignmentPresentation';
+import { matchesQueuePersonType, type QueuePersonType } from '../services/queuePersonType';
 import { QuotaPersonGroups } from './assignment/QuotaPersonGroups';
 import { ExternalStayDialog, type ExternalStayTarget } from './assignment/ExternalStayDialog';
 import { periodLabel } from '../services/dispositionItems';
 import { assignmentCapacityPeak, bookingFreeCapacity } from '../services/assignmentRoomUsage';
 import {hotelFitLabel,queueDemandSummary,matchesHotelFit,compareHotelFit,type HotelFit} from '../services/assignmentSuitability';
 import { DispositionDragContext } from './assignment/DispositionDragContext';
-import { DispositionQueueCard,PlanningClarification } from './assignment/DispositionQueueCard';
+import { DispositionQueueCard } from './assignment/DispositionQueueCard';
 import { SplitAssignmentDialog } from './assignment/SplitAssignmentDialog';
 import { dispositionItems, itemContainsPeople, periodLabel as intervalLabel, type DispositionItem } from '../services/dispositionItems';
 import { PersonAccommodationPanel } from './assignment/PersonAccommodationPanel';
@@ -53,7 +53,7 @@ import type { OperationsLocationState } from '../operationsContext';
 import { usePermissions } from '../auth/AuthProvider';
 import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
-import { competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
+import { dispositionCompetitionGroup, dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
 import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
@@ -68,14 +68,15 @@ import type {
 
 type AppView = 'dispatch' | 'quotas' | 'fis-rules';
 type QueueStatus = 'pending' | 'assigned' | 'all';
+const emptyHotelFits: Record<string, HotelFit> = {};
+const emptyQueueTargets: Record<string, AssignmentValidationResult[]> = {};
 type FilterMode = 'synchronized' | 'queue';
 type RoomCategoryFilter = '' | 'ez' | 'dz';
 type AssignmentFilterCriteria = {
   search: string;
   nation: string;
-  discipline: string;
+  competition: string;
   gender: string;
-  status: QueueStatus;
   roomCategory: RoomCategoryFilter;
   importReview: boolean;
 };
@@ -127,17 +128,18 @@ export function Assignments() {
   const validationCacheRef = useRef<Record<string, AssignmentValidationResult[]>>({});
   const validationRequestsRef = useRef(new Map<string, Promise<AssignmentValidationResult[]>>());
   const validationGenerationRef = useRef(0);
-  const [athletes, setAthletes] = useState<Athlete[]>([]);
+  const planningQueue = useRef(Promise.resolve());
+  const [bookingSync, setBookingSync] = useState<'pending' | 'stale' | null>(null);
+  const bookingSyncPending = useRef(0);
+  const bookingSyncFailed = useRef(false);
   const [quotaOverview, setQuotaOverview] = useState<OfficialQuotaOverview>({rows:[],unallocatedSingleRooms:[]});
   const {rows:quotaUsage,unallocatedSingleRooms}=quotaOverview;
   const [personStatusError,setPersonStatusError]=useState<string|null>(null);
   const quotaRequest=useRef(0);
   const [personCategory,setPersonCategory]=useState<PersonTaskCategory|null>(null);
   const [statusPersonId,setStatusPersonId]=useState<string|null>(null);
-  const [statusFamily,setStatusFamily]=useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [manualQuotaValues,setManualQuotaValues]=useState<Record<string,boolean>>({});
   const [pendingAction, setPendingAction] = useState<PendingAssignmentAction | null>(null);
   const [quotaRefreshing, setQuotaRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -159,7 +161,10 @@ export function Assignments() {
   const [hotelSearch, setHotelSearch] = useState('');
   const [filterNation, setFilterNation] = useState('');
   const [filterDiscipline, setFilterDiscipline] = useState('');
+  const [filterCompetition, setFilterCompetition] = useState('');
   const [filterGender, setFilterGender] = useState('');
+  const quotaGender = view === 'quotas' ? filterGender : '';
+  const quotaDiscipline = view === 'quotas' ? filterDiscipline : '';
   const [filterPersonType, setFilterPersonType] = useState<QueuePersonType>('');
   const requestedWorkflow = routeQuery.get('workflow') || (routeQuery.get('status') === 'open' ? 'open' : '');
   const [filterStatus, setFilterStatus] = useState<QueueStatus>(requestedWorkflow === 'review' ? 'all' : 'pending');
@@ -167,8 +172,7 @@ export function Assignments() {
   const [filterImportReview, setFilterImportReview] = useState(requestedWorkflow === 'review');
   const [regionFilter, setRegionFilter] = useState('');
   const [hotelFitFilter,setHotelFitFilter]=useState('all');
-  const [queueTargets,setQueueTargets]=useState<Record<string,AssignmentValidationResult[]>>({});
-  const [hotelFits,setHotelFits]=useState<Record<string,HotelFit>>({});
+
   const [hotelOperationalFilter, setHotelOperationalFilter] = useState<OperationalHotelFilter>('all');
 
   const [dragging, setDragging] = useState<DragState | null>(null);
@@ -176,11 +180,15 @@ export function Assignments() {
   const [dragOverRoomTypeKey, setDragOverRoomTypeKey] = useState<string | null>(null);
   const [dragOverBookingId, setDragOverBookingId] = useState<string | null>(null);
 
-  const replacePlanning = (planningData: AssignmentPlanningView) => {
+  const invalidateValidations = () => {
     validationGenerationRef.current += 1;
     validationCacheRef.current = {};
     validationRequestsRef.current.clear();
     setValidationByUnit({});
+  };
+
+  const replacePlanning = (planningData: AssignmentPlanningView) => {
+    invalidateValidations();
     setPlanning(planningData);
   };
 
@@ -221,9 +229,14 @@ export function Assignments() {
     void loadInitialData();
   }, []);
 
+  const planningLoaded = planning !== null;
   useEffect(() => {
-    void loadQuotaUsage();
-  }, [filterNation, filterDiscipline, filterGender,filterPersonType,statusFamily]);
+    if (!planningLoaded) return;
+    // Give the first useful planning render a paint before starting the background read.
+    let second = 0;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => void loadQuotaUsage()); });
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
+  }, [planningLoaded, filterNation, quotaDiscipline, quotaGender, filterPersonType]);
   useEffect(()=>()=>{quotaRequest.current+=1;},[]);
 
   useEffect(() => {
@@ -235,12 +248,8 @@ export function Assignments() {
   const loadInitialData = async () => {
     try {
       setLoading(true);
-      const [planningData, athletesData] = await Promise.all([
-        api.getAssignmentPlanningView(),
-        api.getAthletes(),
-      ]);
+      const planningData = await api.getAssignmentPlanningView();
       replacePlanning(planningData);
-      setAthletes(athletesData);
       if (requestedAssignmentId) {
         const booking = planningData.hotels.flatMap(hotel => hotel.slots.flatMap(slot => slot.bookings)).find(candidate => candidate.bookingId === requestedAssignmentId);
         const unit = [...planningData.units.unassigned, ...planningData.units.assigned].find(candidate => candidate.unitId === requestedAssignmentId);
@@ -273,8 +282,11 @@ export function Assignments() {
       if (!silent) {
         setLoading(true);
       }
-      const planningData = await api.getAssignmentPlanningView();
-      replacePlanning(planningData);
+      await enqueuePlanning(async () => {
+        replacePlanning(await api.getAssignmentPlanningView());
+        bookingSyncFailed.current = false;
+        if (!bookingSyncPending.current) setBookingSync(null);
+      });
       setError(null);
     } catch (err) {
       console.error(err);
@@ -286,16 +298,68 @@ export function Assignments() {
     }
   };
 
-  const refreshOperationalState = async () => {
-    const [planningData, athletesData] = await Promise.all([
-      api.getAssignmentPlanningView(),
-      api.getAthletes(),
-      loadQuotaUsage(),
-    ]);
-    replacePlanning(planningData);
-    setAthletes(athletesData);
-    window.dispatchEvent(new CustomEvent('operations:state-changed', { detail: { source: 'disposition' } }));
+  // Reads are applied in order. A late full refresh cannot overwrite a newer booking read.
+  const enqueuePlanning = (read: () => Promise<void>) => {
+    const next = planningQueue.current.then(read);
+    planningQueue.current = next.catch(() => {});
+    return next;
   };
+
+  const announceOperationalChange = () => {
+    window.dispatchEvent(new CustomEvent('operations:state-changed', { detail: { source: 'disposition' } }));
+    void latestQuotaRead.current();
+  };
+
+  const refreshConfirmedBooking = async (athleteIds: string[], hotelIds: string[]) => {
+    invalidateValidations();
+    quotaRequest.current += 1;
+    setQuotaRefreshing(true);
+    bookingSyncPending.current += 1;
+    setBookingSync('pending');
+    try {
+      await enqueuePlanning(async () => {
+        const scope = new Set(athleteIds);
+        for (const unit of [...(planning?.units.assigned ?? []), ...(planning?.units.unassigned ?? [])]) {
+          if (unit.occupants.some(person => scope.has(person.athleteId))) {
+            for (const person of unit.occupants) scope.add(person.athleteId);
+          }
+        }
+        const snapshot = await api.getAssignmentBookingState([...scope], [...new Set(hotelIds)]);
+        for (const unit of [...snapshot.units.unassigned, ...snapshot.units.assigned]) {
+          for (const person of unit.occupants) scope.add(person.athleteId);
+        }
+        setPlanning(current => {
+          if (!current) return current;
+          const hotels = new Map(snapshot.hotels.map(hotel => [hotel.hotelId, hotel]));
+          const previous = new Map([...current.units.assigned, ...current.units.unassigned]
+            .flatMap(unit => unit.occupants.map(person => [person.athleteId, person] as const)));
+          const mergeUnits = (units: RoomBookingUnit[], changed: RoomBookingUnit[]) => [
+            ...units.filter(unit => !unit.occupants.some(person => scope.has(person.athleteId))),
+            ...changed.map(unit => ({...unit, occupants: unit.occupants.map(person => ({
+              ...person, provisionalAccommodation: previous.get(person.athleteId)?.provisionalAccommodation,
+              provisionalWorldChampion: previous.get(person.athleteId)?.provisionalWorldChampion,
+            }))})),
+          ];
+          return {...current, hotels: current.hotels.map(hotel => hotels.get(hotel.hotelId) ?? hotel),
+            units: {assigned: mergeUnits(current.units.assigned, snapshot.units.assigned),
+              unassigned: mergeUnits(current.units.unassigned, snapshot.units.unassigned)}};
+        });
+        invalidateValidations();
+      });
+    } catch (error) {
+      console.error(error);
+      bookingSyncFailed.current = true;
+    } finally {
+      bookingSyncPending.current -= 1;
+      if (!bookingSyncPending.current) {
+        setBookingSync(bookingSyncFailed.current ? 'stale' : null);
+        announceOperationalChange();
+      }
+    }
+  };
+
+  const refreshBooking = (booking: import('../types').RoomBooking) =>
+    refreshConfirmedBooking(booking.occupants.map(occupant => occupant.athlete.id), [booking.hotel.id]);
 
   const loadQuotaUsage = async () => {
     const requestId=++quotaRequest.current;
@@ -303,11 +367,10 @@ export function Assignments() {
       setQuotaRefreshing(true);
       const overview = await api.getOfficialQuotaOverview({
         includePeople:true,
-        sportFamily:statusFamily||undefined,
         personType:filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':undefined,
         nationCode: filterNation || undefined,
-        discipline: filterDiscipline || undefined,
-        gender: filterGender || undefined,
+        discipline: quotaDiscipline || undefined,
+        gender: quotaGender || undefined,
       });
       if(requestId!==quotaRequest.current)return;
       if(!overview.personSummary || !overview.personStatuses || !overview.personFilters
@@ -323,6 +386,9 @@ export function Assignments() {
     }
   };
 
+  const latestQuotaRead = useRef(loadQuotaUsage);
+  useEffect(() => { latestQuotaRead.current = loadQuotaUsage; });
+
   // Keep collection identities stable while unrelated UI state (saving, dialogs,
   // drag targets) changes. The profiler showed these short-lived arrays invalidated
   // every downstream memo on each parent render even though planning was unchanged.
@@ -332,8 +398,14 @@ export function Assignments() {
   const allUnits = useMemo(()=>allUnitsCombined.filter(unit=>!unit.isFullyAssigned),[allUnitsCombined]);
   const assignedUnits = useMemo(()=>allUnitsCombined.filter(unit=>unit.isFullyAssigned),[allUnitsCombined]);
   const allHotels = useMemo(() => planning?.hotels ?? [], [planning]);
-  const currentQuotaUsage = useMemo(() => evaluateCurrentQuotaUsage(quotaUsage, quotaAssignmentsFromPlanning(allHotels)), [allHotels, quotaUsage]);
-  const singleRoomEvaluations = useMemo(() => new Map(evaluateAllQuotaGroups(quotaUsage, quotaAssignmentsFromPlanning(allHotels)).flatMap(group => group.people.map(person => [person.personId, person] as const))), [allHotels, quotaUsage]);
+  const quotaProjection = useMemo(() => {
+    if (!quotaUsage.length) return {rows: quotaUsage, people: new Map<string, PersonQuotaEvaluation>()};
+    const assignments = quotaAssignmentsFromPlanning(allHotels);
+    const groups = evaluateAllQuotaGroups(quotaUsage, assignments);
+    return {rows: evaluateCurrentQuotaUsage(quotaUsage, assignments, groups),
+      people: new Map(groups.flatMap(group => group.people.map(person => [person.personId, person] as const)))};
+  }, [allHotels, quotaUsage]);
+  const {rows: currentQuotaUsage, people: singleRoomEvaluations} = quotaProjection;
   const openItems=useMemo(()=>dispositionItems(allUnitsCombined,allHotels,true),[allUnitsCombined,allHotels]);
   const unitById = useMemo(() => {
     const map = new Map<string, RoomBookingUnit>();
@@ -361,11 +433,40 @@ export function Assignments() {
     return map;
   }, [allHotels]);
 
+  const splitBookings = useMemo(() => {
+    const conflicting = new Set(allUnitsCombined.flatMap(unit => unit.occupants)
+      .flatMap(person => person.accommodationCoverage?.coverageStatus === 'CONFLICT'
+        ? person.accommodationCoverage.segments.map(segment => segment.bookingId) : []));
+    const byPerson = new Map<string, Array<{bookingId: string; label: string}>>();
+    for (const {booking, hotel} of bookingContextById.values()) {
+      if (!booking.checkInDate || !booking.checkOutDate || conflicting.has(booking.bookingId)
+          || Date.parse(booking.checkOutDate) - Date.parse(booking.checkInDate) <= 86400000) continue;
+      const option = {bookingId: booking.bookingId,
+        label: `${periodLabel({checkInDate: booking.checkInDate, checkOutDate: booking.checkOutDate})} · ${hotel.hotelName} · ${booking.occupants.map(p => p.name).join(' + ')}`};
+      for (const {athleteId} of booking.occupants) {
+        const entries = byPerson.get(athleteId) ?? [];
+        entries.push(option);
+        byPerson.set(athleteId, entries);
+      }
+    }
+    return byPerson;
+  }, [allUnitsCombined, bookingContextById]);
+
   const nationOptions = useMemo(
     () => Array.from(new Set([...allUnitsCombined.map((unit) => unit.nationCode),...(planning?.athletePlanning?.groups??[]).map(group=>group.nationCode)].filter(Boolean))).sort(),
     [allUnitsCombined,planning?.athletePlanning]
   );
 
+  const competitionOptions = useMemo(() => {
+    const groups = new Set<string>();
+    for (const person of [...allUnitsCombined.flatMap(unit => unit.occupants), ...(quotaOverview.personStatuses ?? [])]) {
+      for (const membership of person.competitions ?? []) {
+        const label = dispositionCompetitionGroup(membership);
+        if (label) groups.add(label);
+      }
+    }
+    return [...groups].sort((a,b) => a.localeCompare(b,'de'));
+  }, [allUnitsCombined, quotaOverview.personStatuses]);
   const disciplineOptions = useMemo(() => {
     const values = new Set<string>();
     for (const unit of allUnitsCombined) {
@@ -404,38 +505,79 @@ export function Assignments() {
   const assignmentFilters = useMemo<AssignmentFilterCriteria>(() => ({
     search: queueSearch,
     nation: filterNation,
-    discipline: filterDiscipline,
+    competition: filterCompetition,
     gender: filterGender,
-    status: filterStatus,
     roomCategory: filterRoomCategory,
     importReview: filterImportReview,
-  }), [filterDiscipline, filterGender, filterImportReview, filterNation, filterRoomCategory, filterStatus, queueSearch]);
+  }), [filterCompetition, filterGender, filterImportReview, filterNation, filterRoomCategory, queueSearch]);
 
-  const queueUnits = useMemo(
-    () => filterQueuePersonType(openItems.map(unit=>({...unit,occupants:unit.occupants.filter(person=>matchesAssignmentFilters({...unit,nationCode:person.nationCode,occupants:[person]},assignmentFilters))})).filter(unit=>unit.occupants.length>0), filterPersonType),
-    [openItems, assignmentFilters, filterPersonType],
-  );
-
-  // Matching assigned people remain part of the context for "Bereits genutzt".
-  const syncPopulation=useMemo(()=>filterQueuePersonType(allUnitsCombined.map(unit=>({...unit,occupants:unit.occupants.filter(person=>matchesAssignmentFilters({...unit,nationCode:person.nationCode,occupants:[person]},{...assignmentFilters,status:'all'}))})).filter(unit=>unit.occupants.length>0) as DispositionItem[],filterPersonType),[allUnitsCombined,assignmentFilters,filterPersonType]);
-  useEffect(()=>{
-    if(filterMode!=='synchronized' && !activeHotelId) {setHotelFits({});setQueueTargets({});return;}
-    let current=true;
-    setHotelFits({});
-    setQueueTargets({});
-    const generation=validationGenerationRef.current;
-    const timer=window.setTimeout(()=>{
-      const needs=queueUnits.filter(u=>u.canAssign && u.checkInDate && u.checkOutDate).map(u=>({key:u.unitId,athleteIds:u.occupants.map(p=>p.athleteId),checkInDate:u.checkInDate!,checkOutDate:u.checkOutDate!}));
-      void api.getAssignmentAvailability(needs,syncPopulation.flatMap(u=>u.occupants.map(p=>p.athleteId))).then(result=>{if(current && generation===validationGenerationRef.current){
-        setHotelFits(result.hotels);setQueueTargets(result.targets);
-        setValidationByUnit(current=>({...current,...result.targets}));
-        for(const need of needs) for(const key of [need.key,...need.athleteIds.map(id=>`${need.key}:athlete:${id}`)])
-          validationCacheRef.current[`${key}:${need.checkInDate}:${need.checkOutDate}`]=result.targets[key] ?? [];
-      }}).catch(()=>{if(current)setError('Hotel-Eignung konnte nicht geprüft werden.');});
-    },180);
-    return ()=>{current=false;window.clearTimeout(timer);};
-  },[filterMode,queueUnits,syncPopulation,planning,activeHotelId]);
-  const synchronizedHotels=allHotels.filter(h=>h.accommodationType!=='EXTERNAL');
+  const filteredOpenItems = useMemo(() => openItems.flatMap(unit => {
+    if (assignmentFilters.roomCategory && getUnitRoomCategory(unit) !== assignmentFilters.roomCategory) return [];
+    const occupants = unit.occupants.filter(person => matchesQueuePersonType(person, filterPersonType)
+      && (!assignmentFilters.importReview || person.hasPendingReview)
+      && matchesPersonSelection(person, person.gender, assignmentFilters));
+    if (!occupants.length) return [];
+    if (occupants.length === unit.occupants.length) return [unit];
+    return [{...unit, occupants, occupantCount: occupants.length,
+      previous: [...new Set(occupants.flatMap(person => person.accommodationCoverage?.segments.map(segment =>
+        `${periodLabel(segment)} · ${segment.hotelName ?? '—'}`) ?? []))]}];
+  }), [openItems, assignmentFilters, filterPersonType]);
+  const queueUnits = useMemo(() => filteredOpenItems.filter(unit =>
+    filterStatus === 'all' || (filterStatus === 'assigned') === unit.isFullyAssigned), [filteredOpenItems, filterStatus]);
+  const synchronized = filterMode === 'synchronized';
+  const hotelScope = synchronized ? undefined : activeHotelId ?? undefined;
+  const availabilityItems = synchronized ? filteredOpenItems : queueUnits;
+  const availabilityInput = useMemo(() => {
+    if (!planning || (!synchronized && !hotelScope)) return null;
+    return {
+      needs: availabilityItems
+        .filter(u => u.canAssign && u.checkInDate && u.checkOutDate)
+        .map(u => ({key: u.unitId, athleteIds: u.occupants.map(p => p.athleteId),
+          checkInDate: u.checkInDate!, checkOutDate: u.checkOutDate!})),
+      populationIds: synchronized ? [...new Set(allUnitsCombined.flatMap(unit => unit.occupants)
+        .filter(person => matchesQueuePersonType(person, filterPersonType) && matchesPersonSelection(person, person.gender, assignmentFilters))
+        .map(person => person.athleteId))] : [],
+      hotelScope,
+    };
+  }, [planning, synchronized, hotelScope, availabilityItems, allUnitsCombined, filterPersonType, assignmentFilters]);
+  const [availability, setAvailability] = useState<{
+    input: typeof availabilityInput; generation: number;
+    hotels: Record<string, HotelFit>; targets: Record<string, AssignmentValidationResult[]>; failed?: boolean;
+  }>();
+  const currentAvailability = availability?.input === availabilityInput && availability.generation === validationGenerationRef.current
+    ? availability : undefined;
+  const hotelFits = currentAvailability?.hotels ?? emptyHotelFits;
+  const queueTargets = currentAvailability?.targets ?? emptyQueueTargets;
+  useEffect(() => {
+    if (!availabilityInput) return;
+    let current = true;
+    const generation = validationGenerationRef.current;
+    const {needs, hotelScope, populationIds} = availabilityInput;
+    const timer = window.setTimeout(() => {
+      void api.getAssignmentAvailability(needs, populationIds, hotelScope).then(result => {
+        if (!current || generation !== validationGenerationRef.current) return;
+        setAvailability({input: availabilityInput, generation, ...result});
+        if (hotelScope) return;
+        const reusableTargets: Record<string, AssignmentValidationResult[]> = {};
+        for (const need of needs) {
+          const keys = need.athleteIds.map(id => getValidationKey(need.key, [id]));
+          if (unitById.get(need.key)?.occupants.length === need.athleteIds.length) keys.push(need.key);
+          for (const key of keys) {
+            if (!result.targets[key]) continue;
+            reusableTargets[key] = result.targets[key];
+            validationCacheRef.current[`${key}:${need.checkInDate}:${need.checkOutDate}`] = result.targets[key];
+          }
+        }
+        setValidationByUnit(previous => ({...previous, ...reusableTargets}));
+      }).catch(() => {
+        if (!current || generation !== validationGenerationRef.current) return;
+        setAvailability({input: availabilityInput, generation, hotels: {}, targets: {}, failed: true});
+        setError('Hotel-Eignung konnte nicht geprüft werden.');
+      });
+    }, 180);
+    return () => {current = false; window.clearTimeout(timer);};
+  }, [availabilityInput, unitById]);
+  const synchronizedHotels = useMemo(() => allHotels.filter(h => h.accommodationType !== 'EXTERNAL'), [allHotels]);
 
   const filteredHotels = useMemo(() => {
     const query = hotelSearch.trim().toLowerCase();
@@ -451,18 +593,28 @@ export function Assignments() {
 
   const activeHotel = filteredHotels.find((hotel) => hotel.hotelId === activeHotelId) ?? null;
 
-  const statusScope=filterNation||filterDiscipline||filterGender||filterPersonType||statusFamily
-    ?`Gefilterte Personen: ${[filterNation&&`Nation ${filterNation}`,statusFamily&&`Bereich ${sportAreaLabel(statusFamily)}`,filterDiscipline&&`Event Group ${filterDiscipline}`,filterGender&&`Quoten-Gender ${filterGender}`,filterPersonType&&`Personenart ${filterPersonType==='athletes'?'Athleten':'Officials'}`].filter(Boolean).join(' · ')}`:'Eventgesamt · Personen';
+  const scopeParts = [filterNation, filterCompetition, filterGender, filterPersonType === 'athletes' ? 'Athleten' : filterPersonType && 'Officials',
+    queueSearch.trim(), quotaDiscipline];
+  const statusScope = scopeParts.some(Boolean) ? `Gefilterte Personen · ${scopeParts.filter(Boolean).join(' · ')}` : 'Eventgesamt · Personen';
   const filters=quotaOverview.personFilters;
-  const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!personStatusError
-    &&filters?.nationCode===(filterNation||null)&&filters.discipline===(filterDiscipline||null)&&filters.gender===(filterGender||null)
-    &&filters.sportFamily===(statusFamily||null)&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
+  const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!bookingSync&&!personStatusError
+    &&filters?.nationCode===(filterNation||null)&&filters.discipline===(quotaDiscipline||null)&&filters.gender===(quotaGender||null)
+    &&filters.sportFamily===null&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
   const personStatusMap=useMemo(()=>new Map((quotaOverview.personStatuses??[]).map(person=>[person.personId,person])),[quotaOverview.personStatuses]);
-  const queueProgress={done:personStatusReady?quotaOverview.personSummary!.fullyAssigned:0,total:personStatusReady?quotaOverview.personSummary!.accommodationPeopleRequired:0,
-    percent:personStatusReady&&quotaOverview.personSummary!.accommodationPeopleRequired?Math.round(100*quotaOverview.personSummary!.fullyAssigned/quotaOverview.personSummary!.accommodationPeopleRequired):0};
+  const filteredPeople = useMemo(() => [...personStatusMap.values()].filter(person =>
+    matchesPersonSelection(person, person.personalGender, assignmentFilters)), [personStatusMap, assignmentFilters]);
+  const hasLocalPersonFilter = Boolean(filterCompetition || filterGender || queueSearch.trim());
+  const summary = useMemo(() => hasLocalPersonFilter ? summarizeFilteredPeople(filteredPeople) : quotaOverview.personSummary,
+    [hasLocalPersonFilter, filteredPeople, quotaOverview.personSummary]);
+  const queueProgress = {
+    done: personStatusReady ? summary!.fullyAssigned : 0,
+    total: personStatusReady ? summary!.accommodationPeopleRequired : 0,
+    percent: personStatusReady && summary!.accommodationPeopleRequired
+      ? Math.round(100 * summary!.fullyAssigned / summary!.accommodationPeopleRequired) : 0,
+  };
   const personStatusContext=useMemo(()=>({people:personStatusMap,ready:personStatusReady,onOpen:setStatusPersonId}),[personStatusMap,personStatusReady]);
   const selectedStatusPerson=statusPersonId?personStatusMap.get(statusPersonId):undefined;
-  const taskPeople=personCategory&&personStatusReady?personTaskPeople(quotaOverview.personStatuses!,personCategory):[];
+  const taskPeople=personCategory&&personStatusReady?personTaskPeople(filteredPeople,personCategory):[];
   const openPersonDetails=(id:string,bookingId?:string)=>{
     setStatusPersonId(null);setPersonCategory(null);
     const segment=personStatusMap.get(id)?.accommodation.segments.find(segment=>!bookingId||segment.bookingId===bookingId);
@@ -508,21 +660,16 @@ export function Assignments() {
   const selectedAssignedUnit = selectedBookingContext ? findAssignedUnitForBooking(selectedBookingContext.booking.bookingId, assignedUnits) : null;
 
   const showDisposition=(ids:string[],interval?:import('../types').AccommodationInterval)=>{
-    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterGender('');setFilterPersonType('');
+    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterCompetition('');setFilterGender('');setFilterPersonType('');
     setFilterStatus('pending');setFilterRoomCategory('');setFilterImportReview(false);setReveal({ids,interval});
   };
   useEffect(()=>{
     if(!reveal)return;
     const matches=openItems.filter(item=>itemContainsPeople(item,reveal.ids,reveal.interval));
     setHighlightedItems(matches.map(item=>item.unitId));
-    const frame=requestAnimationFrame(()=>document.getElementById(encodeURIComponent(matches[0]?.unitId ?? ''))?.scrollIntoView({behavior:'smooth',block:'center'}));
-    return ()=>cancelAnimationFrame(frame);
   },[openItems,reveal]);
   const splitComplete=async(result:import('../types').AccommodationSplitResult)=>{
-    try {await refreshOperationalState();} catch(error) {
-      setError('Teilung gespeichert. Ansicht konnte nicht aktualisiert werden. Bitte aktualisieren.');
-      setSelected(null);return;
-    }
+    await refreshConfirmedBooking(result.people.map(person => person.personId), [result.booking.hotel.id]);
     const chosen=result.people.filter(p=>p.selected);
     const interval=chosen[0]?.accommodationCoverage.openIntervals.find(p=>p.checkInDate!<=result.splitDate && result.splitDate<p.checkOutDate!);
     setNotice(`Zuweisung geteilt. ${chosen.map(p=>p.name).join(' + ')} · ${interval ? intervalLabel(interval) : ''} · Offen`);
@@ -577,7 +724,7 @@ export function Assignments() {
       setPendingAction({ kind: 'assign', unitId, athleteIds: normalizedAthleteIds, hotelId: slot.hotelId });
       setSaving(true);
       setError(null);
-      await api.addAccommodationSegments({
+      const result = await api.addAccommodationSegments({
         hotelId:slot.hotelId,roomTypeId:slot.roomTypeId,inventoryId:slot.inventoryId ?? undefined,roomNumber:slot.roomNumber || undefined,
         bedroomIndex:slot.bedroomIndex ?? undefined, confirmApartmentException:reason ? true : undefined,
         apartmentExceptionReason:reason, acceptedApartmentRules:rules,
@@ -587,7 +734,7 @@ export function Assignments() {
       setDragOverHotelId(null);
       setDragOverRoomTypeKey(null);
       setDragOverBookingId(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking(normalizedAthleteIds, [result.booking.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Zuweisung fehlgeschlagen'));
     } finally {
@@ -605,9 +752,9 @@ export function Assignments() {
       setPendingAction({ kind: 'unassign', bookingId });
       setSaving(true);
       setError(null);
-      await api.unassignRoomBookingUnit(bookingId);
+      const result = await api.unassignRoomBookingUnit(bookingId);
       setSelected(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking(result.athleteIds, [result.hotelId]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Ausbuchen fehlgeschlagen'));
     } finally {
@@ -625,8 +772,8 @@ export function Assignments() {
       setPendingAction({ kind: 'unassign', bookingId, athleteIds: [athleteId] });
       setSaving(true);
       setError(null);
-      await api.unassignRoomBookingOccupant(bookingId, athleteId);
-      await refreshOperationalState();
+      const result = await api.unassignRoomBookingOccupant(bookingId, athleteId);
+      await refreshConfirmedBooking(result.athleteIds, [result.hotelId]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Teil-Ausbuchung fehlgeschlagen'));
     } finally {
@@ -648,9 +795,8 @@ export function Assignments() {
       setPendingAction({ kind: 'single', bookingId });
       setSaving(true);
       setError(null);
-      await api.updateAssignedUnit(bookingId, { countsAsSingle });
-      setManualQuotaValues(values=>({...values,[bookingId]:countsAsSingle}));
-      await refreshOperationalState();
+      const result = await api.updateAssignedUnit(bookingId, { countsAsSingle });
+      await refreshConfirmedBooking(result.occupants.map(occ => occ.athlete.id), [result.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Quotenbewertung konnte nicht geändert werden'));
     } finally {
@@ -688,17 +834,16 @@ export function Assignments() {
       setPendingAction({ kind: 'assign', unitId, athleteIds: incomingAthleteIds, hotelId: booking.hotelId, bookingId: booking.bookingId });
       setSaving(true);
       setError(null);
-      await api.addAccommodationSegments({athleteIds:incomingAthleteIds,
+      const result = await api.addAccommodationSegments({athleteIds:incomingAthleteIds,
         hotelId:booking.hotelId,roomTypeId:booking.roomTypeId,roomNumber:booking.roomNumber ?? undefined,
         checkInDate:target.checkInDate,checkOutDate:target.checkOutDate,joinBookingId:booking.bookingId,
         ...(confirmed ? {confirmReleaseSingleUse: true} : {}),
       });
-      setManualQuotaValues(values => ({...values, [booking.bookingId]: false}));
       setDragging(null);
       setDragOverHotelId(null);
       setDragOverRoomTypeKey(null);
       setDragOverBookingId(null);
-      await refreshOperationalState();
+      await refreshConfirmedBooking([...incomingAthleteIds, ...result.booking.occupants.map(occ => occ.athlete.id)], [result.booking.hotel.id]);
     } catch (err) {
       setError(extractErrorMessage(err, 'Person konnte nicht zum Zimmer hinzugefügt werden'));
     } finally {
@@ -718,7 +863,10 @@ export function Assignments() {
     try {
       setSaving(true);
       await Promise.all(unit.occupants.filter((occ) => occ.hasPendingReview).map((occ) => api.acknowledgeAthleteRoomlistChange(occ.athleteId)));
-      await refreshOperationalState();
+      const ids = unit.occupants.map(person => person.athleteId);
+      await refreshConfirmedBooking(ids, allUnitsCombined.flatMap(item => item.occupants)
+        .filter(person => ids.includes(person.athleteId))
+        .flatMap(person => person.accommodationCoverage?.segments.map(segment => segment.hotelId) ?? []));
     } catch (err) {
       setError(extractErrorMessage(err, 'Prüfung konnte nicht gespeichert werden'));
     } finally {
@@ -740,7 +888,7 @@ export function Assignments() {
   return (
     <>
     <PersonDispositionContext.Provider value={personStatusContext}><DispositionDragContext.Provider value={{
-      onBedroomAssigned:refreshOperationalState,
+      onBedroomAssigned:refreshBooking,
       onAssignSlot:slot=>{
         if(!permissions.canManageAssignments || !focusedNeed)return;
         const validations=validationByUnit[getValidationKey(focusedNeed.unitId,focusedNeed.athleteIds)];
@@ -777,17 +925,29 @@ export function Assignments() {
           view={view}
           onViewChange={setView}
           progress={queueProgress}
-          progressReady={personStatusReady&&!quotaOverview.personSummary?.virtualGroups&&!quotaOverview.personSummary?.planningConflicts} progressScope={statusScope}
+          progressReady={personStatusReady&&!summary?.virtualGroups&&!summary?.planningConflicts} progressScope={statusScope}
           actionableQuotaCases={actionableQuotaCases}
           contextlessSingleRoomCases={unallocatedSingleRooms.length}
           officialsOverContexts={currentQuotaUsage.filter(exceedsOfficialsLimit).length}
           saving={saving}
           onRefresh={handleRefresh}
+          quotaScope={[filters?.nationCode || 'Eventgesamt', filters?.discipline, filters?.gender].filter(Boolean).join(' · ')}
           quotaRows={currentQuotaUsage}
           quotaRefreshing={quotaRefreshing}
         />
 
-        {view==='dispatch'&&<PersonWorkSummary summary={quotaOverview.personSummary} ready={personStatusReady} loading={quotaRefreshing||saving} error={personStatusError} scope={statusScope} family={statusFamily} onFamily={setStatusFamily} onCategory={category=>{setStatusPersonId(null);setPersonCategory(category);}} onRetry={()=>void loadQuotaUsage()}/>}
+        {view==='dispatch'&&<PersonWorkSummary summary={summary} ready={personStatusReady} loading={quotaRefreshing||saving} error={personStatusError} scope={statusScope} onCategory={category=>{setStatusPersonId(null);setPersonCategory(category);}} onRetry={()=>void loadQuotaUsage()}/>}
+
+        {bookingSync && <div role="status" className="mx-3 my-2 flex gap-2 text-sm">
+          {bookingSync === 'pending' ? 'Buchung gespeichert. Ansicht wird aktualisiert …' : <>
+            Buchung gespeichert. Die Zimmeransicht konnte nicht aktualisiert werden.
+            <button type="button" className="underline" onClick={() => void handleRefresh()}>Ansicht aktualisieren</button>
+          </>}
+        </div>}
+        {(quotaRefreshing || personStatusError) && view !== 'fis-rules' && <div role="status" className="mx-3 my-2 text-xs">
+          {quotaRefreshing ? 'Quoten und Personenstatus werden aktualisiert …' :
+            <>Quoten und Personenstatus sind möglicherweise veraltet. <button type="button" className="underline" onClick={() => void loadQuotaUsage()}>Erneut laden</button></>}
+        </div>}
 
         {notice && <div role="status" className="mx-3 my-2 flex justify-between gap-2 rounded-lg border border-[var(--ops-primary)] px-3 py-2 text-xs"><span>{notice}</span><button onClick={()=>setNotice('')}>Schließen</button></div>}
 
@@ -799,26 +959,20 @@ export function Assignments() {
           {view === 'dispatch' && <aside className="relative z-[1] min-h-0 border-r border-[var(--ops-assignment-sidebar-border)] bg-[var(--ops-assignment-sidebar)] shadow-[var(--ops-assignment-sidebar-shadow)]">
             <AssignmentPerformanceBoundary id="Queue">
             <QueueSidebar
-              planningClarifications={(planning?.athletePlanning?.groups??[]).filter(group=>filterPersonType!=='officials'&&(!filterNation||group.nationCode===filterNation)&&(!filterDiscipline||group.discipline===filterDiscipline||!group.editable)&&(!filterGender||group.personalGender===filterGender||!group.editable)&&!filterRoomCategory&&!filterImportReview&&(!queueSearch||`${group.nationCode} ${group.discipline??''}`.toLowerCase().includes(queueSearch.toLowerCase())))}
               units={queueUnits}
               onExternal={setExternalItem}
               onSplit={setSplitBookingId}
-              splitOptionsFor={unit=>[
-                ...Array.from(bookingContextById.values()).map(({booking,hotel})=>({bookingId:booking.bookingId,checkInDate:booking.checkInDate,checkOutDate:booking.checkOutDate,hotelName:hotel.hotelName,occupants:booking.occupants})),
-              ].filter(booking=>
-                booking.occupants.some(p=>unit.occupants.some(person=>person.athleteId===p.athleteId)) &&
-                !!booking.checkInDate && !!booking.checkOutDate &&
-                Date.parse(booking.checkOutDate)-Date.parse(booking.checkInDate)>86400000 &&
-                !allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(segment=>segment.bookingId===booking.bookingId))
-              ).map(booking=>({bookingId:booking.bookingId,label:`${periodLabel({checkInDate:booking.checkInDate!,checkOutDate:booking.checkOutDate!})} · ${booking.hotelName} · ${booking.occupants.map(p=>p.name).join(' + ')}`}))}
+              splitOptionsFor={unit => [...new Map(unit.occupants.flatMap(person =>
+                (splitBookings.get(person.athleteId) ?? []).map(option => [option.bookingId, option] as const))).values()]}
               filterMode={filterMode}
               onFilterMode={setFilterMode}
               regularUnits={regularQueueUnits}
+              demandUnits={filteredOpenItems}
               shareRequests={shareRequests}
               filterNation={filterNation}
               onFilterNation={setFilterNation}
-              filterDiscipline={filterDiscipline}
-              onFilterDiscipline={setFilterDiscipline}
+              filterCompetition={filterCompetition}
+              onFilterCompetition={setFilterCompetition}
               filterPersonType={filterPersonType}
               onFilterPersonType={setFilterPersonType}
               filterGender={filterGender}
@@ -833,7 +987,7 @@ export function Assignments() {
               search={queueSearch}
               onSearch={setQueueSearch}
               nationOptions={nationOptions}
-              disciplineOptions={disciplineOptions}
+              competitionOptions={competitionOptions}
               genderOptions={genderOptions}
               draggingUnitId={focusedNeed?.unitId || null}
               draggingAthleteIds={dragging?.athleteIds || []}
@@ -865,7 +1019,9 @@ export function Assignments() {
 
           <main className="flex min-h-0 flex-col overflow-hidden bg-[var(--ops-assignment-canvas)]">
             {view === 'dispatch' && (
-                <><div className="flex flex-wrap items-center gap-2 px-3 text-xs">{filterMode==='synchronized' && <label>Hotels: <select aria-label="Hotels" value={hotelFitFilter} onChange={e=>setHotelFitFilter(e.target.value)} className="rounded border px-2 py-1"><option value="all">Alle</option><option value="fit">Passend</option><option value="used">Bereits genutzt</option></select></label>}</div><DispatchWorkspace
+                <><div className="flex flex-wrap items-center gap-2 px-3 text-xs">{filterMode==='synchronized' && <label>Hotels: <select aria-label="Hotels" value={hotelFitFilter} onChange={e=>setHotelFitFilter(e.target.value)} className="rounded border px-2 py-1"><option value="all">Alle</option><option value="fit">Nur vollständig passend</option><option value="partial">Auch teilweise passend</option><option value="used">Bereits genutzt</option></select></label>}{synchronized && hotelFitFilter === 'fit' && <span role="status">{!currentAvailability ? 'Hotel-Eignung wird geprüft …' : currentAvailability.failed ? 'Hotel-Eignung nicht verfügbar.' :
+                    !availabilityInput?.needs.length ? 'Kein disponierbarer offener Bedarf in dieser Auswahl.' :
+                    !Object.values(hotelFits).some(fit => fit.state === 'FIT_ALL') ? 'Kein Hotel nimmt nachweislich den gesamten Bedarf auf.' : null}</span>}</div><DispatchWorkspace
                   hotels={filteredHotels}
                   singleRoomEvaluations={singleRoomEvaluations}
                   activeHotel={activeHotel}
@@ -959,7 +1115,7 @@ export function Assignments() {
           {!personStatusReady?<div role="status" className="p-4 text-sm">{personStatusError??'Personenstatus wird neu bewertet …'}</div>:statusPersonId?selectedStatusPerson?<>
             {personCategory&&<button type="button" className="m-3 text-sm text-[var(--ops-primary)]" onClick={()=>setStatusPersonId(null)}>← Zur Personenliste</button>}
             <PersonStatusDetails person={selectedStatusPerson} onDetails={()=>openPersonDetails(selectedStatusPerson.personId)} onBooking={id=>openPersonDetails(selectedStatusPerson.personId,id)} onDecision={id=>{setStatusPersonId(null);setPersonCategory(null);setDecisionId(id);}}/>
-          </>:<p className="p-4">Person ist im aktuellen Bezugsbereich nicht mehr enthalten.</p>:<div className="p-4"><p className="mb-3 text-xs text-[var(--ops-text-muted)]">{taskPeople.length} eindeutige Personen · Kategorien können sich überschneiden. Warteschlangensuche und Hotelfilter ändern diese Liste nicht.</p><ul className="space-y-2" aria-label="Betroffene Personen">{taskPeople.map(person=><li key={person.personId} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--ops-border)] p-2 text-sm"><button type="button" className="text-left font-semibold text-[var(--ops-primary)]" onClick={()=>setStatusPersonId(person.personId)}>{person.name} · {person.nationCode}</button><PersonStatusIcons personId={person.personId}/>{!person.matchesContextFilters&&<span className="w-full text-xs text-[var(--ops-warning)]">Kontextloser EZ-Fall außerhalb des Kontextfilters</span>}</li>)}</ul>{!taskPeople.length&&<p>Keine betroffenen Personen.</p>}</div>}
+          </>:<p className="p-4">Person ist im aktuellen Bezugsbereich nicht mehr enthalten.</p>:<div className="p-4"><p className="mb-3 text-xs text-[var(--ops-text-muted)]">{taskPeople.length} eindeutige Personen · Kategorien können sich überschneiden. Zimmer-, Status- und Hotelfilter ändern diese Liste nicht.</p><ul className="space-y-2" aria-label="Betroffene Personen">{taskPeople.map(person=><li key={person.personId} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--ops-border)] p-2 text-sm"><button type="button" className="text-left font-semibold text-[var(--ops-primary)]" onClick={()=>setStatusPersonId(person.personId)}>{person.name} · {person.nationCode}</button><PersonStatusIcons personId={person.personId}/>{!person.matchesContextFilters&&<span className="w-full text-xs text-[var(--ops-warning)]">Kontextloser EZ-Fall außerhalb des Kontextfilters</span>}</li>)}</ul>{!taskPeople.length&&<p>Keine betroffenen Personen.</p>}</div>}
         </AssignmentDialog>}
 
         {selected && (
@@ -968,18 +1124,20 @@ export function Assignments() {
             people={selectedUnit?.occupants ?? allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext?.booking.occupants.some(occupant=>occupant.athleteId===person.athleteId))}
             onExternal={people=>{const interval=people[0]?.accommodationCoverage?.overallInterval;if(interval)setExternalItem({occupants:people,openPeriod:interval,replaceStandard:true});}}
             canEdit={permissions.canManageAssignments} onShowDisposition={(id,interval)=>showDisposition([id],interval)}
-            onSplit={setSplitBookingId} canSplit={id=>!allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(s=>s.bookingId===id))} onChanged={async personId=>{
+            onSplit={setSplitBookingId} canSplit={id=>!allUnitsCombined.flatMap(u=>u.occupants).some(p=>p.accommodationCoverage?.coverageStatus==='CONFLICT' && p.accommodationCoverage.segments.some(s=>s.bookingId===id))} onChanged={async (personId, scope) => {
               const unit=allUnitsCombined.find(item=>item.occupants.some(person=>person.athleteId===personId));
-              await refreshOperationalState();
+              const hotels = unit?.occupants.find(person => person.athleteId === personId)?.accommodationCoverage
+                ?.segments.map(segment => segment.hotelId) ?? [];
+              await refreshConfirmedBooking(scope?.athleteIds ?? [personId], scope ? [scope.hotelId] : hotels);
               if(unit) setSelected({type:'unit',id:unit.unitId});
             }}/>
           <DetailPanel
               singleRoomEvaluations={singleRoomEvaluations}
               selectedUnit={selectedUnit}
               selectedBookingContext={selectedBookingContext}
-              onBedroomAssigned={refreshOperationalState}
+              onBedroomAssigned={refreshBooking}
               quotaReason={selectedBookingContext ? ezQuotaReason(Boolean(selectedBookingContext.booking.countsAsSingle),selectedBookingContext.booking.capacity ?? selectedBookingContext.slot.capacity,
-                allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext.booking.occupants.some(p=>p.athleteId===person.athleteId)),manualQuotaValues[selectedBookingContext.booking.bookingId]) : undefined}
+                allUnitsCombined.flatMap(unit=>unit.occupants).filter(person=>selectedBookingContext.booking.occupants.some(p=>p.athleteId===person.athleteId))) : undefined}
               selectedAssignedUnit={selectedAssignedUnit}
               hotels={allHotels}
               onUnassignBooking={handleUnassignBooking}
@@ -992,9 +1150,11 @@ export function Assignments() {
           </AssignmentDialog>
         )}
 
-        {externalItem && <ExternalStayDialog item={externalItem} hotels={allHotels} onClose={()=>setExternalItem(null)} onComplete={async ids=>{
-          try {await refreshOperationalState();setNotice('Externe Unterkunft gespeichert.');showDisposition(ids);}
-          catch {setError('Externe Unterkunft gespeichert. Ansicht konnte nicht aktualisiert werden. Bitte aktualisieren.');}
+        {externalItem && <ExternalStayDialog item={externalItem} hotels={allHotels} onClose={()=>setExternalItem(null)} onComplete={async (result, ids) => {
+          await refreshConfirmedBooking([...ids, ...(result.affectedAthleteIds ?? [])],
+            [result.booking.hotel.id, ...(result.affectedHotelIds ?? [])]);
+          setNotice('Externe Unterkunft gespeichert.');
+          showDisposition(ids);
         }}/>}
         {splitBookingId && (()=>{
           const booking=bookingContextById.get(splitBookingId)?.booking;
@@ -1043,6 +1203,7 @@ function TopBar({
   saving,
   onRefresh,
   quotaRows,
+  quotaScope,
   quotaRefreshing,
 }: {
   view: AppView;
@@ -1055,6 +1216,7 @@ function TopBar({
   saving: boolean;
   onRefresh: () => void;
   quotaRows: OfficialQuotaUsage[];
+  quotaScope: string;
   quotaRefreshing: boolean;
 }) {
   return (
@@ -1103,12 +1265,12 @@ function TopBar({
 
         {officialsOverContexts > 0 && (
           <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
-            Officials-Limit überschritten ({officialsOverContexts})
+            {quotaScope} · Officials-Limit überschritten ({officialsOverContexts})
           </div>
         )}
         {(actionableQuotaCases > 0 || contextlessSingleRoomCases > 0) && (
           <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
-            {actionableQuotaCases > 0 && `${actionableQuotaCases} Kontexte mit offener EZ-Entscheidung`}
+            {quotaScope} · {actionableQuotaCases > 0 && `${actionableQuotaCases} Kontexte mit offener EZ-Entscheidung`}
             {actionableQuotaCases > 0 && contextlessSingleRoomCases > 0 && ' · '}
             {contextlessSingleRoomCases > 0 && `${contextlessSingleRoomCases} Personen ohne EZ-Quotenkontext`}
           </div>
@@ -1220,16 +1382,16 @@ function AlertBanner({
 }
 
 function QueueSidebar({
-  planningClarifications=[],
   units,
   filterMode,
   onFilterMode,
   regularUnits,
+  demandUnits,
   shareRequests,
   filterNation,
   onFilterNation,
-  filterDiscipline,
-  onFilterDiscipline,
+  filterCompetition,
+  onFilterCompetition,
   filterPersonType,
   onFilterPersonType,
   filterGender,
@@ -1244,7 +1406,7 @@ function QueueSidebar({
   search,
   onSearch,
   nationOptions,
-  disciplineOptions,
+  competitionOptions,
   genderOptions,
   draggingUnitId,
   draggingAthleteIds,
@@ -1257,7 +1419,6 @@ function QueueSidebar({
   pendingAction,
   hotelName,highlightedItems,onSplit,splitOptionsFor,onExternal,
 }: {
-  planningClarifications?:import('../types').ArrivalPlanningRow[];
   hotelName?:string;highlightedItems:string[];
   onSplit:(bookingId:string)=>void;
   onExternal:(unit:DispositionItem)=>void;
@@ -1266,11 +1427,12 @@ function QueueSidebar({
   filterMode: FilterMode;
   onFilterMode: (value: FilterMode) => void;
   regularUnits: DispositionItem[];
+  demandUnits: DispositionItem[];
   shareRequests: Array<{ unit: DispositionItem; compatible: boolean; mixed: boolean }>;
   filterNation: string;
   onFilterNation: (value: string) => void;
-  filterDiscipline: string;
-  onFilterDiscipline: (value: string) => void;
+  filterCompetition: string;
+  onFilterCompetition: (value: string) => void;
   filterPersonType: QueuePersonType;
   onFilterPersonType: (value: QueuePersonType) => void;
   filterGender: string;
@@ -1285,7 +1447,7 @@ function QueueSidebar({
   search: string;
   onSearch: (value: string) => void;
   nationOptions: string[];
-  disciplineOptions: string[];
+  competitionOptions: string[];
   genderOptions: string[];
   draggingUnitId: string | null;
   draggingAthleteIds: string[];
@@ -1297,6 +1459,35 @@ function QueueSidebar({
   selectedUnitId: string | null;
   pendingAction: PendingAssignmentAction | null;
 }) {
+  const pageSize = 50;
+  const scrollArea = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
+  const filterKey = JSON.stringify([search, filterNation, filterCompetition, filterGender,
+    filterPersonType, filterStatus, filterRoomCategory, filterImportReview]);
+  const [renderedCards, setRenderedCards] = useState({key: filterKey, count: pageSize});
+  const cards = useMemo(() => [...shareRequests.map(({unit}) => unit), ...regularUnits],
+    [shareRequests, regularUnits]);
+  const lastHighlighted = cards.reduce((last, unit, index) =>
+    highlightedItems.includes(unit.unitId) ? index : last, -1);
+  const visibleCount = Math.max(renderedCards.key === filterKey ? renderedCards.count : pageSize, lastHighlighted + 1);
+  useEffect(() => {
+    if (!highlightedItems[0]) return;
+    const frame = requestAnimationFrame(() => document.getElementById(encodeURIComponent(highlightedItems[0]))
+      ?.scrollIntoView({behavior: 'smooth', block: 'center'}));
+    return () => cancelAnimationFrame(frame);
+  }, [highlightedItems]);
+  const showMore = () => setRenderedCards({key: filterKey, count: visibleCount + pageSize});
+  useEffect(() => {
+    if (!more.current || !scrollArea.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        setRenderedCards({key: filterKey, count: visibleCount + pageSize});
+      }
+    }, {root: scrollArea.current, rootMargin: '200px 0px'});
+    observer.observe(more.current);
+    return () => observer.disconnect();
+  }, [filterKey, visibleCount, cards.length]);
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <div className="border-b border-[var(--ops-border)] px-3 py-2.5">
@@ -1310,16 +1501,16 @@ function QueueSidebar({
         <div className="mb-2 flex items-center justify-between">
           <div>
             <div className="text-sm font-bold uppercase tracking-wide text-[var(--ops-assignment-text-strong)]">Dispo-Warteschlange</div>
-            <div className="text-xs text-[var(--ops-assignment-text-muted)]">{units.length} {filterStatus==='pending'?'namentliche Aufgaben':'Einträge'} · {planningClarifications.filter(group => group.conflict).length} Planungsklärungen{planningClarifications.some(group => !group.conflict) ? ' · Planungshinweise' : ''}</div>
+            <div className="text-xs text-[var(--ops-assignment-text-muted)]">{units.length} {filterStatus==='pending'?'namentliche Aufgaben':'Einträge'}</div>
           </div>
         </div>
 
-        {filterMode==='synchronized' && <QueueDemandSummary units={units.filter(unit=>!unit.isFullyAssigned)} context={[filterNation,filterDiscipline && disciplineDisplayName(filterDiscipline),filterGender,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
+        {filterMode==='synchronized' && <QueueDemandSummary units={demandUnits} context={[filterNation,filterCompetition,filterGender,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
         <SearchInput value={search} onChange={onSearch} placeholder="Athleten suchen..." />
 
         <div className="mt-3 grid grid-cols-3 gap-1.5">
           <DarkSelect value={filterNation} onChange={onFilterNation} options={nationOptions} placeholder="Alle Nationen" />
-          <DarkSelect value={filterDiscipline} onChange={onFilterDiscipline} options={disciplineOptions} placeholder="Alle Disziplinen" labelMap={Object.fromEntries(disciplineOptions.map(value => [value, disciplineDisplayName(value)]))} />
+          <DarkSelect value={filterCompetition} onChange={onFilterCompetition} options={competitionOptions} placeholder="Alle Bewerbe" label="Bewerb" />
           <DarkSelect value={filterGender} onChange={onFilterGender} options={genderOptions} placeholder="Alle Gender" labelMap={{ M: 'Männlich', F: 'Weiblich' }} />
         </div>
 
@@ -1350,29 +1541,10 @@ function QueueSidebar({
         )}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollArea} className="min-h-0 flex-1 overflow-y-auto">
         <div className="px-3 py-3">
           <div className="space-y-2">
-            {planningClarifications.map(group=><PlanningClarification key={group.areaId} group={group}/>)}
-            {shareRequests.map(({ unit }) => (
-                <DispositionQueueCard
-                  key={unit.unitId}
-                  unit={unit}
-                onSplit={onSplit}
-                splitOptions={splitOptionsFor(unit)}
-                onExternal={()=>onExternal(unit)}
-                  selected={selectedUnitId === unit.unitId}
-                  canEditAssignments={canEditAssignments}
-                  onSelect={() => onSelectUnit(unit.unitId)}
-                  onDragStart={onDragStart}
-                  onDragEnd={onDragEnd}
-                  onQuickAssign={onQuickAssignPair}
-                  hotelName={hotelName}
-                highlighted={highlightedItems.includes(unit.unitId)}
-                pending={pendingAction?.unitId === unit.unitId}
-                />
-              ))}
-            {regularUnits.map((unit) => (
+            {cards.slice(0, visibleCount).map(unit => (
               <DispositionQueueCard
                 key={unit.unitId}
                 unit={unit}
@@ -1390,7 +1562,10 @@ function QueueSidebar({
                 pending={pendingAction?.unitId === unit.unitId}
               />
             ))}
-            {!regularUnits.length && !shareRequests.length && !planningClarifications.length && (
+            {visibleCount < cards.length && <button type="button" ref={more}
+              className="w-full rounded-md border border-[var(--ops-border)] px-3 py-2 text-sm"
+              onClick={showMore}>Weitere Aufgaben anzeigen</button>}
+            {!regularUnits.length && !shareRequests.length && (
               <div className="rounded-2xl border border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface-elevated)] px-4 py-10 text-center text-sm text-[var(--ops-assignment-text-body)]">
                 Keine Einheiten mit den aktuellen Filtern.
               </div>
@@ -2127,6 +2302,9 @@ function HotelDetailView({
                             ? 'Loslassen, um neue Zuweisung anzulegen'
                             : draggingUnitId ? 'Für ausgewählten Zeitraum zuweisen' : 'Physisch frei'}
                         </div>
+                        {draggingUnitId && canDrop && slotValidation?.status === 'warning' && (
+                          <p className="text-xs text-[var(--ops-warning)]">{slotValidation.messages[0]}</p>
+                        )}
                         {dragOverRoomTypeKey !== roomTargetKey && (
                           <div className="mt-1 text-xs font-medium text-[var(--ops-assignment-text-muted)]">{draggingUnitId ? 'Hier ablegen oder zum Zuweisen klicken' : 'Offenen Aufenthalt hierher ziehen oder links zuweisen.'}</div>
                         )}
@@ -2541,7 +2719,7 @@ function DetailSection({ icon, title, children }: { icon: ReactNode; title: stri
 function LegacyBedroomAssignment({booking, slot, onAssigned}: {
   booking: AssignmentGridBooking;
   slot: AssignmentSlot;
-  onAssigned: () => Promise<void>;
+  onAssigned: (booking: import('../types').RoomBooking) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const [bedroom, setBedroom] = useState('');
@@ -2558,7 +2736,7 @@ function LegacyBedroomAssignment({booking, slot, onAssigned}: {
     setSaving(true);
     setError('');
     try {
-      await api.resolveLegacyBedroom(booking.bookingId, {
+      const updated = await api.resolveLegacyBedroom(booking.bookingId, {
         inventoryId: slot.inventoryId, roomNumber: slot.roomNumber, bedroomIndex: Number(bedroom),
         expected: {
           checkInDate: booking.checkInDate ?? null, checkOutDate: booking.checkOutDate ?? null,
@@ -2568,7 +2746,7 @@ function LegacyBedroomAssignment({booking, slot, onAssigned}: {
         },
       });
       setSaved(true);
-      try { await onAssigned(); }
+      try { await onAssigned(updated); }
       catch { setError('Schlafraum gespeichert. Bitte Ansicht neu laden.'); }
     } catch (error) {
       setError(extractErrorMessage(error, 'Der Schlafraum konnte nicht zugeordnet werden.'));
@@ -2624,7 +2802,7 @@ function DetailPanel({
   hotels: AssignmentGridHotel[];
   onUnassignBooking: (bookingId: string) => void;
   onUnassignOccupant: (bookingId: string, athleteId: string) => void;
-  onBedroomAssigned: () => Promise<void>;
+  onBedroomAssigned: (booking: import('../types').RoomBooking) => Promise<void>;
   onMarkBookingAsSingle: (bookingId: string, countsAsSingle: boolean) => void;
   pendingAction: PendingAssignmentAction | null;
   onAcknowledgeImportChanges: (unit: { occupants: AssignmentChangeSubject[] }) => void;
@@ -2962,16 +3140,19 @@ function DarkSelect({
   options,
   placeholder,
   labelMap,
+  label,
 }: {
   value: string;
   onChange: (value: string) => void;
   options: string[];
   placeholder: string;
   labelMap?: Record<string, string>;
+  label?: string;
 }) {
   return (
     <div className="relative">
       <select
+        aria-label={label}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         className="w-full appearance-none rounded-xl border border-[var(--ops-assignment-input-border)] bg-[var(--ops-assignment-input)] px-3 py-2 text-sm text-[var(--ops-assignment-select-text)] transition-all hover:border-[var(--ops-assignment-input-hover-border)] hover:bg-[var(--ops-assignment-input-hover)] focus:border-[var(--ops-assignment-input-focus)] focus:outline-none focus:shadow-[var(--ops-assignment-input-focus-ring)]"
@@ -3073,38 +3254,15 @@ function getUnitRoomCategory(unit: RoomBookingUnit): RoomCategoryFilter {
   return '';
 }
 
-/**
- * The single predicate for filters owned by the assignment queue. Adding a
- * future filter means extending the criteria and this function; consumers do
- * not need target-specific filter branches.
- */
-function matchesAssignmentFilters(unit: RoomBookingUnit, filters: AssignmentFilterCriteria) {
-  if (filters.status === 'pending' && unit.isFullyAssigned) return false;
-  if (filters.status === 'assigned' && !unit.isFullyAssigned) return false;
-  if (filters.nation && unit.nationCode !== filters.nation) return false;
-  if ((filters.discipline || filters.gender) && !unit.occupants.some((occupant) =>
-    matchesDisciplineAndGender(occupant, filters.discipline, filters.gender))) return false;
-  if (filters.roomCategory && getUnitRoomCategory(unit) !== filters.roomCategory) return false;
-  if (filters.importReview && !unit.occupants.some((occupant) => occupant.hasPendingReview)) return false;
-
+function matchesPersonSelection(person: {
+  nationCode: string; name: string; competitions?: Array<{id: string; name: string; displayName?: string}>;
+}, gender: string | null | undefined, filters: AssignmentFilterCriteria) {
+  if (filters.nation && person.nationCode !== filters.nation) return false;
+  if (!matchesDisciplineAndGender({gender}, '', filters.gender)) return false;
+  if (filters.competition && !person.competitions?.some(item => dispositionCompetitionGroup(item) === filters.competition)) return false;
   const query = filters.search.trim().toLowerCase();
-  if (!query) return true;
-  const haystack = `${unit.nationCode} ${unit.roomTypeLabel} ${unit.occupants
-    .map((occupant) => `${occupant.firstname} ${occupant.lastname}`)
-    .join(' ')}`.toLowerCase();
-  return haystack.includes(query);
-}
-
-function hasActiveAssignmentFilters(filters: AssignmentFilterCriteria) {
-  return Boolean(
-    filters.search.trim()
-    || filters.nation
-    || filters.discipline
-    || filters.gender
-    || filters.status !== 'all'
-    || filters.roomCategory
-    || filters.importReview,
-  );
+  return !query || `${person.name} ${person.nationCode} ${dispositionCompetitionSearchText(person.competitions)}`
+    .toLowerCase().includes(query);
 }
 
 /**
@@ -3194,6 +3352,6 @@ function extractErrorMessage(error: unknown, fallback: string) {
 }
 
 function QueueDemandSummary({units,context}:{units:DispositionItem[];context:string}) {
-  const summary=queueDemandSummary(units);
+  const summary=useMemo(() => queueDemandSummary(units), [units]);
   return <div className="mb-2 rounded border border-[var(--ops-divider)] px-2 py-1.5 text-[11px] text-[var(--ops-text-muted)]"><div className="font-semibold">{context || 'Aktuelle Auswahl'}</div><div>{summary.people} {summary.people===1 ? 'Person' : 'Personen'} offen · {summary.athletes} {summary.athletes===1 ? 'Athlet' : 'Athleten'} · {summary.officials} {summary.officials===1 ? 'Official' : 'Officials'}</div><div>EZ {summary.ez} · DZ {summary.dz}{summary.start && summary.end && <> · {periodLabel({checkInDate:summary.start,checkOutDate:summary.end})}</>}</div></div>;
 }

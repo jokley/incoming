@@ -7,7 +7,10 @@ import type {AddressInfo} from 'node:net';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 
-test('person overview drills into assigned people, refreshes after persistence, and rejects stale or failed evaluations',async t=>{
+test('person overview drills into assigned people, refreshes after persistence, and rejects stale or failed evaluations', t => checkDisposition(t));
+test('confirmed booking updates before quota refresh and survives read failure', t => checkDisposition(t, true));
+
+async function checkDisposition(t: import('node:test').TestContext, bookingSyncOnly = false) {
  const root=fileURLToPath(new URL('../',import.meta.url));
  const vite=await createServer({root,configFile:`${root}vite.config.ts`,envFile:false,base:'/',cacheDir:await mkdtemp(`${tmpdir()}/incoming-status-`),define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')},server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
  t.after(()=>vite.close());await vite.listen();
@@ -15,10 +18,12 @@ test('person overview drills into assigned people, refreshes after persistence, 
  const page=await browser.newPage({viewport:{width:1440,height:1050}});page.setDefaultTimeout(10000);page.setDefaultNavigationTimeout(30000);
  const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
  const interval={checkInDate:'2027-03-11',checkOutDate:'2027-03-23'};
- let legacyJoined=false,legacySingle=true,single=true,fail=false,delayFamily=false,readOnly=false,singleWish=false,apartmentMode=false,legacyMode=false,legacyBedroom:number|null=null,newBedroom:number|null=null;
- let releaseFamily:()=>void=()=>{};
- let familyGate=Promise.resolve();
+ let legacyJoined=false,legacySingle=true,single=true,fail=false,delayNation=false,readOnly=false,singleWish=false,apartmentMode=false,legacyMode=false,legacyBedroom:number|null=null,newBedroom:number|null=null;
+ let releaseNation:()=>void=()=>{};
+ let nationGate=Promise.resolve();
  let mutationGate=Promise.resolve();let releaseMutation:()=>void=()=>{};
+ let quotaGate=Promise.resolve();let releaseQuota:()=>void=()=>{};
+ let failBookingState=false;
  const seed=[['full','Vollständig','FULLY_ASSIGNED','MATCH','NO_SINGLE_USE','Snowboard'],['partial','Teilweise','PARTIALLY_ASSIGNED','UNKNOWN','NO_SINGLE_USE','Freestyle'],['open','Offen','UNASSIGNED','UNASSIGNED','NO_SINGLE_USE','Snowboard'],['conflict','Konflikt','CONFLICT','UNKNOWN','NO_SINGLE_USE','Snowboard'],['mismatch','Wunschabweichung','FULLY_ASSIGNED','MISMATCH','APPROVED_EXTRA','Freestyle'],['orphan','Kontextlos','FULLY_ASSIGNED','MATCH','PENDING','Snowboard']];
  const people=()=>seed.map(([id,name,coverage,wish,ez,family])=>{
   const segments=coverage==='UNASSIGNED'?[]:[{...interval,bookingId:`booking-${id}`,hotelId:'h',hotelName:'Synthetic Hotel',roomTypeId:'r',roomTypeName:'DZ',roomNumber:id,countsAsSingle:id==='orphan'?single:id==='mismatch'&&singleWish,conflictCodes:coverage==='CONFLICT'?['BOOKING_OVERLAP']:[],capacity:2,occupantCount:1,physicalUsage:'SOLE_DOUBLE',comparison:wish}];
@@ -32,7 +37,7 @@ test('person overview drills into assigned people, refreshes after persistence, 
   return {rows:[],unallocatedSingleRooms:[],personStatuses:records,personSummary:{peopleTotal:records.length,accommodationPeopleRequired:records.length,fullyAssigned:count('FULLY_ASSIGNED'),unassigned:count('UNASSIGNED'),partiallyAssigned:count('PARTIALLY_ASSIGNED'),accommodationConflicts:count('CONFLICT'),roomPreferenceMismatches:records.filter(p=>p.roomPreference.hasMismatch).length,pendingSingleRoomPeople:records.filter(p=>p.singleRoom.status==='PENDING').length,contextlessPendingSingleRoomPeople:records.filter(p=>p.singleRoom.status==='PENDING').length},personFilters:{nationCode:query.get('nationCode'),discipline:query.get('discipline'),gender:query.get('gender'),sportFamily:query.get('sportFamily'),personType:query.get('personType'),personalGender:null,contextlessPendingIncluded:true}};
  };
  const planning=()=>{
-  const occupants=people().map(p=>({athleteId:p.personId,name:p.name,firstname:p.name,lastname:'Synthetic',nationCode:p.nationCode,function:p.function,gender:p.personalGender,quotaDisciplines:p.quotaDisciplines,roomType:p.personId==='open'&&singleWish?'Single':'Double shared',accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',accommodationRateSource:'DEFAULT',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,accommodationCoverage:p.accommodation,hasPendingReview:false,importChangeTypes:[],importChangeDetails:[],single_room_status:'NONE',single_room_decision_id:p.singleRoom.storedApprovalId}));
+  const occupants=people().map(p=>({athleteId:p.personId,name:p.name,firstname:p.name,lastname:'Synthetic',nationCode:p.nationCode,function:p.function,gender:p.personalGender,quotaDisciplines:p.quotaDisciplines,competitions:p.quotaDisciplines.map(name=>({id:name,name,displayName:name})),roomType:p.personId==='open'&&singleWish?'Single':'Double shared',accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',accommodationRateSource:'DEFAULT',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,accommodationCoverage:p.accommodation,hasPendingReview:false,importChangeTypes:[],importChangeDetails:[],single_room_status:'NONE',single_room_decision_id:p.singleRoom.storedApprovalId}));
   for (const person of occupants.filter(item=>['open','full'].includes(item.athleteId))) Object.assign(person,{
     hasFisAccommodationDeviation:true, fisAccommodationDeviationReasons:['Zimmertyp'],
   });
@@ -81,10 +86,20 @@ test('person overview drills into assigned people, refreshes after persistence, 
   if(path==='/fis/official-quotas'){
    assert.equal(url.searchParams.get('includePeople'),'true');
    const payload=overview(url.searchParams);
-   if(delayFamily&&url.searchParams.get('sportFamily')==='Freestyle')await familyGate;
+   await quotaGate;
+   if(delayNation&&url.searchParams.get('nationCode')==='AUT')await nationGate;
    return route.fulfill({status:fail?503:200,json:fail?{message:'Synthetic unavailable'}:payload});
   }
-  if(req.method()==='PUT'&&path==='/assignments/bookings/booking-orphan'){writes.push(path);await mutationGate;single=JSON.parse(req.postData()!).countsAsSingle;return route.fulfill({json:{success:true}});}
+  if(path==='/assignments/booking-state'){
+   const snapshot=planning();
+   const ids=new Set(url.searchParams.get('athleteIds')?.split(','));
+   const keep=(units:typeof snapshot.units.assigned)=>units.filter(unit=>unit.occupants.some(p=>ids.has(p.athleteId)));
+   return route.fulfill({status:failBookingState?503:200,json:failBookingState?{message:'Projection unavailable'}:{
+     hotels:snapshot.hotels, units:{assigned:keep(snapshot.units.assigned),unassigned:keep(snapshot.units.unassigned)},
+   }});
+  }
+  const confirmed=(...ids:string[])=>({hotel:{id:'h'},occupants:ids.map(id=>({athlete:{id}}))});
+  if(req.method()==='PUT'&&path==='/assignments/bookings/booking-orphan'){writes.push(path);await mutationGate;single=JSON.parse(req.postData()!).countsAsSingle;return route.fulfill({json:confirmed('orphan')});}
   if(path==='/import/approvals/99')return route.fulfill({json:{importSession:{id:'s1'}}});
   if(path==='/import/sessions')return route.fulfill({json:[]});
   if(path==='/assignments/availability'){
@@ -102,35 +117,99 @@ test('person overview drills into assigned people, refreshes after persistence, 
   }
   if(req.method()==='PUT'&&path==='/assignments/bookings/legacy-booking'){
     legacySingle=req.postDataJSON().countsAsSingle;
-    return route.fulfill({json:{id:'legacy-booking',countsAsSingle:legacySingle}});
+    return route.fulfill({json:{...confirmed('full'),id:'legacy-booking',countsAsSingle:legacySingle}});
   }
   if(req.method()==='POST'&&path==='/assignments/bookings/legacy-booking/bedroom'){
     legacyBedroom=req.postDataJSON().bedroomIndex;
-    return route.fulfill({json:{id:'legacy-booking',bedroomIndex:legacyBedroom}});
+    return route.fulfill({json:{...confirmed('full'),id:'legacy-booking',bedroomIndex:legacyBedroom}});
   }
   if(req.method()==='POST'&&path==='/assignments/segments'&&legacyMode){
     const target=req.postDataJSON();
     if (target.joinBookingId==='legacy-booking') {
       legacySingle=false;
       legacyJoined=true;
-      return route.fulfill({status:201,json:{success:true,booking:{id:'legacy-booking',countsAsSingle:false},people:[]}});
+      return route.fulfill({status:201,json:{success:true,booking:{...confirmed('full','open'),id:'legacy-booking',countsAsSingle:false},people:[]}});
     }
     newBedroom=target.bedroomIndex;
-    return route.fulfill({status:201,json:{success:true,booking:{id:'new-bedroom',bedroomIndex:newBedroom},people:[]}});
+    return route.fulfill({status:201,json:{success:true,booking:{...confirmed('open'),id:'new-bedroom',bedroomIndex:newBedroom},people:[]}});
   }
   if(req.method()==='POST'&&path==='/assignments/segments')return route.fulfill({status:409,json:{message:'Synthetic stale target; no booking changed.'}});
   if(path.startsWith('/assignments/planning-view/validations/'))return route.fulfill({json:{validations:[]}});
   const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:[readOnly?'incoming-viewer':'incoming-admin'],permissions:readOnly?['data.read']:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/assignments/planning-view':planning(),'/athletes':people().map(p=>({id:p.personId,firstname:p.name,lastname:'Synthetic',nationCode:'AUT',function:p.function,gender:'M',competitions:[]}))};
   return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{message:'Unexpected synthetic request'}});
  });
+ if (bookingSyncOnly) quotaGate = new Promise<void>(resolve => { releaseQuota = resolve; });
  await page.goto(`${origin}/assignments`);
+ if (bookingSyncOnly) {
+   await page.getByText('Synthetic Hotel',{exact:true}).first().waitFor();
+   assert.equal(await page.getByPlaceholder('Athleten suchen...').isEnabled(), true);
+   assert.equal(requests.filter(path=>path==='GET /assignments/planning-view').length,1);
+   assert.ok(!requests.some(path=>path==='GET /athletes'||path==='POST /assignments/availability'));
+   releaseQuota();
+ }
  const summary=page.locator('section[aria-label="Personen Soll/Ist"]');
  await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor({timeout:30000});
+ // Race: an older filtered response must not overwrite a newer evaluation.
+ assert.equal(await summary.locator('select, input').count(),0);
+ const nationFilter=page.locator('aside select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ delayNation=true;nationGate=new Promise<void>(resolve=>{releaseNation=resolve;});
+ const oldFilterRequest=page.waitForRequest(r=>r.url().includes('nationCode=AUT'));
+ await nationFilter.selectOption('AUT');
+ await oldFilterRequest;
+ await summary.getByRole('button',{name:'Vollständig —',exact:true}).waitFor();
+ await nationFilter.selectOption('EST');
+ await summary.getByRole('button',{name:'Vollständig 1 / 1',exact:true}).waitFor();
+ releaseNation();delayNation=false;
+ await summary.getByRole('button',{name:'Vollständig 1 / 1',exact:true}).waitFor();
+ await nationFilter.selectOption('');
+ await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor();
+ if(bookingSyncOnly){
+  await summary.getByRole('button',{name:'EZ ungeklärt 1',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Kontextlos · AUT',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:/Buchung booking-orphan/}).click();
+  const bookingDialog=page.getByRole('dialog');
+  const checkbox=bookingDialog.getByLabel('Als EZ werten',{exact:true});
+  await checkbox.waitFor();
+  const initialReads=requests.length;
+  for(let i=0;i<11;i++){
+   const wasSingle=single;
+   if(i===0) quotaGate=new Promise<void>(resolve=>{releaseQuota=resolve;});
+   const start=performance.now();
+   const confirmed=page.waitForResponse(r=>r.request().method()==='PUT'&&r.url().endsWith('/booking-orphan'));
+   await checkbox.click();
+   if(wasSingle) await page.getByRole('dialog',{name:'EZ-Nutzung aufheben',exact:true})
+     .getByRole('button',{name:'EZ-Nutzung aufheben',exact:true}).click();
+   await confirmed;
+   const server=performance.now();
+   await page.waitForFunction(expected => [...document.querySelectorAll('input[type="checkbox"]')]
+     .some(input=>input.getAttribute('aria-label')==='Als EZ werten' && (input as HTMLInputElement).checked===expected),!wasSingle);
+   if(i) t.diagnostic(JSON.stringify({mutationMs:server-start,visibleMs:performance.now()-start}));
+   if(i===0){
+    await page.getByText('Quoten und Personenstatus werden aktualisiert …',{exact:true}).waitFor();
+    assert.equal(await summary.locator('button').filter({hasText:'Vollständig —'}).isDisabled(),true);
+    releaseQuota();
+   }
+   await summary.locator('button').filter({hasText:'Vollständig 3 / 6'}).waitFor();
+  }
+  assert.equal(requests.slice(initialReads).filter(path=>path==='GET /assignments/booking-state').length,11);
+  assert.ok(!requests.slice(initialReads).some(path=>path==='GET /assignments/planning-view'||path==='GET /athletes'));
+  failBookingState=true;
+  await checkbox.click();
+  await page.getByText('Buchung gespeichert. Die Zimmeransicht konnte nicht aktualisiert werden.',{exact:false}).waitFor();
+  assert.equal(single,true);
+  assert.equal(await page.getByText('Quotenanpassung fehlgeschlagen',{exact:true}).count(),0);
+  await bookingDialog.getByRole('button',{name:'Schließen',exact:true}).click();
+  failBookingState=false;
+  await page.getByRole('button',{name:'Ansicht aktualisieren',exact:true}).click();
+  await page.getByRole('button',{name:'Ansicht aktualisieren',exact:true}).waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+  return;
+ }
  // Status and nation filters browse the same people without creating demands.
  const statusFilters=page.getByText('Status',{exact:true}).locator('..');
  await statusFilters.getByRole('button',{name:'Zugewiesen',exact:true}).click();
  let cards=page.locator('[role="group"][aria-label*=" · "]');
- await page.getByText('3 Einträge · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('3 Einträge',{exact:true}).waitFor();
  assert.equal(await cards.count(),3);
  assert.ok((await cards.all()).length>0);
  for(const card of await cards.all())assert.equal(await card.getAttribute('draggable'),'false');
@@ -138,10 +217,10 @@ test('person overview drills into assigned people, refreshes after persistence, 
  await nation.selectOption('AUT');
  assert.equal(await cards.count(),2);
  await statusFilters.getByRole('button',{name:'Alle',exact:true}).click();
- await page.getByText('5 Einträge · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('5 Einträge',{exact:true}).waitFor();
  assert.equal(await cards.count(),5);
  await statusFilters.getByRole('button',{name:'Offen',exact:true}).click();
- await page.getByText('3 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('3 namentliche Aufgaben',{exact:true}).waitFor();
  assert.equal(await cards.count(),3);
  await nation.selectOption('');
  // A valid join is a hotel target even when there is no free-room target.
@@ -217,17 +296,6 @@ test('person overview drills into assigned people, refreshes after persistence, 
  assert.deepEqual(writes,['/assignments/bookings/booking-orphan']);
  assert.ok(requests.filter(r=>r==='GET /fis/official-quotas').length>=2);
  await bookingDialog.getByRole('button',{name:'Schließen',exact:true}).click();await bookingDialog.waitFor({state:'hidden'});
- // Race: an older filtered response must not overwrite a newer evaluation.
- delayFamily=true;familyGate=new Promise<void>(resolve=>{releaseFamily=resolve;});
- const oldFilterRequest=page.waitForRequest(r=>r.url().includes('sportFamily=Freestyle'));
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('Freestyle');
- await oldFilterRequest;
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('Snowboard');
- await summary.getByRole('button',{name:'Vollständig 2 / 4',exact:true}).waitFor();
- releaseFamily();delayFamily=false;
- await summary.getByRole('button',{name:'Vollständig 2 / 4',exact:true}).waitFor();
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('');
- await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor();
  fail=true;await page.getByRole('button',{name:'Aktualisieren',exact:true}).click();
  await summary.getByText('Personenstatus konnte nicht neu bewertet werden.').waitFor();
  assert.equal(await summary.getByRole('button',{name:'Vollständig —',exact:true}).isDisabled(),true);
@@ -371,7 +439,7 @@ test('person overview drills into assigned people, refreshes after persistence, 
  assert.equal(joinedPayload.confirmReleaseSingleUse,true);
  await roomOne.getByText(/DZ · 2\/2 · Voll/).waitFor();
  assert.deepEqual(errors,[]);
-});
+}
 
 test('provisional real people remain draggable and blocked selections preserve real tasks',async t=>{
  const root=fileURLToPath(new URL('../',import.meta.url));
@@ -382,23 +450,36 @@ test('provisional real people remain draggable and blocked selections preserve r
  const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
  const interval={checkInDate:'2027-03-11',checkOutDate:'2027-03-23'};
  let total:number|null=4,blocked=false;
- const people=Array.from({length:8},(_,i)=>({id:String(i+1),firstname:'Real'+i,lastname:'Athlete',name:'Real'+i+' Athlete',nationCode:'FIN',function:'Athlete',gender:'M',quotaDisciplines:['Freeski Park & Pipe'],roomType:'Double shared',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,single_room_status:'NONE',accommodationRequirement:'REQUIRED',accommodationCoverage:{overallInterval:interval,coverageStatus:'UNASSIGNED',segments:[],coveredIntervals:[],openIntervals:[interval],conflicts:[]}}));
+ const people=Array.from({length:8},(_,i)=>({id:String(i+1),firstname:'Real'+i,lastname:'Athlete',name:'Real'+i+' Athlete',nationCode:'FIN',function:'Athlete',gender:'M',quotaDisciplines:['Freeski Park & Pipe'],competitions:[] as {id:string;name:string;displayName:string}[],roomType:'Double shared',arrivalDate:interval.checkInDate,departureDate:interval.checkOutDate,single_room_status:'NONE',accommodationRequirement:'REQUIRED',accommodationCoverage:{overallInterval:interval,coverageStatus:'UNASSIGNED',segments:[],coveredIntervals:[],openIntervals:[interval],conflicts:[]}}));
  const row=()=>({areaId:'stable-area',eventId:'1',nationCode:'FIN',discipline:'Freeski Park & Pipe',personalGender:'M',sportFamilies:['Freestyle'],reportedCount:8,expectedTotal:null,selectedCount:blocked?null:total,usesVirtualPlanning:false,virtualPlaces:0,replacedPersonIds:blocked?[]:people.slice(total??8).map(p=>p.id),bookedPeopleCount:blocked?2:0,status:blocked?'CONFLICT':'PLANNED',conflict:blocked,reasons:blocked?['Importreihenfolge nicht eindeutig; Unterkunftsbedarf klären.']:[],editable:true,worldChampionCount:0,people:[],...interval,note:null,baseToken:'current',revision:0,updatedBy:null,updatedAt:null});
  const policy=()=>({replacedPersonIds:row().replacedPersonIds,provisionalPersonIds:blocked?[]:people.slice(0,total??8).map(p=>p.id),groups:blocked?[row()]:[],zeroGroups:[],controlledAreas:1,zeroAreas:0,virtualPlaces:0,conflicts:blocked?1:0});
  const units=()=>people.map(p=>({unitId:'u'+p.id,nationCode:'FIN',sourceRowKey:p.id,occupants:[{...p,athleteId:p.id,provisionalAccommodation:Boolean(policy().provisionalPersonIds.includes(p.id))}],roomType:'Double shared',roomTypeLabel:'double',roomCategoryLabel:'dz',occupantCount:1,...interval,specialMealFlags:[],statusBadges:[],assignmentWarnings:[],isFullyAssigned:false}));
- const projected=()=>people.map(p=>({personId:p.id,eventId:'1',name:p.name,nationCode:'FIN',personalGender:'M',personType:'ATHLETE',function:'Athlete',accommodationRequirement:'REQUIRED',sportFamilies:['Freestyle'],quotaDisciplines:p.quotaDisciplines,quotaContexts:[],matchesContextFilters:true,accommodation:p.accommodationCoverage,roomPreference:{reportedValue:p.roomType,reportedKind:'DOUBLE',status:'UNASSIGNED',hasMismatch:false,segments:[]},singleRoom:{status:'NO_SINGLE_USE',hasSingleUse:false,context:null,eligibleContexts:[],bookingIds:[],storedApprovalId:null,applicableApprovalId:null,approvalApplicable:false,approvedContexts:[],exemptionReason:null,reason:null}}));
+ const projected=()=>people.map(p=>({personId:p.id,eventId:'1',name:p.name,nationCode:p.nationCode,personalGender:p.gender,personType:p.function==='Athlete'?'ATHLETE':'OFFICIAL',function:p.function,competitions:p.competitions,accommodationRequirement:'REQUIRED',sportFamilies:['Freestyle'],quotaDisciplines:p.quotaDisciplines,quotaContexts:[],matchesContextFilters:true,accommodation:p.accommodationCoverage,roomPreference:{reportedValue:p.roomType,reportedKind:'DOUBLE',status:'UNASSIGNED',hasMismatch:false,segments:[]},singleRoom:{status:'NO_SINGLE_USE',hasSingleUse:false,context:null,eligibleContexts:[],bookingIds:[],storedApprovalId:null,applicableApprovalId:null,approvalApplicable:false,approvedContexts:[],exemptionReason:null,reason:null}}));
+ const availabilityRequests: string[][] = [];
+ let releaseOldFit = () => {};
+ let holdOldFit: Promise<void> | undefined;
+ const hotels = [{hotelId:'fit',hotelName:'Hotel Ganz',slots:[]}, {hotelId:'partial',hotelName:'Hotel Teil',slots:[]}];
  const event={id:'1',name:'Provisional synthetic',active:true};const errors:string[]=[],writes:string[]=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname.slice(4);
   if(req.method()==='PUT'&&path==='/athletes/arrival-planning/stable-area'){total=req.postDataJSON().expectedTotal;writes.push(path);return route.fulfill({json:row()});}
-  if(path==='/fis/official-quotas')return route.fulfill({json:{rows:[],unallocatedSingleRooms:[],personStatuses:projected(),personPlanning:policy(),personSummary:{peopleTotal:8,accommodationPeopleRequired:8,fullyAssigned:blocked?2:0,unassigned:blocked?6:8,partiallyAssigned:0,accommodationConflicts:0,roomPreferenceMismatches:0,pendingSingleRoomPeople:0,contextlessPendingSingleRoomPeople:0,operationalAccommodationDemand:8,virtualPlaces:row().virtualPlaces,virtualGroups:0,planningConflicts:blocked?1:0},personFilters:{nationCode:url.searchParams.get('nationCode'),discipline:url.searchParams.get('discipline'),gender:url.searchParams.get('gender'),sportFamily:url.searchParams.get('sportFamily'),personType:url.searchParams.get('personType'),personalGender:null,contextlessPendingIncluded:true}}});
-  if(path==='/assignments/availability')return route.fulfill({json:{targets:{},hotels:{}}});
-  const bodies:Record<string,unknown>={'/auth/me':{username:'tester',displayName:'Tester',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/athletes':people,'/athletes/arrival-planning':{eventId:'1',nationCode:url.searchParams.get('nationCode'),reportedCount:8,rows:[row()]},'/assignments/planning-view':{timeline:{startDate:interval.checkInDate,endDate:interval.checkOutDate},units:{unassigned:units(),assigned:[]},hotels:[],validationByUnit:{},athletePlanning:policy()}};
+  if(path==='/fis/official-quotas')return route.fulfill({json:{rows:[],unallocatedSingleRooms:[],personStatuses:projected().filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')),personPlanning:policy(),personSummary:{peopleTotal:people.filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')).length,accommodationPeopleRequired:people.length,fullyAssigned:blocked?2:0,unassigned:people.filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')).length-(blocked?2:0),partiallyAssigned:0,accommodationConflicts:0,roomPreferenceMismatches:0,pendingSingleRoomPeople:0,contextlessPendingSingleRoomPeople:0,operationalAccommodationDemand:8,virtualPlaces:row().virtualPlaces,virtualGroups:0,planningConflicts:blocked?1:0},personFilters:{nationCode:url.searchParams.get('nationCode'),discipline:url.searchParams.get('discipline'),gender:url.searchParams.get('gender'),sportFamily:url.searchParams.get('sportFamily'),personType:url.searchParams.get('personType'),personalGender:null,contextlessPendingIncluded:true}}});
+  if(path==='/assignments/availability'){
+   const ids=req.postDataJSON().needs.flatMap((need:{athleteIds:string[]})=>need.athleteIds);
+   availabilityRequests.push(ids);
+   const full = ids.includes('8');
+   if (full && holdOldFit) await holdOldFit;
+   return route.fulfill({json:{targets:{},hotels:{
+    fit:{state:full?'FIT_ALL':'NO_FIT',count:full?1:0,total:ids.length,conservative:false},
+    partial:{state:'FIT_PARTIAL',count:0,total:ids.length,conservative:true},
+   }}});
+  }
+  const bodies:Record<string,unknown>={'/auth/me':{username:'tester',displayName:'Tester',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/athletes':people,'/athletes/arrival-planning':{eventId:'1',nationCode:url.searchParams.get('nationCode'),reportedCount:8,rows:[row()]},'/assignments/planning-view':{timeline:{startDate:interval.checkInDate,endDate:interval.checkOutDate},units:{unassigned:units(),assigned:[]},hotels,validationByUnit:{},athletePlanning:policy()}};
   return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
  });
  await page.goto(`${origin}/assignments`);
- await page.getByText('8 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();
+ await page.getByText('8 namentliche Aufgaben',{exact:true}).waitFor();
  const cards=page.locator('aside div[role="group"][draggable="true"]');
  assert.equal(await cards.count(),8);assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),4);
  const source=cards.last(),transfer=await page.evaluateHandle(()=>new DataTransfer());
@@ -408,14 +489,103 @@ test('provisional real people remain draggable and blocked selections preserve r
  await page.screenshot({path:'/workspace/artifacts/provisional-queue-dark.png',animations:'disabled'});
  await page.getByRole('button',{name:'Helles Theme verwenden',exact:true}).click();
  await page.screenshot({path:'/workspace/artifacts/provisional-queue-light.png',animations:'disabled'});
- total=5;await page.reload();await page.getByText('8 namentliche Aufgaben · 0 Planungsklärungen',{exact:true}).waitFor();assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),5);
+ total=5;await page.reload();await page.getByText('8 namentliche Aufgaben',{exact:true}).waitFor();assert.equal(await page.locator('aside').getByText('Empfohlen',{exact:true}).count(),5);
  blocked=true;
  people.slice(0,2).forEach(person=>Object.assign(person.accommodationCoverage,{coverageStatus:'FULLY_ASSIGNED',openIntervals:[],coveredIntervals:[interval]}));
- await page.reload();await page.getByText('6 namentliche Aufgaben · 1 Planungsklärungen',{exact:true}).waitFor();
+ await page.reload();await page.getByText('6 namentliche Aufgaben',{exact:true}).waitFor();
  assert.equal(await cards.count(),6);await page.getByRole('button',{name:'Vollständig 2 / Klärung',exact:true}).waitFor();
- assert.match(await page.getByRole('article',{name:/Planungsklärung/}).innerText(),/Importreihenfolge nicht eindeutig/);
+ assert.equal(await page.getByText(/Importreihenfolge nicht eindeutig/).count(),0);
  await page.getByRole('button',{name:'Nicht zugewiesen 6',exact:true}).click();
  assert.equal(await page.getByRole('dialog').getByRole('list',{name:'Betroffene Personen'}).locator('li').count(),6);
+ await page.keyboard.press('Escape');
+ const aerials={id:'a',name:"Men's Aerials",displayName:'Aerials'};
+ const team={id:'at',name:'Aerials Team',displayName:'Aerials Team'};
+ const moguls={id:'m',name:"Men's Moguls",displayName:'Moguls'};
+ const dualTeam={id:'dm',name:'Dual Moguls Team',displayName:'Dual Moguls Team'};
+ const halfpipe={id:'hp',name:"Women's Halfpipe",displayName:'Halfpipe'};
+ const bigAir={id:'ba',name:"Women's Freeski Big Air",displayName:'Freeski Big Air'};
+ const slopestyle={id:'ss',name:"Women's Slopestyle",displayName:'Snowboard Slopestyle'};
+ people.push(...Array.from({length:55},(_,i)=>({...people[2],id:String(100+i),
+   name:'Extra '+i,firstname:'Extra '+i,competitions:[]})));
+ Object.assign(people[7], {function:'NSA Coach', competitions:[team,dualTeam,halfpipe,bigAir]});
+ Object.assign(people.at(-1), {competitions:[aerials]});
+ Object.assign(people.at(-2), {gender:'W'});
+ Object.assign(people.at(-2), {competitions:[moguls]});
+ Object.assign(people.at(-3), {competitions:[halfpipe,bigAir,slopestyle]});
+ await page.reload();
+ const competitionFilter=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Bewerbe'})});
+ await competitionFilter.waitFor({timeout:20000});
+ assert.equal(await cards.count(),50);
+ const lateCard=page.getByRole('group',{name:/^Extra 54 ·/});
+ assert.equal(await lateCard.count(),0);
+ assert.deepEqual(await competitionFilter.locator('option').allTextContents(),['Alle Bewerbe','Aerials','Big Air','Halfpipe','Moguls','Slopestyle']);
+ await competitionFilter.selectOption('Aerials');
+ await lateCard.getByText(/Aerials$/).waitFor();
+ const official=page.getByRole('group',{name:/^Real7 Athlete ·/});
+ await official.getByText(/NSA Coach · Multi/).waitFor();
+ assert.match(await official.locator('[title*="Aerials Team"]').getAttribute('title') ?? '',/Dual Moguls Team · Women's Halfpipe · Women's Freeski Big Air/);
+ await competitionFilter.selectOption('Moguls');
+ await official.waitFor();
+ assert.equal(await lateCard.count(),0);
+ await page.getByRole('group',{name:/^Extra 53 ·/}).getByText(/ · Moguls$/).waitFor();
+ await competitionFilter.selectOption('Slopestyle');
+ const parkCard=page.getByRole('group',{name:/^Extra 52 ·/});
+ await parkCard.getByText(/Halfpipe · Big Air · Slopestyle$/).waitFor();
+ assert.equal(await official.count(),0);
+ await competitionFilter.selectOption('');
+ const search=page.getByPlaceholder('Athleten suchen...');
+ await search.fill("Women's Slopestyle");
+ await parkCard.waitFor();
+ assert.equal(await cards.count(),1);
+ await search.fill('Moguls');
+ await official.waitFor();
+ assert.equal(await cards.count(),2);
+ await search.fill('Aerials Team');
+ await official.waitFor();
+ assert.equal(await cards.count(),1);
+ const work=page.getByRole('region',{name:'Personen Soll/Ist'});
+ await work.getByText('1 Person',{exact:true}).waitFor();
+ assert.equal(await work.getByRole('button',{name:'Nicht zugewiesen 1',exact:true}).count(),1);
+ await search.fill('');
+ await competitionFilter.selectOption('Moguls');
+ await work.getByText('2 Personen',{exact:true}).waitFor();
+ const gender=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Gender'})});
+ const nation=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ await nation.selectOption('FIN');
+ await gender.selectOption('M');
+ await work.getByText('1 Person',{exact:true}).waitFor();
+ await official.waitFor();
+ await page.getByLabel('Synchron',{exact:true}).check();
+ const hotelFilter=page.getByRole('combobox',{name:'Hotels'});
+ await hotelFilter.selectOption('fit');
+ await page.getByText('Hotel Ganz',{exact:true}).waitFor();
+ assert.deepEqual(availabilityRequests.at(-1),['8']);
+ assert.equal(await page.getByText('Hotel Teil',{exact:true}).count(),0);
+ await search.fill('Extra');
+ await page.getByText('Hotel-Eignung wird geprüft …',{exact:true}).waitFor();
+ assert.equal(await page.getByText('Hotel Ganz',{exact:true}).count(),0);
+ await page.getByText('Kein disponierbarer offener Bedarf in dieser Auswahl.',{exact:true}).waitFor();
+ holdOldFit=new Promise(resolve=>{releaseOldFit=resolve;});
+ const older=page.waitForRequest(req=>req.url().endsWith('/assignments/availability') && req.postDataJSON().needs[0]?.athleteIds.includes('8'));
+ await search.fill('');
+ await older;
+ await gender.selectOption('F');
+ await page.getByText('Kein Hotel nimmt nachweislich den gesamten Bedarf auf.',{exact:true}).waitFor();
+ assert.deepEqual(availabilityRequests.at(-1),['153']);
+ const oldResponse=page.waitForResponse(resp=>resp.url().endsWith('/assignments/availability') && resp.request().postDataJSON().needs[0]?.athleteIds.includes('8'));
+ releaseOldFit();
+ await oldResponse;
+ await hotelFilter.selectOption('partial');
+ await page.getByText('Hotel Teil',{exact:true}).waitFor();
+ assert.equal(await page.getByText('Hotel Ganz',{exact:true}).count(),0);
+ assert.equal(await work.locator('select, input').count(),0);
+ await page.getByRole('button',{name:'Quoten',exact:true}).click();
+ const discipline=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Disziplinen'})});
+ await discipline.selectOption('Freeski Park & Pipe');
+ await page.getByRole('button',{name:'FIS Rules',exact:true}).click();
+ await page.getByRole('heading',{name:/FIS Unterkunft & Quoten/}).waitFor();
+ await page.getByRole('button',{name:'Disposition',exact:true}).click();
+ await work.getByText('1 Person',{exact:true}).waitFor();
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
 });
 
