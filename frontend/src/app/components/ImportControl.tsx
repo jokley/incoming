@@ -68,7 +68,7 @@ export function PersonControlDetails({person, preview, control, findings, requir
         : messages(requirementIssues)}
       {sectionFields ?? <div className="grid items-start gap-3 sm:grid-cols-2">
         {roomType ?? <dl><Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact></dl>}
-        <dl className="min-w-0"><Fact label="Zimmerpartner">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
+        <dl className="min-w-0"><Fact label="Zimmerpartnerwunsch">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
           ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact></dl>
       </div>}
       {suggestions && otherIssues.length
@@ -91,9 +91,10 @@ export function PersonControlDetails({person, preview, control, findings, requir
   </div>;
 }
 
-export function ImportPersonDialog({person, preview, session, findings, onClose, canWrite, busy, onSave}: {
+export function ImportPersonDialog({person, preview, session, findings, onClose, canWrite, busy, onSave, reviewNeeded, onRecheck}: {
   person: FisImportPreviewPerson; preview: FisImportPreview; session: ImportSession | null; findings: ImportFinding[];
   onClose: () => void; canWrite: boolean; busy: boolean;
+  reviewNeeded?: string; onRecheck?: () => Promise<void>;
   onSave: (correction: ImportPersonCorrection, reason: string, advance: boolean) => Promise<boolean>;
 }) {
   const [correction, setCorrection] = useState<ImportPersonCorrection | null>(null);
@@ -120,6 +121,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const canDefer = !conflictingStay && !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
     && (hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
       'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code)));
+  const partnerConflict = blockers.some(issue => findingField(issue) === 'Zimmerpartner');
+  const canDecideRequirement = !stayBlocked && (person.accommodationRequirement !== 'UNRESOLVED'
+    || person.unresolvedSourceAccommodation === true);
   const operative = correction?.field === 'operative' ? correction.value : {};
   const dateValue = (field: 'arrivalDate' | 'departureDate') => operative[field] ?? person[field] ?? '';
   const arrival = dateValue('arrivalDate');
@@ -180,14 +184,14 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const selectSuggestion = (request: FisAccommodationRequest, index: number) => {
     const requested = fisAccommodationRequirement(request);
     const current = person.accommodationRequirement ?? 'REQUIRED';
-    const canSetNeed = !stayBlocked && current !== 'UNRESOLVED';
+    const canSetNeed = canDecideRequirement;
     const needsDecision = requested && (requested !== current || needIssue || sharedNeedIssue);
     const changes: OperativeAccommodationChanges = {};
     let notice = '';
     if (needsDecision && canSetNeed) {
       choose({field: 'requirement', value: requested});
-      notice = 'Unterkunftsbedarf ausgewählt. Weitere Werte können nach dem Speichern geprüft werden.';
-    } else if ((!paired && !request.partner) || current === 'UNRESOLVED') {
+      notice = paired || request.partner ? 'Partnerwunsch bleibt offen.' : '';
+    } else if (!needsDecision && !paired && !request.partner && current !== 'UNRESOLVED') {
       if (request.arrivalDate && request.departureDate && request.arrivalDate < request.departureDate) {
         if (request.arrivalDate !== person.arrivalDate) changes.arrivalDate = request.arrivalDate;
         if (request.departureDate !== person.departureDate) changes.departureDate = request.departureDate;
@@ -196,16 +200,14 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       if (current === 'REQUIRED' && requested === 'REQUIRED' && isOperativeRoomType(type) && type !== person.roomType)
         changes.roomType = type;
       choose(Object.keys(changes).length ? {field: 'operative', value: changes} : null);
-    } else {
-      choose(null);
     }
-    if (paired || request.partner)
-      notice += (notice ? ' ' : '') + (Object.keys(changes).length || needsDecision && canSetNeed
-        ? 'Der Zimmerpartnerwunsch bleibt zur Klärung offen.'
-        : 'Zimmerpartner zuerst klären oder Unterkunft offen übernehmen, sofern angeboten.');
-    if (!notice && !Object.keys(changes).length)
-      notice = needsDecision ? 'Diese Meldung erfordert eine separate Klärung.' : 'Die speicherbaren Angaben stehen bereits im Formular.';
-    setSelectedSuggestion(index);
+    if (!notice && !Object.keys(changes).length && !(needsDecision && canSetNeed)) {
+      notice = canDefer ? 'Unterkunft offen übernehmen, wenn der Partner noch ungeklärt ist.'
+        : stayBlocked ? 'Bitte zuerst den Aufenthalt klären.'
+        : paired || request.partner ? 'Partnerwunsch an den Quellen prüfen.'
+        : 'Diese Meldung ändert keine bearbeitbaren Angaben.';
+    }
+    if (needsDecision && canSetNeed || Object.keys(changes).length) setSelectedSuggestion(index);
     setSuggestionNotice(notice);
   };
   const deferredByReview = person.accommodationRequirement === 'UNRESOLVED' && !stagedOpen
@@ -253,6 +255,12 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     actions={<EnterpriseDialogActions cancelLabel="Schließen" submitLabel={blocked ? 'Speichern & weiter' : 'Speichern'}
       busy={busy} submitDisabled={!canSave} onCancel={onClose} onSubmit={() => void save(blocked)}
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
+    {reviewNeeded && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" role="status">
+      <span>{reviewNeeded}</span>
+      {onRecheck && <OpsButton disabled={busy} onClick={() => void onRecheck().catch(failure => {
+        setError(failure instanceof Error ? failure.message : 'Die gemeinsame Prüfung konnte nicht geöffnet werden.');
+      })}>Gemeinsam prüfen</OpsButton>}
+    </div>}
     {officialReview && (['function', 'stay'] as const).map(field => {
       const review = officialReview.fields[field];
       if (!review) return null;
@@ -283,6 +291,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           {(['arrivalDate', 'departureDate'] as const).map(key => <TextField key={key} type="date" size="small"
             label={key === 'arrivalDate' ? 'Anreise' : 'Abreise'} disabled={disabled}
             slotProps={{inputLabel: {shrink: true}}} value={manual?.[key] ?? ''}
+            error={Boolean(invalidOfficialStay && (key === 'departureDate' || !manual?.arrivalDate))}
+            helperText={invalidOfficialStay && key === 'departureDate' ? 'Abreise muss nach der Anreise liegen.' : undefined}
             onChange={event => select('MANUAL', {arrivalDate: manual?.arrivalDate ?? '', departureDate: manual?.departureDate ?? '', [key]: event.target.value})}/>)}
         </div>}
       </fieldset>;
@@ -324,7 +334,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       </section>}
       sourceDetails={<><FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
           confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag ins Formular übernehmen"
-          selected={selectedSuggestion} onSelect={canWrite && !officialReview && !sections ? selectSuggestion : undefined} disabled={() => busy}/>
+          selected={selectedSuggestion} onSelect={canWrite && !officialReview && !sections && (canDecideRequirement || !paired && !stayBlocked) ? selectSuggestion : undefined} disabled={() => busy}/>
         {reviewHistory.map(event => <details key={event.id} className="mt-1">
           <summary>{event.title} · {event.user} · {new Date(event.timestamp).toLocaleString('de-AT')}</summary>
           <pre className="whitespace-pre-wrap">{event.description}</pre>
@@ -348,13 +358,18 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       requirement={<>
         <div className="flex items-center gap-1.5"><div className="min-w-0 flex-1"><AccommodationRequirementField person={requirement} hiddenProvenance allowNoDispo
           error={Boolean(error && correction?.field === 'requirement')}
-          disabled={!canWrite || stayBlocked || (correction !== null && correction.field !== 'requirement') || (person.accommodationRequirement === 'UNRESOLVED' && !person.unresolvedSourceAccommodation)}
+          disabled={!canWrite || !canDecideRequirement || (correction !== null && correction.field !== 'requirement')}
           unresolvedOnlyNoDispo={person.accommodationRequirement === 'UNRESOLVED' && !person.unresolvedSourceAccommodation} onChange={value => choose(value === (person.accommodationRequirement ?? 'REQUIRED') ? null : {field: 'requirement', value})}/></div>
           {correction?.field !== 'requirement' && <FisDeviationBadge person={person} field="requirement"/>}</div>
         {person.accommodationRequirementSource === 'MANUAL' && <OpsButton disabled={!canWrite || stayBlocked || (correction !== null && correction.field !== 'requirement') || person.accommodationRequirement === 'UNRESOLVED'}
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
+        {partnerConflict && !canDefer && !person.unresolvedSourceAccommodation &&
+          <p className="text-sm text-[var(--ops-warning)]">Zimmerpartner in der Meldung prüfen. Bis dahin bleibt die Übernahme gesperrt.</p>}
+        {stayBlocked && !sections && <p className="text-sm text-[var(--ops-warning)]">Bitte zuerst den Aufenthalt klären.</p>}
+        {correction?.field === 'requirement' && correction.value === 'REQUIRED' && person.unresolvedSourceAccommodation && paired &&
+          !suggestionNotice && <p className="text-sm text-[var(--ops-warning)]">Partnerwunsch bleibt offen.</p>}
         {deferredByReview && <p className="text-sm text-[var(--ops-warning)]">
           {person.reportedAccommodationRequests?.map(request => `${request.family} · ${requirementLabel(fisAccommodationRequirement(request) ?? undefined)}`).join(' / ')}
         </p>}
@@ -363,8 +378,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         {stagedOpen && <OpsButton disabled={!canWrite} onClick={() => choose({field: 'requirement', value: null})}>
           Offene Übernahme zurücknehmen
         </OpsButton>}
-        {canDefer && <OpsButton disabled={!canWrite || correction?.field === 'rate'}
-          onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>{stagedOpen && hasSharedDeferralConflict ? 'Gemeinsame offene Übernahme bestätigen' : 'Unterkunft offen übernehmen'}</OpsButton>}
+        {canDefer && !person.unresolvedSourceAccommodation && <OpsButton disabled={!canWrite || correction?.field === 'rate'}
+          onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>{stagedOpen && hasSharedDeferralConflict ? 'Gemeinsame offene Übernahme bestätigen' : partnerConflict && !sections ? 'Unterkunft ohne Partnerentscheidung offen übernehmen' : 'Unterkunft offen übernehmen'}</OpsButton>}
         {correction?.field === 'requirement' && correction.value === 'UNRESOLVED' && <p className="text-sm text-[var(--ops-warning)]">Zimmerzuweisung erst nach der Klärung möglich.</p>}
         {correction?.field === 'requirement' && correction.value === null && <p className="text-sm">Beim Speichern wird der Quellwert erneut geprüft.</p>}
         {error && correction?.field === 'requirement' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
@@ -377,7 +392,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       </>}/>
     {correction && (correction.field === 'staySections' || correction.value !== null) && <TextField sx={{mt: 2}} fullWidth size="small" label="Bemerkung (optional)" value={reason}
       disabled={busy} slotProps={{htmlInput: {maxLength: 500}}} onChange={event => setReason(event.target.value)}/>}
-    {error && (pending?.field === 'staySections' || pending?.field === 'official' || pending?.field === 'operative' && !errorField) && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
+    {error && (reviewNeeded || pending?.field === 'staySections' || pending?.field === 'official' || pending?.field === 'operative' && !errorField) && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
     {saved && <p role="status" className="mt-2 text-sm">
       {blocked ? 'Gespeichert. Für diese Person ist noch eine Klärung nötig.' : 'Gespeichert und erneut geprüft.'}
       {!blocked && preview.errors.length > 0 && ' In der Meldung sind noch Fehler offen.'}

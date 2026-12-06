@@ -932,19 +932,29 @@ test('joint Official decisions and edited stays are saved once in the existing p
     {family:'Snowboard',checkInDate:'2027-03-16',checkOutDate:'2027-03-21',roomType:'Double shared',
       sharedWithName:'Partner Two',sourceVersionId:20,entryRow:39,roomRow:20},
   ];
-  let sectionMode = false;
+  let sectionMode = false, joint = false, housingMode = false, housingSaved = false;
+  const housing = {...person, accommodationRequirement:'UNRESOLVED', unresolvedSourceAccommodation:true,
+    sourceOnlyPartner:true, roomType:null, sharedOfficialReview:undefined, confirmedOfficialLinkId:1, competitorId:'staff',
+    reportedAccommodationRequests:[
+      {family:'Freestyle',version:10,roomType:'Double shared',partner:'Other Official',roomRows:[2],
+        arrivalDate:person.arrivalDate,departureDate:person.departureDate},
+      {family:'Snowboard',version:20,roomType:'No room',roomRows:[],
+        arrivalDate:person.arrivalDate,departureDate:person.departureDate},
+    ]};
   let sectionsSaved: typeof staySections | undefined;
   let revision = 30;
   const submissionsSaved: string[] = [];
   const session = () => {
-    const errors = (sectionMode ? !sectionsSaved : Object.values(fields).some(field => field && !field.decision))
+    const errors = !housingMode && (sectionMode ? !sectionsSaved : Object.values(fields).some(field => field && !field.decision))
       ? [{code:'IMPORT_SHARED_PERSON_CONFLICT',message:'Official-Funktion oder Aufenthalt ausdrücklich prüfen.',details:{personKey:'staff'}}] : [];
     return {id:'1',nation:'NZL',status:'PROFESSIONALLY_REVIEWED',errors:errors.length,warnings:0,version:revision,
       currentVersionId:String(revision),uploadedAt:'2026-11-15T12:00:00Z',currentVersion:null,versions:[],history:[],approvals:[],submissions,
       preview:{eventId:'1',people:[sectionMode ? {...person,sharedOfficialReview:undefined,
-        operativeStaySegments: sectionsSaved} : person],
+        operativeStaySegments: sectionsSaved} : housingMode
+        ? {...housing, accommodationRequirement:housingSaved ? 'REQUIRED' : 'UNRESOLVED'}
+        : {...person, sharedOfficialReview:joint ? person.sharedOfficialReview : undefined}],
         staySectionProposals: sectionMode ? {staff:staySections} : undefined,rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
-        submissionSources:{Freestyle:10,Snowboard:20},replacementScope:{kind:'SPORT_FAMILY'},
+        submissionSources:joint ? {Freestyle:10,Snowboard:20} : {Freestyle:10},replacementScope:{kind:'SPORT_FAMILY'},
         changePlan:{digest:`plan-${revision}`,people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},
           operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},
         dispositionAnalysis:{changes:[],categories:Object.fromEntries(['removedAthletes','dispositionAffected','quotaAffected'].map(name=>[name,{records:[]}]))}},
@@ -954,6 +964,12 @@ test('joint Official decisions and edited stays are saved once in the existing p
     const path = new URL(route.request().url()).pathname.slice(4);
     if (path === '/import/sessions/1/recheck') {
       const body = route.request().postDataJSON();
+      if (!joint) {
+        assert.deepEqual(body.sourceVersionIds, ['10','20']);
+        joint = true;
+        revision++;
+        return route.fulfill({json:session()});
+      }
       if (sectionMode) {
         assert.equal(body.staySectionsPersonKey, 'staff');
         assert.equal(body.versionId, String(revision));
@@ -976,6 +992,15 @@ test('joint Official decisions and edited stays are saved once in the existing p
       revision++;
       return route.fulfill({json:session()});
     }
+    if (path === '/import/sessions/1/accommodation-requirements/staff') {
+      assert.equal(route.request().method(), 'PATCH');
+      const body = route.request().postDataJSON();
+      assert.equal(body.accommodationRequirement, 'REQUIRED');
+      assert.equal(body.sharedWithName, undefined);
+      assert.equal(body.planDigest, `plan-${revision}`);
+      housingSaved = true;
+      return route.fulfill({json:session()});
+    }
     const bodies: Record<string,unknown> = {'/auth/me':{username:'local-admin',groups:['incoming-admin'],permissions:['*']},
       '/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},
       '/import/sessions':[session()],'/import/sessions/1':session()};
@@ -985,6 +1010,7 @@ test('joint Official decisions and edited stays are saved once in the existing p
   await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
   await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
   const dialog = page.getByRole('dialog',{name:'Synthetic Official'});
+  await dialog.getByRole('button',{name:'Gemeinsam prüfen',exact:true}).click();
   await dialog.getByRole('combobox',{name:'Funktion',exact:true}).click();
   await page.getByRole('option',{name:'Snowboard · NSA Team Coach'}).click();
   await dialog.getByRole('combobox',{name:'Aufenthalt',exact:true}).click();
@@ -1009,4 +1035,13 @@ test('joint Official decisions and edited stays are saved once in the existing p
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
   await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
   assert.equal(await partners.nth(1).inputValue(),'Partner Edited');
+
+  sectionMode = false;
+  housingMode = true;
+  await page.goto(`${origin}/import?sessionId=1&personKey=staff`);
+  await dialog.getByText('FIS-Quellen & Verlauf',{exact:true}).click();
+  await dialog.getByRole('button',{name:'Vorschlag ins Formular übernehmen'}).first().click();
+  assert.match(await dialog.getByRole('combobox',{name:/Unterkunftsbedarf/}).innerText(), /Unterkunft benötigt/);
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).click();
+  assert.equal(housingSaved,true);
 });
