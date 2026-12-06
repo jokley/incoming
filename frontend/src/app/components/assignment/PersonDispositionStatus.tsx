@@ -4,7 +4,6 @@ import {AlertTriangle,Bed,CheckCircle2,CircleHelp,Clock,Home} from 'lucide-react
 import type {PersonDispositionStatus,PersonDispositionSummary} from '../../services/fisRules';
 import {accommodationStatusText,preferenceStatusText,singleStatusText,personStatusIndicators,personTaskCategories,type PersonTaskCategory} from '../../services/assignmentPresentation';
 import {periodLabel} from '../../services/dispositionItems';
-import {sportAreaLabel} from '../../services/competitionPresentation';
 
 const reportedRoomLabels:Record<string,string>={'single':'Einzelzimmer','double':'Doppelzimmer','double shared':'Doppelzimmer (geteilt)','double alone':'Doppelzimmer allein','twin':'Zweibettzimmer'};
 
@@ -24,12 +23,11 @@ export function PersonStatusIcons({personId,interactive=true}:{personId:string;i
  })}</span>;
 }
 
-export function PersonWorkSummary({summary,ready,loading,error,scope,family,onFamily,onCategory,onRetry}:{summary?:PersonDispositionSummary;ready:boolean;loading:boolean;error?:string|null;scope:string;family:string;onFamily:(value:string)=>void;onCategory:(key:PersonTaskCategory)=>void;onRetry:()=>void}) {
- return <section aria-label="Personen Soll/Ist" aria-busy={loading} className="mx-3 my-1 flex flex-wrap items-center gap-2 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface)] px-2 py-1.5 text-[11px]">
+export function PersonWorkSummary({summary,ready,loading,error,scope,onCategory,onRetry}:{summary?:PersonDispositionSummary;ready:boolean;loading:boolean;error?:string|null;scope:string;onCategory:(key:PersonTaskCategory)=>void;onRetry:()=>void}) {
+ return <section aria-label="Personen Soll/Ist" aria-busy={loading} className="mx-3 my-1 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface)] px-2 py-1 text-[11px]">
   <span title="Zimmer-, Status- und Hotelfilter ändern die Personenauswahl hier nicht." className="font-semibold">{scope}</span>
   {ready && summary && <strong>{summary.peopleTotal} {summary.peopleTotal === 1 ? 'Person' : 'Personen'}</strong>}
-  <label>Bereich <select aria-label="Bereich der Personenübersicht" value={family} onChange={event=>onFamily(event.target.value)} className="rounded border border-[var(--ops-border)] bg-[var(--ops-background)] p-1"><option value="">Alle Bereiche</option>{['Snowboard','Freestyle'].map(value=><option key={value} value={value}>{sportAreaLabel(value)}</option>)}</select></label>
-  {personTaskCategories.map(category=>category.key==='accommodationConflicts'&&ready&&!summary?.accommodationConflicts?null:<button key={category.key} type="button" disabled={!ready} title={`${category.hint} ${scope} Kategorien können sich überschneiden.`} onClick={()=>onCategory(category.key)} className="rounded border border-[var(--ops-border)] px-2 py-1 text-[var(--ops-text)] hover:bg-[var(--ops-surface-elevated)] disabled:text-[var(--ops-text-muted)]"><span>{category.label}</span> <strong>{ready&&summary?category.key==='fullyAssigned'?`${summary.fullyAssigned} / ${summary.planningConflicts?'Klärung':summary.operationalAccommodationDemand??summary.accommodationPeopleRequired}`:summary[category.key]:'—'}</strong></button>)}
+  {personTaskCategories.map(category=><button key={category.key} type="button" disabled={!ready} title={`${category.hint} ${scope} Kategorien können sich überschneiden.`} onClick={()=>onCategory(category.key)} className="rounded border border-[var(--ops-border)] px-2 py-1 text-[var(--ops-text)] hover:bg-[var(--ops-surface-elevated)] disabled:text-[var(--ops-text-muted)]"><span>{category.label}</span> <strong>{ready&&summary?category.key==='fullyAssigned'?`${summary.fullyAssigned} / ${summary.planningConflicts?'Klärung':summary.operationalAccommodationDemand??summary.accommodationPeopleRequired}`:summary[category.key]:'—'}</strong></button>)}
   {ready&&summary?.planningConflicts?<span className="text-[var(--ops-warning)]">{summary.planningConflicts} Planungsklärungen · Buchungsbestand bleibt erhalten</span>:null}
   {!ready&&<span role="status" className="text-[var(--ops-text-muted)]">{loading?'Personenstatus wird aktualisiert …':error??'Personenstatus noch nicht verfügbar'}</span>}
   {error&&<button type="button" disabled={loading} onClick={onRetry} className="text-[var(--ops-primary)] underline">Erneut laden</button>}
