@@ -455,8 +455,11 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     unresolved_warnings.append(warning)
                     if deferred_imported_id is not None:
                         target['deferredImportedPersonId'] = deferred_imported_id
+                    required_source = target if left == 'REQUIRED' else incoming
+                    required_type = (required_source.get('entryAccommodationSource') or required_source).get('roomType')
                     target.update(
-                        unresolvedSourceAccommodation=can_defer, accommodationRequirement="UNRESOLVED",
+                        unresolvedSourceAccommodation=can_defer, unresolvedSourceRequiredRoomType=required_type,
+                        accommodationRequirement="UNRESOLVED",
                         roomType=None, sharedWithName=None,
                     )
                 elif retained_decision is not None:

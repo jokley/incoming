@@ -585,9 +585,9 @@ export interface SharedOfficialReview {
   }>>;
 }
 
-export type ImportedStaySection = {
+export type ImportedStaySection = OperativeStaySegment & {
   family: string; checkInDate: string; checkOutDate: string;
-  roomType: string; sharedWithName: string; sourceVersionId: number;
+  roomType: string; sourceVersionId: number;
   entryRow: number; roomRow: number;
 };
 

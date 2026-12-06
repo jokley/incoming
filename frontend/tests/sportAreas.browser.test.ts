@@ -901,7 +901,7 @@ test('analytics switches between event, saved Excel drafts, imported people and 
 
 });
 
-test('joint Official decisions are saved independently in the existing person dialog', async t => {
+test('joint Official decisions and edited stays are saved once in the existing person dialog', async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const vite = await createServer({root, configFile: `${root}vite.config.ts`, envFile:false,
     define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')}, base:'/', cacheDir:await mkdtemp(`${tmpdir()}/official-review-`),
@@ -932,7 +932,8 @@ test('joint Official decisions are saved independently in the existing person di
     {family:'Snowboard',checkInDate:'2027-03-16',checkOutDate:'2027-03-21',roomType:'Double shared',
       sharedWithName:'Partner Two',sourceVersionId:20,entryRow:39,roomRow:20},
   ];
-  let sectionMode = false, sectionsSaved = false;
+  let sectionMode = false;
+  let sectionsSaved: typeof staySections | undefined;
   let revision = 30;
   const submissionsSaved: string[] = [];
   const session = () => {
@@ -941,7 +942,7 @@ test('joint Official decisions are saved independently in the existing person di
     return {id:'1',nation:'NZL',status:'PROFESSIONALLY_REVIEWED',errors:errors.length,warnings:0,version:revision,
       currentVersionId:String(revision),uploadedAt:'2026-11-15T12:00:00Z',currentVersion:null,versions:[],history:[],approvals:[],submissions,
       preview:{eventId:'1',people:[sectionMode ? {...person,sharedOfficialReview:undefined,
-        operativeStaySegments: sectionsSaved ? staySections : undefined} : person],
+        operativeStaySegments: sectionsSaved} : person],
         staySectionProposals: sectionMode ? {staff:staySections} : undefined,rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
         submissionSources:{Freestyle:10,Snowboard:20},replacementScope:{kind:'SPORT_FAMILY'},
         changePlan:{digest:`plan-${revision}`,people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},
@@ -957,17 +958,21 @@ test('joint Official decisions are saved independently in the existing person di
         assert.equal(body.staySectionsPersonKey, 'staff');
         assert.equal(body.versionId, String(revision));
         assert.deepEqual(body.sourceVersionIds, ['10','20']);
-        sectionsSaved = true;
+        assert.equal(body.staySections[1].sharedWithName, 'Partner Edited');
+        sectionsSaved = body.staySections;
         revision++;
         return route.fulfill({json:session()});
       }
-      const command = body.officialFieldReview as import('../src/app/types').SharedOfficialDecision & {personKey:string};
+      const command = body.officialFieldReview as {fields:import('../src/app/types').SharedOfficialDecision[];personKey:string};
       assert.equal(command.personKey, 'staff');
       assert.equal(body.versionId, String(revision));
       assert.equal(body.planDigest, `plan-${revision}`);
-      submissionsSaved.push(command.field);
-      const value = command.field === 'function' ? 'NSA Team Coach' : {arrivalDate:'2027-03-06', departureDate:'2027-03-22'};
-      fields[command.field]!.decision = {...command,value};
+      assert.equal(command.fields.length, 2);
+      for (const item of command.fields) {
+        submissionsSaved.push(item.field);
+        const value = item.field === 'function' ? 'NSA Team Coach' : {arrivalDate:'2027-03-06', departureDate:'2027-03-22'};
+        fields[item.field]!.decision = {...item,value};
+      }
       revision++;
       return route.fulfill({json:session()});
     }
@@ -980,23 +985,28 @@ test('joint Official decisions are saved independently in the existing person di
   await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
   await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
   const dialog = page.getByRole('dialog',{name:'Synthetic Official'});
-  await dialog.getByRole('group',{name:'Operative Official-Funktion'}).getByRole('button',{name:'Snowboard übernehmen'}).click();
+  await dialog.getByRole('combobox',{name:'Funktion',exact:true}).click();
+  await page.getByRole('option',{name:'Snowboard · NSA Team Coach'}).click();
+  await dialog.getByRole('combobox',{name:'Aufenthalt',exact:true}).click();
+  await page.getByRole('option',{name:/Freestyle · 2027-03-06/}).click();
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
-  await dialog.getByText('Gespeichert: NSA Team Coach · Snowboard',{exact:true}).waitFor();
-  await dialog.getByRole('group',{name:'Operativer Aufenthalt'}).getByRole('button',{name:'Freestyle übernehmen'}).click();
-  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
-  await dialog.getByText('Gespeichert: 2027-03-06 – 2027-03-22 · Freestyle',{exact:true}).waitFor();
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  assert.match(await dialog.getByRole('combobox',{name:/^Funktion/}).innerText(), /Snowboard · NSA Team Coach/);
   assert.deepEqual(submissionsSaved,['function','stay']);
 
   sectionMode = true;
   await page.reload();
   await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
   await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
-  const segments = dialog.getByRole('region',{name:'Getrennte Aufenthaltsabschnitte'});
-  await segments.getByText('Doppelzimmer · Wunschpartner Partner One',{exact:true}).waitFor();
-  await segments.getByText('Doppelzimmer · Wunschpartner Partner Two',{exact:true}).waitFor();
-  await segments.getByRole('button',{name:'Beide Abschnitte übernehmen'}).click();
+  await page.setViewportSize({width:390,height:844});
+  const segments = dialog.getByRole('region',{name:'Aufenthalte'});
+  const partners = segments.getByRole('textbox',{name:'Zimmerpartnerwunsch'});
+  assert.equal(await partners.nth(0).inputValue(),'Partner One');
+  assert.equal(await partners.nth(1).inputValue(),'Partner Two');
+  assert.equal(await dialog.getByText('Beide Abschnitte übernehmen',{exact:true}).count(),0);
+  assert.equal(await dialog.getByLabel('Anreise',{exact:true}).count(),2);
+  await partners.nth(1).fill('Partner Edited');
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
-  await segments.getByRole('heading',{name:'Operative Aufenthaltsabschnitte'}).waitFor();
-  assert.equal(sectionsSaved,true);
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  assert.equal(await partners.nth(1).inputValue(),'Partner Edited');
 });
