@@ -647,3 +647,82 @@ def test_joint_conflict_reports_actual_source_values_without_unsafe_merge(owner,
     assert set(sources) == {'Snowboard', 'Freestyle'}
     assert sources['Snowboard']['values'][actual_field] != sources['Freestyle']['values'][actual_field]
     assert details['nextAction'] and Athlete.query.count() == 0
+
+
+def test_shared_official_function_and_stay_are_reviewed_separately(owner):
+    from models import ImportSessionEvent
+
+    sb, fs = rows('SB'), shared_fs()
+    for row in sb + fs:
+        row['Nationcode'] = 'NZL'
+    sb[0].update(Function='NSA Team Coach', Arrival_date='02.03.2027', Fiscode=None)
+    fs[0].update(Function='NSA Professional', Arrival_date='06.03.2027', Fiscode=None)
+    workbooks = {}
+    sb_upload = upload(owner, 'SB', sb, workbooks=workbooks)
+    fs_upload = upload(owner, 'FS', fs, workbooks=workbooks)
+    initial = compose(fs_upload, owner)
+    assert initial.status_code == 200, initial.json
+    sid = initial.json['id']
+    src_ids = [sb_upload['session']['currentVersionId'], fs_upload['session']['currentVersionId']]
+    originals = {int(i): db.session.get(ImportSessionVersion, int(i)).preview_json for i in src_ids}
+    client = app.test_client()
+
+    def official(payload):
+        return next(row for row in payload['preview']['people'] if row.get('sharedOfficialReview'))
+
+    def save(payload, field, origin, **kwargs):
+        p = official(payload)
+        return client.post(f'/api/import/sessions/{sid}/recheck', json={
+            'sourceVersionIds': src_ids, 'versionId': payload['currentVersionId'],
+            'planDigest': payload['preview']['changePlan']['digest'], 'reason': 'Reviewed fixture',
+            'officialFieldReview': {'personKey': p['matchKey'], 'field': field, 'origin': origin,
+                'fingerprint': p['sharedOfficialReview']['fields'][field]['fingerprint'], **kwargs},
+        })
+
+    assert not initial.json['preview']['isValid']
+    assert review({'session': initial.json}, owner).status_code == 409
+    invalid = save(initial.json, 'function', 'MANUAL', value='Athlete')
+    assert invalid.status_code == 409 and invalid.json['error'] == 'OFFICIAL_FIELD_REVIEW_INVALID'
+    first = save(initial.json, 'function', 'Snowboard')
+    assert first.status_code == 200, first.json
+    assert official(first.json)['function'] == 'NSA Team Coach'
+    assert not first.json['preview']['isValid']
+    assert official(first.json)['sharedOfficialReview']['fields']['stay']['decision'] is None
+    assert save(initial.json, 'function', 'Freestyle').status_code == 409
+    reopened = client.get(f'/api/import/sessions/{sid}').json
+    assert official(reopened)['sharedOfficialReview']['fields']['function']['decision']['origin'] == 'Snowboard'
+    complete = save(first.json, 'stay', 'Freestyle')
+    assert complete.status_code == 200, complete.json
+    assert not complete.json['preview']['errors'], complete.json['preview']['errors']
+    p = official(complete.json)
+    assert p['sharedOfficialReview']['fields']['stay']['decision']['value']['arrivalDate'] == '2027-03-06'
+    assert p['function'] == 'NSA Team Coach'
+    assert {int(i): db.session.get(ImportSessionVersion, int(i)).preview_json for i in src_ids} == originals
+    assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 2
+    imported = run({'session': complete.json}, owner)
+    assert imported['summary']['peopleCreated'] == len(complete.json['preview']['people'])
+    saved = Athlete.query.filter_by(competitor_id=p['competitorId']).one()
+    assert saved.function == 'NSA Team Coach'
+    assert saved.arrival_date.isoformat() == '2027-03-06'
+    assert len(saved.competitions) == 2
+    repeated = compose(fs_upload, owner)
+    assert repeated.status_code == 200 and not repeated.json['preview']['errors']
+    assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 2
+    assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
+    fs[0]['Arrival_date'] = '07.03.2027'
+    changed = compose(upload(owner, 'FS', fs), owner)
+    assert changed.status_code == 200 and not changed.json['preview']['isValid']
+    fields = official(changed.json)['sharedOfficialReview']['fields']
+    assert fields['function']['decision']['value'] == 'NSA Team Coach'
+    assert fields['stay']['decision'] is None
+    assert fields['stay']['previous']['value']['arrivalDate'] == '2027-03-06'
+    assert review({'session': changed.json}, owner).status_code == 409
+    assert saved.arrival_date.isoformat() == '2027-03-06'
+
+    booking([saved])
+    src_ids[:] = list(changed.json['preview']['submissionSources'].values())
+    blocked = save(changed.json, 'stay', 'Snowboard')
+    assert blocked.status_code == 409
+    assert blocked.json['error'] in {'STALE_PREVIEW', 'OFFICIAL_FIELD_REVIEW_BLOCKED'}
+    assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 2
+    assert saved.arrival_date.isoformat() == '2027-03-06'

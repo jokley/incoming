@@ -2802,6 +2802,9 @@ def stage_accommodation_requirement(session_id, person_key):
     requested = None
     previous = {}
     if operative is not None:
+        if ('stay' in (target.get('sharedOfficialReview') or {}).get('fields', {})
+                and {'arrivalDate', 'departureDate'}.intersection(operative)):
+            return jsonify(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'), 409
         if not data.get('versionId') or not data.get('planDigest'):
             return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
         if existing and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
@@ -3552,6 +3555,8 @@ def recheck_import_session(session_id):
         return jsonify(error='IMPORT_SESSION_CLOSED', message='Importsession geschlossen. Dateien erneut hochladen, um eine neue Prüfung zu beginnen.'), 409
     if not session.current_version:return jsonify(error='IMPORT_REVIEW_REQUIRED'),409
     data=request.get_json(silent=True) or {}
+    if 'officialFieldReview' in data and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
+        return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
     source_version=None
     composed=None
     if data.get('sourceVersionIds') is not None:
@@ -3561,7 +3566,27 @@ def recheck_import_session(session_id):
         if not isinstance(identities,list) or not identities or len(set(map(str,identities)))!=len(identities) or any(str(i) not in heads for i in identities):
             return jsonify(error='STALE_PREVIEW',message='Nur aktuelle Teilmeldungen dieser Nation auswählen.'),409
         versions=[heads[str(i)] for i in identities]
-        composed=merge_submission_previews(versions)
+        read_context = None
+        if 'officialFieldReview' in data:
+            from imports.official_links import record_field_review
+            from imports.read_context import ImportReadContext
+            read_context = ImportReadContext(session.event_id)
+            command = data['officialFieldReview']
+            previous = load_version_preview(session.current_version)
+            if (not isinstance(command, dict) or len(versions) != 2 or not previous.get('submissionSources')
+                    or set(previous['submissionSources'].values()) != {version.id for version in versions}
+                    or session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'CANCELLED'}
+                    or str(data.get('versionId')) != str(session.current_version_id) or not data.get('planDigest')):
+                return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
+            try:
+                reason = check_import_correction(session, previous, data)
+                fresh = merge_submission_previews(versions, read_context=read_context)
+                record_field_review(session, fresh, command, current_user().username, reason)
+                read_context.merged_previews.clear()
+            except ImportValidationError as exc:
+                db.session.rollback()
+                return jsonify(exc.to_dict()), 409
+        composed=merge_submission_previews(versions, read_context=read_context)
         if session.status not in {'IMPORTED', 'REPLACED', 'CANCELLED'}:
             previous = load_version_preview(session.current_version)
             if (previous.get('submissionSources') == composed['submissionSources']
