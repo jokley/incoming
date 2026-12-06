@@ -1053,6 +1053,24 @@ def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimpo
     assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
 
 
+
+@pytest.mark.parametrize('requirement', ['REQUIRED', 'NO_ROOM'])
+def test_joint_review_resolves_safe_source_requirement_before_import(owner, requirement):
+    _, sb, _, _ = fra_style_workbooks(owner, 'Double alone', 'FRA')
+    joint = compose(sb, owner)
+    assert joint.status_code == 200, joint.json
+    person = joint.json['preview']['people'][0]
+    assert person['accommodationRequirement'] == 'UNRESOLVED'
+    updated = app.test_client().patch(
+        f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{person['matchKey']}",
+        json=dict(accommodationRequirement=requirement, versionId=joint.json['currentVersionId'],
+                  planDigest=joint.json['preview']['changePlan']['digest']))
+    assert updated.status_code == 200, updated.json
+    saved = next(p for p in updated.json['preview']['people'] if p['matchKey'] == person['matchKey'])
+    assert saved['accommodationRequirement'] == requirement
+    assert saved.get('sharedWithName') is None
+    assert RoomBooking.query.count() == 0
+
 def staggered_fra_pair(owner, *, changed_person_stay=False):
     periods = [('06.03.2027','21.03.2027'), ('12.03.2027','22.03.2027')]
     workbooks = {}
@@ -1395,6 +1413,7 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
     updated = client.post(f'{url}/recheck', json={
         'sourceVersionIds': list(preview['submissionSources'].values()), 'versionId': joint.json['currentVersionId'],
         'planDigest': preview['changePlan']['digest'], 'staySectionsPersonKey': key,
+        'staySections': [{**row, 'sharedWithName': row['sharedWithName'].title()} for row in sections],
     })
     assert updated.status_code == 200, updated.json
     result = updated.json
@@ -1415,7 +1434,7 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
     assert RoomBooking.query.count() == 0
     assert person.shared_with_name is None
     persisted = client.get(f'/api/athletes/{person.id}').json['operativeStaySegments']
-    assert [s['sharedWithName'].lower() for s in persisted] == ['stefan raffetseder', 'andrea londero']
+    assert [s['sharedWithName'] for s in persisted] == ['Stefan Raffetseder', 'Andrea Londero']
     assert coverage_for(person)['openIntervals'] == [
         dict(checkInDate='2027-03-09', checkOutDate='2027-03-15'),
         dict(checkInDate='2027-03-16', checkOutDate='2027-03-21'),

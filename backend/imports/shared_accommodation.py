@@ -107,7 +107,8 @@ def section_matches(saved, proposals):
     keys = ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')
     def facts(rows):
         return sorted(tuple((row.get('sourceFacts') or row).get(key, '') for key in keys) for row in rows)
-    source_rows = [row for row in saved if row.get('sourceFacts')] or saved
+    source_rows = saved[0].get('reviewedSourceFacts') if saved else None
+    source_rows = source_rows or [row for row in saved if row.get('sourceFacts')] or saved
     return len(source_rows) == 2 and facts(source_rows) == facts(proposals)
 
 
@@ -165,8 +166,9 @@ def apply_reviewed_stay_sections(preview, context, rooms):
     return applied, [room for room in rooms if room.get('sourceRowKey') not in evidence] if evidence else rooms
 
 
-def confirm_stay_sections(session, fresh, previous, key, context, username, reason):
+def confirm_stay_sections(session, fresh, previous, key, context, username, reason, rows=None):
     import json
+    from accommodation_requirements import validate_operative_stay_segments
     from uuid import NAMESPACE_URL, uuid5
     from models import db, ImportSessionEvent
     from .event_context import ImportValidationError
@@ -184,7 +186,7 @@ def confirm_stay_sections(session, fresh, previous, key, context, username, reas
         raise ImportValidationError('STAY_SECTION_REVIEW_BLOCKED',
             'Buchung, Unterkunftsentscheidung oder Genehmigung besteht. Abschnitte im Bestand separat prüfen.')
     old = previous.get('staySectionReviews', {}).get(key)
-    if old and section_matches(old, sections):
+    if rows is None and old and section_matches(old, sections):
         return old
     saved = [{k: value for k, value in section.items() if k != 'roomKey'} for section in sections]
     for section in saved:
@@ -192,6 +194,21 @@ def confirm_stay_sections(session, fresh, previous, key, context, username, reas
                                   ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')}
         section.update(id=str(uuid5(NAMESPACE_URL, f"incoming:{session.event_id}:{session.nation}:{key}:{section['family']}")),
                        source='MANUAL')
+    if rows is not None:
+        source_facts = [section['sourceFacts'] for section in saved]
+        # Unsaved source rows are addressed by their source family. Persisted
+        # sections use their existing stable ID.
+        ids_by_family = {section['family']: section['id'] for section in saved}
+        if isinstance(rows, list):
+            rows = [{**row, 'id': row.get('id') or ids_by_family.get(str(row.get('family')))}
+                    if isinstance(row, dict) else row for row in rows]
+        saved, error = validate_operative_stay_segments(rows, old or saved, person['roomType'], minimum=1)
+        if error:
+            raise ImportValidationError('STAY_SECTION_REVIEW_INVALID', error[0]['message'])
+        for section in saved:
+            section['reviewedSourceFacts'] = source_facts
+    if saved == old:
+        return old
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='OPERATIVE_ACCOMMODATION_MANUAL', title='Getrennte FIS-Aufenthalte operativ bestätigt',
         description=json.dumps(dict(personKey=key, old=old or [], new=saved, reason=reason), ensure_ascii=False),

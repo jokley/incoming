@@ -41,7 +41,7 @@ const REQUIRED_FILE_HINTS = ['ENTRIES-LIST', 'ENTRIES-ROOM-LIST-DETAILED'];
 type WorkflowStep = { id: string; label: string; complete: boolean; current: boolean };
 type Detail = { title: string; focusSport?:boolean; subtitle?: string; issues?: FisImportIssue[]; rows?: ReactNode[][]; headers?: string[] };
 
-const PEOPLE_HEADERS=['Name','Nation','Disziplin','Funktion','Unterkunftsbedarf','Unterkunftstarif','EZ-Status','Importstatus'];
+const PEOPLE_HEADERS=['Name','Nation','Disziplin','Funktion','Unterkunftsbedarf','Aufenthalte','Unterkunftstarif','EZ-Status','Importstatus'];
 
 type VisibleImportStatus = 'Neu' | 'Entfernt' | 'Aufenthalt geändert' | 'Zimmerpartner geändert' | 'Zimmer erstellt' | 'Zimmer entfernt' | 'Disposition prüfen' | 'Stammdaten prüfen';
 const statusTone: Record<VisibleImportStatus, 'primary'|'info'|'warning'|'error'> = {
@@ -304,12 +304,12 @@ export function DataImport() {
       const renewedReview = correction.field === 'official' || correction.field === 'staySections';
       const updated = correction.field === 'staySections'
         ? await api.recheckImportSession(selected.id, {...review,
-          sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String), staySectionsPersonKey: key,
+          sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String), staySectionsPersonKey: key, staySections: correction.value,
         })
         : correction.field === 'official'
         ? await api.recheckImportSession(selected.id, {
           ...review, sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String),
-          officialFieldReview: {...correction.value, personKey: key},
+          officialFieldReview: {fields: correction.value, personKey: key},
         })
         : correction.field === 'requirement'
         ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
@@ -472,7 +472,7 @@ export function DataImport() {
     const name=`${p.firstname} ${p.lastname}`;
     const personKey=String((p as FisImportPreviewPersonWithKey).matchKey??'');
     const exemption=p.function?.toLowerCase() === 'athlete' ? <button type="button" aria-label={`Weltmeisterstatus ${name}`} aria-pressed={p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION'} disabled={!canEditPreview || p.singleRoomQuotaExemptReason === 'OTHER'} onClick={() => void setPreviewExemption(personKey,p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? '' : 'WORLD_CHAMPION',true)} className="inline-flex items-center gap-1 rounded-md border px-2 py-1"><Crown className={`h-4 w-4 ${p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'text-amber-500 fill-amber-200' : ''}`}/>{p.singleRoomQuotaExemptReason === 'WORLD_CHAMPION' ? 'Weltmeister' : '—'}</button> : p.singleRoomQuotaExemptReason === 'OTHER' ? 'Historische EZ-Ausnahme' : '—';
-    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)}<p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{blockedFields.has(personKey) && <span className="block text-xs text-[var(--ops-error)]">Prüfen: {[...(blockedFields.get(personKey) ?? [])].join(', ')}</span>}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span title={competitionMembershipList(controlPeople.get(personKey)?.competitions) || undefined} className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionSummary(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <span className="inline-flex items-center gap-1.5">{requirementLabel(p.accommodationRequirement)}<FisDeviationBadge person={p} field="requirement"/></span>, <div><span className="inline-flex items-center gap-1.5">{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<FisDeviationBadge person={p} field="rate"/></span><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
+    const row:ReactNode[]=[<div><button type="button" className={`text-left font-bold hover:underline ${noDispoKeys.has(personKey)?'text-[var(--ops-text-muted)]':'text-[var(--ops-primary)]'}`} aria-label={`Importdetails ${name}`} onClick={()=>setPersonKey(personKey)}>{name} <span className="text-xs font-normal">Bearbeiten →</span></button>{planningLabel(personKey)}<p title={stayWindowDetails(controlPeople.get(personKey)?.stayWindow)} className="ops-table-wrap text-xs text-[var(--ops-warning)]">{stayWindowRowText(controlPeople.get(personKey)?.stayWindow)}<span className="block text-[var(--ops-text-muted)]">{stayWindowNights(controlPeople.get(personKey)?.stayWindow)}</span></p>{blockedFields.has(personKey) && <span className="block text-xs text-[var(--ops-error)]">Prüfen: {[...(blockedFields.get(personKey) ?? [])].join(', ')}</span>}</div>, p.nationCode, <div>{previewEventGroupLabel(p.quotaDisciplines)}<span title={competitionMembershipList(controlPeople.get(personKey)?.competitions) || undefined} className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionSummary(controlPeople.get(personKey)?.competitions)}</span></div>, p.function || '—', <span className="inline-flex items-center gap-1.5">{requirementLabel(p.accommodationRequirement)}<FisDeviationBadge person={p} field="requirement"/></span>, p.operativeStaySegments?.length ?? preview?.staySectionProposals?.[personKey]?.length ?? (p.accommodationRequirement === 'REQUIRED' && p.arrivalDate && p.departureDate ? 1 : 0), <div><span className="inline-flex items-center gap-1.5">{p.accommodationRateCategory==='SPECIAL'?'Sondertarif':'Regulärer Tarif'}<FisDeviationBadge person={p} field="rate"/></span><AccommodationRateProvenance person={p}/></div>, <div key="ez" className="space-y-1">{exemption}{entitlement}</div>, importStatuses(statusesFor('persons',personKey,p.rowNumber,p.operation))];
     if(noDispoKeys.has(personKey))deferredRows.add(row);
     return row;
   }) ?? [];

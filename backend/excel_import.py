@@ -2171,9 +2171,20 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
                 continue
             preview['errors'].append(issue)
     preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
-    shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
-                        if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}
-    deferred_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'} - shared_open_keys
+    open_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'}
+    shared_open_keys = set()
+    for warning in preview['warnings']:
+        if warning['code'] not in {'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'IMPORT_SHARED_ACCOMMODATION_RESOLVED'}:
+            continue
+        key = (warning.get('details') or {}).get('personKey')
+        if key in open_keys:
+            shared_open_keys.add(key)
+            warning.update(code='IMPORT_SHARED_ACCOMMODATION_UNRESOLVED',
+                           message='Unterkunft bleibt offen. Zimmerzuweisung erst nach der Klärung möglich.')
+        else:
+            warning.update(code='IMPORT_SHARED_ACCOMMODATION_RESOLVED',
+                           message='Unterkunftsbedarf entschieden. Die abweichende FIS-Meldung bleibt erhalten.')
+    deferred_keys = open_keys - shared_open_keys
     preview['warnings'].extend(
         {'code': 'ACCOMMODATION_DEFERRED', 'message': 'Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.',
          'details': {'personKey': key}} for key in sorted(deferred_keys))

@@ -649,7 +649,8 @@ def test_joint_conflict_reports_actual_source_values_without_unsafe_merge(owner,
     assert details['nextAction'] and Athlete.query.count() == 0
 
 
-def test_shared_official_function_and_stay_are_reviewed_separately(owner):
+@pytest.mark.parametrize("combined", [False, True])
+def test_shared_official_function_and_stay_are_reviewed_separately(owner, combined):
     from models import ImportSessionEvent
 
     sb, fs = rows('SB'), shared_fs()
@@ -683,15 +684,29 @@ def test_shared_official_function_and_stay_are_reviewed_separately(owner):
     assert review({'session': initial.json}, owner).status_code == 409
     invalid = save(initial.json, 'function', 'MANUAL', value='Athlete')
     assert invalid.status_code == 409 and invalid.json['error'] == 'OFFICIAL_FIELD_REVIEW_INVALID'
-    first = save(initial.json, 'function', 'Snowboard')
-    assert first.status_code == 200, first.json
-    assert official(first.json)['function'] == 'NSA Team Coach'
-    assert not first.json['preview']['isValid']
-    assert official(first.json)['sharedOfficialReview']['fields']['stay']['decision'] is None
-    assert save(initial.json, 'function', 'Freestyle').status_code == 409
-    reopened = client.get(f'/api/import/sessions/{sid}').json
-    assert official(reopened)['sharedOfficialReview']['fields']['function']['decision']['origin'] == 'Snowboard'
-    complete = save(first.json, 'stay', 'Freestyle')
+    if combined:
+        p = official(initial.json)
+        fields = p['sharedOfficialReview']['fields']
+        commands = [dict(field=field, origin=origin, fingerprint=fields[field]['fingerprint'])
+                    for field, origin in [('function', 'Snowboard'), ('stay', 'Freestyle')]]
+        request = dict(sourceVersionIds=src_ids, versionId=initial.json['currentVersionId'],
+                       planDigest=initial.json['preview']['changePlan']['digest'])
+        url = f'/api/import/sessions/{sid}/recheck'
+        invalid = client.post(url, json=dict(request, officialFieldReview=dict(personKey=p['matchKey'],
+            fields=[commands[0], {**commands[1], 'fingerprint': 'stale'}])))
+        assert invalid.status_code == 409
+        assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 0
+        complete = client.post(url, json=dict(request, officialFieldReview=dict(personKey=p['matchKey'], fields=commands)))
+    else:
+        first = save(initial.json, 'function', 'Snowboard')
+        assert first.status_code == 200, first.json
+        assert official(first.json)['function'] == 'NSA Team Coach'
+        assert not first.json['preview']['isValid']
+        assert official(first.json)['sharedOfficialReview']['fields']['stay']['decision'] is None
+        assert save(initial.json, 'function', 'Freestyle').status_code == 409
+        reopened = client.get(f'/api/import/sessions/{sid}').json
+        assert official(reopened)['sharedOfficialReview']['fields']['function']['decision']['origin'] == 'Snowboard'
+        complete = save(first.json, 'stay', 'Freestyle')
     assert complete.status_code == 200, complete.json
     assert not complete.json['preview']['errors'], complete.json['preview']['errors']
     p = official(complete.json)

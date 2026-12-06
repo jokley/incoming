@@ -2859,7 +2859,7 @@ def stage_accommodation_requirement(session_id, person_key):
                                message='Die Aufenthaltsdaten dieser Person widersprechen sich. Bitte zuerst die Daten klären.'), 409
             if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
-                    or not (shared_deferral or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                    or not (shared_deferral or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('errors', [])))):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
@@ -2868,13 +2868,15 @@ def stage_accommodation_requirement(session_id, person_key):
             requested = previous.get('beforeNoDispo')
         override = {'requirement': requested, 'base': requirement_projection(existing)}
         from imports.shared_accommodation import is_shared_requirement_conflict
-        if requested in {'REQUIRED', 'NO_ROOM'} and any(
+        deferred_source_decision = (existing is None and target.get('unresolvedSourceAccommodation')
+                                    and (target.get('fisCode') or target.get('competitorId')))
+        if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
-                for issue in preview.get('sharedAccommodationIssues', [])):
-            if target.get('sharedWithName') or any(
+                for issue in preview.get('sharedAccommodationIssues', []))):
+            if not deferred_source_decision and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
-                    for room in preview.get('rooms', [])):
+                    for room in preview.get('rooms', []))):
                 return jsonify(message='Der Zimmerpartnerwunsch muss separat geklärt werden.'), 409
             if not data.get('versionId') or not data.get('planDigest'):
                 return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
@@ -3587,9 +3589,18 @@ def recheck_import_session(session_id):
                 if 'staySectionsPersonKey' in data:
                     from imports.shared_accommodation import confirm_stay_sections
                     section_review = confirm_stay_sections(session, fresh, previous, data['staySectionsPersonKey'],
-                                                           read_context, current_user().username, reason)
+                                                           read_context, current_user().username, reason,
+                                                           rows=data.get('staySections'))
                 else:
-                    record_field_review(session, fresh, command, current_user().username, reason)
+                    commands = command.get('fields', [command])
+                    if (not isinstance(commands, list) or not 1 <= len(commands) <= 2
+                            or any(not isinstance(item, dict) or item.get('field') not in ('function', 'stay')
+                                   for item in commands)
+                            or len({item['field'] for item in commands}) != len(commands)):
+                        raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte Funktion oder Aufenthalt prüfen.')
+                    for item in commands:
+                        record_field_review(session, fresh, {**item, 'personKey': command.get('personKey')},
+                                            current_user().username, reason)
                     read_context.merged_previews.clear()
             except ImportValidationError as exc:
                 db.session.rollback()
