@@ -647,3 +647,23 @@ def test_joint_conflict_reports_actual_source_values_without_unsafe_merge(owner,
     assert set(sources) == {'Snowboard', 'Freestyle'}
     assert sources['Snowboard']['values'][actual_field] != sources['Freestyle']['values'][actual_field]
     assert details['nextAction'] and Athlete.query.count() == 0
+
+
+def test_joint_official_role_and_arrival_conflicts_report_separate_decisions(owner):
+    sb, fs = rows('SB'), shared_fs()
+    for row in sb + fs:
+        row['Nationcode'] = 'NZL'
+    sb[0].update(Function='NSA Team Coach', Arrival_date='02.03.2027', Fiscode=None)
+    fs[0].update(Function='NSA Professional', Arrival_date='06.03.2027', Fiscode=None)
+    upload(owner, 'SB', sb)
+    response = compose(upload(owner, 'FS', fs), owner)
+
+    assert response.status_code == 409, response.json
+    assert response.json['error'] == 'IMPORT_SHARED_PERSON_CONFLICT'
+    details = response.json['details']
+    assert {'function', 'arrivalDate'} <= set(details['fields'])
+    sources = {source['family']: source['values'] for source in details['sources']}
+    assert sources['Snowboard'] == {'function': 'NSA Team Coach', 'arrivalDate': 'Tue, 02 Mar 2027 00:00:00 GMT'}
+    assert sources['Freestyle'] == {'function': 'NSA Professional', 'arrivalDate': 'Sat, 06 Mar 2027 00:00:00 GMT'}
+    assert 'getrennt' in details['nextAction']
+    assert Athlete.query.count() == 0
