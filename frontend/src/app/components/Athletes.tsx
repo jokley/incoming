@@ -240,6 +240,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const partnerCandidates = people.filter(p => p.id !== athlete?.id && p.nationCode === athlete?.nationCode
     && [personName(p.firstname + ' ' + p.lastname), personName(p.lastname + ' ' + p.firstname)].includes(personName(stay.partner)));
   const partnerOpen = partnerCandidates.length === 1 && partnerCandidates[0].accommodationRequirement === 'UNRESOLVED';
+  const hasReportedPartner = Boolean(reportedRequests?.some(request => request.partner?.trim()));
+  const canDeferPartner = editableWish && shared && sourceSelected && !athlete?.sharedWithName
+    && hasReportedPartner && Boolean(stay.partner.trim());
+  const partnerError = fieldError?.field === 'sharedWithName' ? fieldError.message : undefined;
   const save = async (advance = false) => {
     if (!athlete || invalidSegments || invalidStay || partnerNeedsResolution || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
     setSaving(true);
@@ -361,9 +365,20 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               <FisDeviationBadge person={{...athlete, operativeAccommodationDeviations: deviations}} field="roomType"/>
             </div>
             <TextField size="small" label="Gewünschter Zimmerpartner" value={stay.requirement === 'REQUIRED' ? stay.partner : ''} disabled={!editableWish || !shared}
-              onChange={event => setStay(current => ({...current, partner: event.target.value, requirementTouched: true}))}
-              helperText={stay.requirement === 'REQUIRED' && shared && partnerOpen ? 'Unterkunftsbedarf dieser Person ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.' : undefined}
+              onChange={event => {
+                setFieldError(undefined);
+                setStay(current => ({...current, partner: event.target.value, requirementTouched: true}));
+              }}
+              error={Boolean(partnerError)}
+              helperText={partnerError ?? (stay.requirement === 'REQUIRED' && shared
+                ? partnerOpen ? 'Unterkunft des Wunschpartners ist noch offen. Eine gemeinsame Buchung ist derzeit gesperrt.'
+                  : hasReportedPartner && !stay.partner ? 'Gemeldeter Partnerwunsch offen. Unterkunft kann separat gespeichert werden.' : undefined
+                : undefined)}
               slotProps={{htmlInput: {maxLength: 200}}} />
+            {canDeferPartner && <Button size="small" onClick={() => {
+              setFieldError(undefined);
+              setStay(current => ({...current, partner: '', requirementTouched: true}));
+            }}>Partnerwunsch offenlassen</Button>}
             {partnerNeedsResolution && <Box>
               <Typography variant="body2" color="warning.main">Für diesen Zimmertyp zuerst den bestehenden Partnerwunsch klären.</Typography>
               <Button size="small" onClick={() => setStay(current => ({...current, partner: ''}))}>Partnerwunsch entfernen</Button>

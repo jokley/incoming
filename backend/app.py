@@ -3994,10 +3994,10 @@ def _update_athlete_operations(athlete, data):
                     room_changes.update(room_type=None, shared_with_name=None)
                     room_type = None
             if room_changes.get('shared_with_name') and not room_type:
-                return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Bitte einen gemeinsamen Zimmertyp wählen.'), 400
+                return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', field='sharedWithName', message='Bitte einen gemeinsamen Zimmertyp wählen.'), 400
             if 'shared' not in (room_type or '').casefold():
                 if room_changes.get('shared_with_name'):
-                    return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Ein Wunschpartner ist nur bei gemeinsamer Zimmernutzung möglich.'), 400
+                    return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', field='sharedWithName', message='Ein Wunschpartner ist nur bei gemeinsamer Zimmernutzung möglich.'), 400
                 if ('room_type' in room_changes and room_type != athlete.room_type
                         and athlete.shared_with_name
                         and not (data.get('confirmPartnerRemoval') is True and 'sharedWithName' in data
@@ -4009,7 +4009,7 @@ def _update_athlete_operations(athlete, data):
                 candidates = [{'firstname': a.firstname, 'lastname': a.lastname, 'nationCode': a.nation_code}
                               for a in event_query(Athlete).filter(Athlete.nation_code == athlete.nation_code, Athlete.id != athlete.id)]
                 if not _match_room_partner(room_changes['shared_with_name'], athlete.nation_code, candidates):
-                    return jsonify(error='ACCOMMODATION_PARTNER_UNCLEAR', message='Der Wunschpartner ist in dieser Nation nicht eindeutig zugeordnet.'), 409
+                    return jsonify(error='ACCOMMODATION_PARTNER_UNCLEAR', field='sharedWithName', message='Der Wunschpartner ist in dieser Nation nicht eindeutig zugeordnet.'), 409
         if room_changes.get('room_type', athlete.room_type) != athlete.room_type and (
                 athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA'):
             return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.', field='roomType'), 409
