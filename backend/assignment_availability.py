@@ -2,6 +2,7 @@
 from accommodation_requirements import NO_BOOKABLE_DEMAND
 from accommodation_scope import event_query
 from datetime import date
+from functools import cache
 from types import SimpleNamespace
 from accommodation_coverage import booking_intervals_overlap
 from accommodation_mutations import physical_room_usage
@@ -52,6 +53,16 @@ def shared_room_use(room_type, single_status):
     return (single_status != 'APPROVED_EXTRA'
             and _room_type_label(room_type) != 'single'
             and _normalize_text(room_type) != 'double alone')
+
+
+def multibed_use_allowed(capacity, person_count, *, shared_use, counts_as_single):
+    if counts_as_single:
+        return capacity == 2 and person_count == 1
+    return shared_use
+
+
+MULTIBED_SINGLE_USE_NOTE = 'Einzelbelegung im Mehrbettzimmer: wird als EZ gewertet.'
+MULTIBED_USE_MISMATCH = 'Dieses Mehrbettzimmer erlaubt die gewünschte Belegungsart nicht.'
 
 
 def standard_join_period(booking, start, end, *, shared_use):
@@ -141,8 +152,24 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
                      if row['checkInDate'] <= start.isoformat() < end.isoformat() <= row['checkOutDate']),
                     person.get('roomType'))
 
+    @cache
+    def allows_shared(identity, start, end):
+        return shared_room_use(requested_room(identity, start, end), people[identity].get('single_room_status'))
+
+    @cache
+    def slot_kind(name):
+        return _room_type_label(name)
+
+    @cache
+    def shared_multibed_kind(capacity, name):
+        return is_standard_multibed_room(capacity, name, None)
+
     def shared_use(ids, start, end):
-        return all(shared_room_use(requested_room(i, start, end), people[i].get('single_room_status')) for i in ids)
+        return all(allows_shared(i, start, end) for i in ids)
+
+    def shared_multibed(slot):
+        return not slot.get('apartmentLayout') and shared_multibed_kind(slot['capacity'], slot['roomTypeName'])
+
 
     validated = []
     seen = set()
@@ -194,6 +221,22 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
             guard_cache[cache_key] = failure
         return guard_cache[cache_key]
 
+    def single_use(slot, ids, start, end):
+        capacity = slot['capacity']
+        if (capacity == 2 and len(ids) == 1 and not shared_use(ids, start, end)
+                and shared_multibed(slot)):
+            return True
+        return default_counts_as_single(capacity, len(ids),
+            single_request=any(_room_type_label(requested_room(i, start, end)) == 'single' for i in ids),
+            approved_extra=any(people[i].get('single_room_status') == 'APPROVED_EXTRA' for i in ids))
+
+    def free_target(hotel, slot, ids, start, end, valid):
+        reason = eligibility(hotel, slot, ids, start, end, valid, [])
+        note = (not reason and slot['capacity'] == 2 and len(ids) == 1
+                and shared_multibed(slot) and not allows_shared(ids[0], start, end))
+        return {'slotId': slot['slotId'], 'status': 'blocked' if reason else 'warning' if note else 'valid',
+                'messages': [reason] if reason else [MULTIBED_SINGLE_USE_NOTE] if note else []}
+
     def eligibility(hotel, slot, ids, start, end, valid, extra):
         if not valid:
             return 'Offenen Unterkunftsbedarf prüfen.'
@@ -206,11 +249,12 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
         # Keep larger apartments and all capacity/date/occupancy guards unchanged.
         if slot['capacity'] == 2:
             allowed.append('appartment')
-        slot_kind = _room_type_label(slot['roomTypeName'])
-        shared_multibed = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
-        if shared_multibed and not shared_use(ids, start, end):
-            return 'Zimmer passt nicht zur gewünschten Einzelnutzung.'
-        if not shared_multibed and slot_kind not in allowed:
+        if shared_multibed(slot):
+            can_share = shared_use(ids, start, end)
+            single = not can_share and slot['capacity'] == 2 and len(ids) == 1
+            if not multibed_use_allowed(slot['capacity'], len(ids), shared_use=can_share, counts_as_single=single):
+                return MULTIBED_USE_MISMATCH
+        elif slot_kind(slot['roomTypeName']) not in allowed:
             return 'Zimmer passt nicht zum Zimmerwunsch.'
         key = (hotel['hotelId'], slot['roomTypeId'])
         rows = booking_index.get(key, []) + extra
@@ -228,8 +272,8 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
                 and not (booking.is_double_room and len(booking.occupants) == len(ids) == 1)):
             return 'Zimmer durch EZ-Nutzung gesperrt.'
         use_shared = shared_use(ids, start, end)
-        if is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout')) and not use_shared:
-            return 'Zimmer passt nicht zur gewünschten Einzelnutzung.'
+        if shared_multibed(slot) and not use_shared:
+            return MULTIBED_USE_MISMATCH
         period, reason = standard_join_period(booking, start, end, shared_use=use_shared)
         if reason:
             return reason
@@ -300,9 +344,9 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
                     options.extend({**slot, 'bedroomIndex': row['bedroomIndex']}
                                    for row in bedrooms if row['status'] == 'valid')
                     continue
-                reason = eligibility(hotel, slot, ids, start, end, valid, [])
-                results.append({'slotId': slot['slotId'], 'status': 'blocked' if reason else 'valid', 'messages': [reason] if reason else []})
-                if not reason:
+                target = free_target(hotel, slot, ids, start, end, valid)
+                results.append(target)
+                if target['status'] != 'blocked':
                     options.append(slot)
             join_options=[]
             for slot in hotel['slots']:
@@ -318,14 +362,16 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
             candidates.append((len(options)+len(join_options), key, ids, start, end, valid, options,join_options))
         # Individual buttons share this snapshot; no per-person HTTP requests.
         for key, ids, start, end, valid in validated:
+            if len(ids) == 1:
+                targets[f'{key}:athlete:{ids[0]}'] = targets[key]
+                continue
             for identity in ids:
                 results=targets.setdefault(f'{key}:athlete:{identity}', [])
                 for slot in hotel['slots']:
                     if slot.get('apartmentLayout'):
                         results.extend(apartment_targets(hotel, slot, [identity], start, end, valid))
                     else:
-                        reason=eligibility(hotel,slot,[identity],start,end,valid,[])
-                        results.append({'slotId':slot['slotId'],'status':'blocked' if reason else 'valid','messages':[reason] if reason else []})
+                        results.append(free_target(hotel, slot, [identity], start, end, valid))
                     for booking in booking_index.get((hotel['hotelId'],slot['roomTypeId']),[]):
                         if belongs_to_slot(booking, slot):
                             reason=join_reason(hotel,slot,booking,[identity],start,end,valid,[])
@@ -360,9 +406,12 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
             shared=False
             for room_type_id, extra in extra_by_type.items():
                 for reservation in extra:
-                    if (reservation.check_in_date==start and reservation.check_out_date==end
+                    provisional_slot = getattr(reservation, 'provisional_slot', None)
+                    if (provisional_slot and reservation.check_in_date == start and reservation.check_out_date == end
                             and not reservation.counts_as_single
-                            and reservation.occupant_count+len(ids)<=reservation.capacity):
+                            and reservation.occupant_count + len(ids) <= reservation.capacity
+                            and (not shared_multibed(provisional_slot)
+                                 or shared_use(ids, start, end))):
                         reservation.occupant_count+=len(ids)
                         accommodated.update((identity,key) for identity in ids)
                         shared=True
@@ -385,18 +434,15 @@ def project(planning, needs, population_ids, loaded=None, *, include_fit=True):
                         break
                     continue
                 if eligibility(hotel, slot, ids, start, end, valid, extra) is None:
-                    single_use = default_counts_as_single(slot['capacity'], len(ids),
-                        single_request=any(_room_type_label(requested_room(i, start, end)) == 'single' for i in ids),
-                        approved_extra=any(people[i].get('single_room_status') == 'APPROVED_EXTRA' for i in ids))
                     extra.append(SimpleNamespace(id=-len(extra)-1, room_number=slot['roomNumber'],
                         check_in_date=start, check_out_date=end, capacity=slot['capacity'],
-                        occupant_count=len(ids), counts_as_single=single_use))
+                        occupant_count=len(ids), counts_as_single=single_use(slot, ids, start, end), provisional_slot=slot))
                     accommodated.update((identity, key) for identity in ids)
                     break
         required = {(identity, key) for key, ids, *_ in validated for identity in ids
                     if identity in people and people[identity].get('accommodationRequirement') not in NO_BOOKABLE_DEMAND}
         total_people = {identity for identity, _ in required}
-        complete_people = {identity for identity in total_people if all(pair in accommodated for pair in required if pair[0] == identity)}
+        complete_people = total_people - {identity for identity, _ in required - accommodated}
         count = len(complete_people)
         used = any(str(o.athlete_id) in population_ids for b in bookings if str(b.hotel_id) == hotel['hotelId'] for o in b.occupants)
         state = 'FIT_ALL' if required and accommodated == required else 'FIT_PARTIAL' if accommodated else 'NO_FIT'

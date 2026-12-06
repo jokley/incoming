@@ -89,7 +89,8 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
         if release_single_use:
             _require(target and target.is_double_room and len(target.occupants) == 1 and target.effective_counts_as_single,
                      'SINGLE_USE_CHANGED', 'Die EZ-Nutzung oder Zimmerbelegung hat sich geändert. Bitte erneut prüfen.')
-        from assignment_availability import is_standard_multibed_room, shared_room_use, standard_join_period
+        from assignment_availability import (is_standard_multibed_room, shared_room_use, standard_join_period,
+            multibed_use_allowed, MULTIBED_USE_MISMATCH)
         people = [person, *additional_people]
         shared_use = all(shared_room_use(
             (operative_stay_segment(member, start, end) or {}).get('roomType', member.room_type),
@@ -145,8 +146,8 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             payload_data['athleteIds'].extend(str(o.athlete_id) for o in target.occupants)
         room_type = target.room_type if target else db.session.get(RoomType, int(payload_data['roomTypeId'])) if payload_data['roomTypeId'] else None
         if room_type and not existing and is_standard_multibed_room(room_type.max_persons, room_type.name, room_type.apartment_layout):
-            _require(shared_use and not payload_data.get('countsAsSingle'), 'ROOM_USE_MISMATCH',
-                     'Mehrbettzimmer für gemeinsame Nutzung wählen oder die Einzelnutzung separat zuweisen.')
+            _require(not target or multibed_use_allowed(room_type.max_persons, len(people),
+                shared_use=shared_use, counts_as_single=False), 'ROOM_USE_MISMATCH', MULTIBED_USE_MISMATCH)
         payload, _, error = _validate_booking_payload(payload_data,
             existing_booking=target or (existing if not shared else None),
             person_booking_exclusion_id=existing.id if existing else None,

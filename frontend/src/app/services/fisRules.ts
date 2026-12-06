@@ -14,6 +14,7 @@ export interface PersonDispositionStatus {
   accommodationRequirement: AccommodationRequirement;
   sportFamilies: string[]; quotaDisciplines: string[]; quotaContexts: string[][];
   matchesContextFilters: boolean;
+  competitions?: Array<import('./competitionPresentation').CompetitionMembership & { id: string }>;
   accommodation: AccommodationCoverage;
   roomPreference: {
     reportedValue: string | null; reportedKind: 'SINGLE' | 'DOUBLE' | 'DOUBLE_ALONE' | 'UNKNOWN';

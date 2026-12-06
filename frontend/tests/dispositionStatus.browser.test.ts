@@ -451,15 +451,28 @@ test('provisional real people remain draggable and blocked selections preserve r
  const row=()=>({areaId:'stable-area',eventId:'1',nationCode:'FIN',discipline:'Freeski Park & Pipe',personalGender:'M',sportFamilies:['Freestyle'],reportedCount:8,expectedTotal:null,selectedCount:blocked?null:total,usesVirtualPlanning:false,virtualPlaces:0,replacedPersonIds:blocked?[]:people.slice(total??8).map(p=>p.id),bookedPeopleCount:blocked?2:0,status:blocked?'CONFLICT':'PLANNED',conflict:blocked,reasons:blocked?['Importreihenfolge nicht eindeutig; Unterkunftsbedarf klären.']:[],editable:true,worldChampionCount:0,people:[],...interval,note:null,baseToken:'current',revision:0,updatedBy:null,updatedAt:null});
  const policy=()=>({replacedPersonIds:row().replacedPersonIds,provisionalPersonIds:blocked?[]:people.slice(0,total??8).map(p=>p.id),groups:blocked?[row()]:[],zeroGroups:[],controlledAreas:1,zeroAreas:0,virtualPlaces:0,conflicts:blocked?1:0});
  const units=()=>people.map(p=>({unitId:'u'+p.id,nationCode:'FIN',sourceRowKey:p.id,occupants:[{...p,athleteId:p.id,provisionalAccommodation:Boolean(policy().provisionalPersonIds.includes(p.id))}],roomType:'Double shared',roomTypeLabel:'double',roomCategoryLabel:'dz',occupantCount:1,...interval,specialMealFlags:[],statusBadges:[],assignmentWarnings:[],isFullyAssigned:false}));
- const projected=()=>people.map(p=>({personId:p.id,eventId:'1',name:p.name,nationCode:'FIN',personalGender:'M',personType:'ATHLETE',function:'Athlete',accommodationRequirement:'REQUIRED',sportFamilies:['Freestyle'],quotaDisciplines:p.quotaDisciplines,quotaContexts:[],matchesContextFilters:true,accommodation:p.accommodationCoverage,roomPreference:{reportedValue:p.roomType,reportedKind:'DOUBLE',status:'UNASSIGNED',hasMismatch:false,segments:[]},singleRoom:{status:'NO_SINGLE_USE',hasSingleUse:false,context:null,eligibleContexts:[],bookingIds:[],storedApprovalId:null,applicableApprovalId:null,approvalApplicable:false,approvedContexts:[],exemptionReason:null,reason:null}}));
+ const projected=()=>people.map(p=>({personId:p.id,eventId:'1',name:p.name,nationCode:p.nationCode,personalGender:p.gender,personType:p.function==='Athlete'?'ATHLETE':'OFFICIAL',function:p.function,competitions:p.competitions,accommodationRequirement:'REQUIRED',sportFamilies:['Freestyle'],quotaDisciplines:p.quotaDisciplines,quotaContexts:[],matchesContextFilters:true,accommodation:p.accommodationCoverage,roomPreference:{reportedValue:p.roomType,reportedKind:'DOUBLE',status:'UNASSIGNED',hasMismatch:false,segments:[]},singleRoom:{status:'NO_SINGLE_USE',hasSingleUse:false,context:null,eligibleContexts:[],bookingIds:[],storedApprovalId:null,applicableApprovalId:null,approvalApplicable:false,approvedContexts:[],exemptionReason:null,reason:null}}));
+ const availabilityRequests: string[][] = [];
+ let releaseOldFit = () => {};
+ let holdOldFit: Promise<void> | undefined;
+ const hotels = [{hotelId:'fit',hotelName:'Hotel Ganz',slots:[]}, {hotelId:'partial',hotelName:'Hotel Teil',slots:[]}];
  const event={id:'1',name:'Provisional synthetic',active:true};const errors:string[]=[],writes:string[]=[];
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/api/**',async route=>{
   const req=route.request(),url=new URL(req.url()),path=url.pathname.slice(4);
   if(req.method()==='PUT'&&path==='/athletes/arrival-planning/stable-area'){total=req.postDataJSON().expectedTotal;writes.push(path);return route.fulfill({json:row()});}
-  if(path==='/fis/official-quotas')return route.fulfill({json:{rows:[],unallocatedSingleRooms:[],personStatuses:projected(),personPlanning:policy(),personSummary:{peopleTotal:8,accommodationPeopleRequired:8,fullyAssigned:blocked?2:0,unassigned:blocked?6:8,partiallyAssigned:0,accommodationConflicts:0,roomPreferenceMismatches:0,pendingSingleRoomPeople:0,contextlessPendingSingleRoomPeople:0,operationalAccommodationDemand:8,virtualPlaces:row().virtualPlaces,virtualGroups:0,planningConflicts:blocked?1:0},personFilters:{nationCode:url.searchParams.get('nationCode'),discipline:url.searchParams.get('discipline'),gender:url.searchParams.get('gender'),sportFamily:url.searchParams.get('sportFamily'),personType:url.searchParams.get('personType'),personalGender:null,contextlessPendingIncluded:true}}});
-  if(path==='/assignments/availability')return route.fulfill({json:{targets:{},hotels:{}}});
-  const bodies:Record<string,unknown>={'/auth/me':{username:'tester',displayName:'Tester',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/athletes':people,'/athletes/arrival-planning':{eventId:'1',nationCode:url.searchParams.get('nationCode'),reportedCount:8,rows:[row()]},'/assignments/planning-view':{timeline:{startDate:interval.checkInDate,endDate:interval.checkOutDate},units:{unassigned:units(),assigned:[]},hotels:[],validationByUnit:{},athletePlanning:policy()}};
+  if(path==='/fis/official-quotas')return route.fulfill({json:{rows:[],unallocatedSingleRooms:[],personStatuses:projected().filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')),personPlanning:policy(),personSummary:{peopleTotal:people.filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')).length,accommodationPeopleRequired:people.length,fullyAssigned:blocked?2:0,unassigned:people.filter(p=>!url.searchParams.get('nationCode')||p.nationCode===url.searchParams.get('nationCode')).length-(blocked?2:0),partiallyAssigned:0,accommodationConflicts:0,roomPreferenceMismatches:0,pendingSingleRoomPeople:0,contextlessPendingSingleRoomPeople:0,operationalAccommodationDemand:8,virtualPlaces:row().virtualPlaces,virtualGroups:0,planningConflicts:blocked?1:0},personFilters:{nationCode:url.searchParams.get('nationCode'),discipline:url.searchParams.get('discipline'),gender:url.searchParams.get('gender'),sportFamily:url.searchParams.get('sportFamily'),personType:url.searchParams.get('personType'),personalGender:null,contextlessPendingIncluded:true}}});
+  if(path==='/assignments/availability'){
+   const ids=req.postDataJSON().needs.flatMap((need:{athleteIds:string[]})=>need.athleteIds);
+   availabilityRequests.push(ids);
+   const full = ids.includes('8');
+   if (full && holdOldFit) await holdOldFit;
+   return route.fulfill({json:{targets:{},hotels:{
+    fit:{state:full?'FIT_ALL':'NO_FIT',count:full?1:0,total:ids.length,conservative:false},
+    partial:{state:'FIT_PARTIAL',count:0,total:ids.length,conservative:true},
+   }}});
+  }
+  const bodies:Record<string,unknown>={'/auth/me':{username:'tester',displayName:'Tester',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/athletes':people,'/athletes/arrival-planning':{eventId:'1',nationCode:url.searchParams.get('nationCode'),reportedCount:8,rows:[row()]},'/assignments/planning-view':{timeline:{startDate:interval.checkInDate,endDate:interval.checkOutDate},units:{unassigned:units(),assigned:[]},hotels,validationByUnit:{},athletePlanning:policy()}};
   return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
  });
  await page.goto(`${origin}/assignments`);
@@ -493,11 +506,12 @@ test('provisional real people remain draggable and blocked selections preserve r
    name:'Extra '+i,firstname:'Extra '+i,competitions:[]})));
  Object.assign(people[7], {function:'NSA Coach', competitions:[team,dualTeam,halfpipe,bigAir]});
  Object.assign(people.at(-1), {competitions:[aerials]});
+ Object.assign(people.at(-2), {gender:'W'});
  Object.assign(people.at(-2), {competitions:[moguls]});
  Object.assign(people.at(-3), {competitions:[halfpipe,bigAir,slopestyle]});
  await page.reload();
  const competitionFilter=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Bewerbe'})});
- await competitionFilter.waitFor();
+ await competitionFilter.waitFor({timeout:20000});
  assert.equal(await cards.count(),50);
  const lateCard=page.getByRole('group',{name:/^Extra 54 ·/});
  assert.equal(await lateCard.count(),0);
@@ -526,6 +540,41 @@ test('provisional real people remain draggable and blocked selections preserve r
  await search.fill('Aerials Team');
  await official.waitFor();
  assert.equal(await cards.count(),1);
+ const work=page.getByRole('region',{name:'Personen Soll/Ist'});
+ await work.getByText('1 Person',{exact:true}).waitFor();
+ assert.equal(await work.getByRole('button',{name:'Nicht zugewiesen 1',exact:true}).count(),1);
+ await search.fill('');
+ await competitionFilter.selectOption('Moguls');
+ await work.getByText('2 Personen',{exact:true}).waitFor();
+ const gender=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Gender'})});
+ const nation=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ await nation.selectOption('FIN');
+ await gender.selectOption('M');
+ await work.getByText('1 Person',{exact:true}).waitFor();
+ await official.waitFor();
+ await page.getByLabel('Synchron',{exact:true}).check();
+ const hotelFilter=page.getByRole('combobox',{name:'Hotels'});
+ await hotelFilter.selectOption('fit');
+ await page.getByText('Hotel Ganz',{exact:true}).waitFor();
+ assert.deepEqual(availabilityRequests.at(-1),['8']);
+ assert.equal(await page.getByText('Hotel Teil',{exact:true}).count(),0);
+ await search.fill('Extra');
+ await page.getByText('Hotel-Eignung wird geprüft …',{exact:true}).waitFor();
+ assert.equal(await page.getByText('Hotel Ganz',{exact:true}).count(),0);
+ await page.getByText('Kein disponierbarer offener Bedarf in dieser Auswahl.',{exact:true}).waitFor();
+ holdOldFit=new Promise(resolve=>{releaseOldFit=resolve;});
+ const older=page.waitForRequest(req=>req.url().endsWith('/assignments/availability') && req.postDataJSON().needs[0]?.athleteIds.includes('8'));
+ await search.fill('');
+ await older;
+ await gender.selectOption('F');
+ await page.getByText('Kein Hotel nimmt nachweislich den gesamten Bedarf auf.',{exact:true}).waitFor();
+ assert.deepEqual(availabilityRequests.at(-1),['153']);
+ const oldResponse=page.waitForResponse(resp=>resp.url().endsWith('/assignments/availability') && resp.request().postDataJSON().needs[0]?.athleteIds.includes('8'));
+ releaseOldFit();
+ await oldResponse;
+ await hotelFilter.selectOption('partial');
+ await page.getByText('Hotel Teil',{exact:true}).waitFor();
+ assert.equal(await page.getByText('Hotel Ganz',{exact:true}).count(),0);
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
 });
 

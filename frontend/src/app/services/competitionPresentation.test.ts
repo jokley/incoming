@@ -83,7 +83,9 @@ test('disposition groups retain the complete FIS names for search and details', 
   assert.equal(dispositionCompetitionSummary([...park, ...moguls]), 'Multi');
   assert.equal(dispositionCompetitionSummary(), '');
   assert.equal(dispositionCompetitionGroup({name: 'Mixed Snowboard Cross Team'}), 'Snowboard Cross');
-  assert.equal(dispositionCompetitionGroup({name: 'Mixed Parallel Team'}), 'Parallel Team');
+  const parallel = [{name: "Men's Parallel Giant Slalom"}, {name: "Women's Parallel Slalom"}, {name: 'Mixed Parallel Team'}];
+  assert.equal(dispositionCompetitionSummary(parallel), 'Parallel');
+  assert.deepEqual(competitionBaseNames(parallel), ['Parallel Giant Slalom', 'Parallel Slalom', 'Parallel Team']);
   assert.match(dispositionCompetitionSearchText([{name: 'Dual Moguls Team'}]), /^Moguls Dual Moguls Team/);
   assert.match(competitionMembershipList(moguls), /Women's Dual Moguls · Dual Moguls Team/);
 });
