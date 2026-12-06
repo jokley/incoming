@@ -147,3 +147,118 @@ def confirm_links(session, data, username):
             confirmation='Explizite personenbezogene Zuordnung; keine Unterkunfts-, Tarif- oder Quotengenehmigung.')
         db.session.add(ImportSessionEvent(session_id=session.id,version_id=session.current_version_id,event_type='OFFICIAL_SOURCE_LINK',
             title='Official quellenbezogen zugeordnet',description=json.dumps(doc,ensure_ascii=False),username=username))
+
+
+REVIEW_EVENT = 'OFFICIAL_FIELD_REVIEW'
+REVIEW_ROLES = ('NSA Coach', 'NSA Professional', 'NSA Team Coach')
+
+
+def field_reviews(session):
+    from .workflow import versions_after_archive
+    entries = [entry for entry in session.history if entry.event_type == REVIEW_EVENT]
+    if not entries:
+        return {}
+    versions = {version.id for version in versions_after_archive(session)}
+    result = {}
+    for entry in sorted(entries, key=lambda row: row.id):
+        if entry.version_id not in versions:
+            continue
+        data = json.loads(entry.description)
+        result[data['personKey'], data['field']] = {**data, 'username': entry.username,
+                                                    'createdAt': entry.created_at.isoformat()}
+    return result
+
+
+def shared_field_review(person, incoming, prior, current, previous_source, current_source, existing, reviews, operative_accommodation):
+    """Offer only stable Official identities and already understood quota roles."""
+    from .normalization import parse_date
+    from .change_plan import digest
+    strong = (person.get('confirmedOfficialLinkId') and
+              person.get('confirmedOfficialLinkId') == incoming.get('confirmedOfficialLinkId')) or (
+              person.get('competitorId') and person.get('competitorId') == incoming.get('competitorId'))
+    if (not strong or person.get('fisCode') or incoming.get('fisCode')
+            or any(p.get('function') not in REVIEW_ROLES for p in (person, incoming))
+            or not prior.source_hash or not current.source_hash):
+        return None
+    if existing and existing.function not in (*REVIEW_ROLES, 'Official'):
+        return None
+
+    sources = []
+    for p, version, source in ((person, prior, previous_source), (incoming, current, current_source)):
+        start, end = (parse_date(p.get(field)) for field in ('arrivalDate', 'departureDate'))
+        sources.append(dict(family=source['replacementScope']['family'], versionId=version.id,
+                            hash=version.source_hash, row=p.get('sourceRowNumber', p.get('rowNumber')),
+                            staffId=p.get('sourceCompetitorId') or p.get('competitorId'),
+                            function=p['function'],
+                            arrivalDate=start.isoformat() if start else None,
+                            departureDate=end.isoformat() if end else None))
+    protected = bool(existing and (
+        existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+        or existing.fis_room_assignments_as_person2 or existing.operative_stay_segments
+        or existing.single_room_decision_id or existing.single_room_status == 'APPROVED_EXTRA'
+        or existing.accommodation_rate_approval_id or existing.accommodation_requirement_source == 'MANUAL'
+        or existing.accommodation_rate_source == 'MANUAL' or existing.single_room_quota_exempt_reason
+        or existing.id in operative_accommodation
+    ))
+    linked_rooms = any(
+        p.get('sharedWithName') or any(p['matchKey'] in (r.get('person1Key'), r.get('person2Key'))
+                                      for r in source.get('rooms', ()))
+        for p, source in ((person, previous_source), (incoming, current_source))
+    )
+    fields = {}
+    for field in ('function', 'stay'):
+        keys = ('function',) if field == 'function' else ('arrivalDate', 'departureDate')
+        previous = reviews.get((person['matchKey'], field))
+        if not previous and all(sources[0][key] == sources[1][key] for key in keys):
+            continue
+        fingerprint = digest([dict(family=source['family'], staffId=source['staffId'],
+                                   **{key: source[key] for key in keys}) for source in sources])
+        decision = previous if previous and previous['fingerprint'] == fingerprint else None
+        if decision and protected:
+            actual = existing.function if field == 'function' else {
+                'arrivalDate': existing.arrival_date.isoformat() if existing.arrival_date else None,
+                'departureDate': existing.departure_date.isoformat() if existing.departure_date else None,
+            }
+            if decision['value'] != actual:
+                decision = None
+        fields[field] = dict(fingerprint=fingerprint, decision=decision, previous=previous,
+                             blocked=protected or (field == 'stay' and linked_rooms))
+        if field == 'stay' and linked_rooms:
+            fields[field]['decision'] = None
+    return dict(sources=sources, roles=list(REVIEW_ROLES), fields=fields) if fields else None
+
+
+def record_field_review(session, preview, command, username, reason):
+    from models import db, ImportSessionEvent
+    from .normalization import parse_date
+    from .workflow import require_submission_sources
+    require_submission_sources(session, preview)
+    key, field, origin = (command.get(name) for name in ('personKey', 'field', 'origin'))
+    person = next((p for p in preview['people'] if p['matchKey'] == key), None)
+    review = (person or {}).get('sharedOfficialReview', {})
+    item = review.get('fields', {}).get(field) if isinstance(field, str) else None
+    if not item or item['blocked'] or command.get('fingerprint') != item['fingerprint']:
+        raise ImportValidationError('OFFICIAL_FIELD_REVIEW_BLOCKED', 'Feld kann in diesem Prüfstand nicht entschieden werden.')
+    source = next((s for s in review['sources'] if s['family'] == origin), None)
+    if not source and origin != 'MANUAL':
+        raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte eine Quelle oder eine manuelle Entscheidung wählen.')
+    if field == 'function':
+        value = source['function'] if source else command.get('value')
+        if value not in REVIEW_ROLES:
+            raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte eine zulässige Official-Funktion wählen.')
+    else:
+        raw = source or command.get('value')
+        dates = [parse_date(raw[k]) for k in ('arrivalDate', 'departureDate')] if isinstance(raw, dict) and all(
+            isinstance(raw.get(k), str) and len(raw[k]) <= 10 for k in ('arrivalDate', 'departureDate')) else []
+        if not dates or not all(dates) or dates[0] >= dates[1]:
+            raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte einen gültigen Aufenthalt angeben.')
+        value = dict(arrivalDate=dates[0].isoformat(), departureDate=dates[1].isoformat())
+    if item['decision'] and item['decision']['value'] == value and item['decision']['origin'] == origin:
+        return
+    record = dict(personKey=key, field=field, origin=origin, value=value,
+                  fingerprint=item['fingerprint'], sources=review['sources'], reason=reason)
+    db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
+        event_type=REVIEW_EVENT, title='Gemeinsame Official-Angabe geprüft',
+        description=json.dumps(record, ensure_ascii=False), username=username))
+    db.session.flush()
+    db.session.expire(session, ['history'])

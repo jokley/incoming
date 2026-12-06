@@ -894,3 +894,74 @@ test('analytics switches between event, saved Excel drafts, imported people and 
  await page.getByRole('button',{name:/CZE.*2 Bettennächte/}).waitFor();
 
 });
+
+test('joint Official decisions are saved independently in the existing person dialog', async t => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const vite = await createServer({root, configFile: `${root}vite.config.ts`, envFile:false,
+    define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')}, base:'/', cacheDir:await mkdtemp(`${tmpdir()}/official-review-`),
+    server:{host:'127.0.0.1', port:0, open:false, hmr:false, ws:false}});
+  t.after(() => vite.close());
+  await vite.listen();
+  const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+  const browser = await chromium.launch({headless:true, executablePath:'/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  const fields: NonNullable<import('../src/app/types').FisImportPreviewPerson['sharedOfficialReview']>['fields'] = {
+    function:{fingerprint:'role', blocked:false, decision:null, previous:null},
+    stay:{fingerprint:'stay', blocked:false, decision:null, previous:null},
+  };
+  const person = {matchKey:'staff', firstname:'Synthetic', lastname:'Official', nationCode:'NZL', rowNumber:2,
+    function:'NSA Professional', roomType:'Double shared', accommodationRequirement:'REQUIRED',
+    arrivalDate:'2027-03-06', departureDate:'2027-03-22',
+    sharedOfficialReview:{roles:['NSA Professional','NSA Team Coach'], fields, sources:[
+      {family:'Freestyle',versionId:10,function:'NSA Professional',arrivalDate:'2027-03-06',departureDate:'2027-03-22'},
+      {family:'Snowboard',versionId:20,function:'NSA Team Coach',arrivalDate:'2027-03-02',departureDate:'2027-03-22'},
+    ]}};
+  const event = {id:'1',name:'Synthetic event',active:true,year:2027,planningPeriods:[]};
+  const submissions = [{family:'Freestyle',versionId:'10',people:1,status:'DRAFT'},{family:'Snowboard',versionId:'20',people:1,status:'DRAFT'}];
+  let revision = 30;
+  const submissionsSaved: string[] = [];
+  const session = () => {
+    const errors = Object.values(fields).some(field => field && !field.decision)
+      ? [{code:'IMPORT_SHARED_PERSON_CONFLICT',message:'Official-Funktion oder Aufenthalt ausdrücklich prüfen.',details:{personKey:'staff'}}] : [];
+    return {id:'1',nation:'NZL',status:'PROFESSIONALLY_REVIEWED',errors:errors.length,warnings:0,version:revision,
+      currentVersionId:String(revision),uploadedAt:'2026-11-15T12:00:00Z',currentVersion:null,versions:[],history:[],approvals:[],submissions,
+      preview:{eventId:'1',people:[person],rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
+        submissionSources:{Freestyle:10,Snowboard:20},replacementScope:{kind:'SPORT_FAMILY'},
+        changePlan:{digest:`plan-${revision}`,people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},
+          operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},
+        dispositionAnalysis:{changes:[],categories:Object.fromEntries(['removedAthletes','dispositionAffected','quotaAffected'].map(name=>[name,{records:[]}]))}},
+      importControl:{people:[{personKey:'staff',competitions:[],quotaContexts:[]}],issues:[],competitions:[]}};
+  };
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname.slice(4);
+    if (path === '/import/sessions/1/recheck') {
+      const body = route.request().postDataJSON();
+      const command = body.officialFieldReview as import('../src/app/types').SharedOfficialDecision & {personKey:string};
+      assert.equal(command.personKey, 'staff');
+      assert.equal(body.versionId, String(revision));
+      assert.equal(body.planDigest, `plan-${revision}`);
+      submissionsSaved.push(command.field);
+      const value = command.field === 'function' ? 'NSA Team Coach' : {arrivalDate:'2027-03-06', departureDate:'2027-03-22'};
+      fields[command.field]!.decision = {...command,value};
+      revision++;
+      return route.fulfill({json:session()});
+    }
+    const bodies: Record<string,unknown> = {'/auth/me':{username:'local-admin',groups:['incoming-admin'],permissions:['*']},
+      '/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},
+      '/import/sessions':[session()],'/import/sessions/1':session()};
+    return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
+  });
+  await page.goto(`${origin}/import?sessionId=1`);
+  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
+  const dialog = page.getByRole('dialog',{name:'Synthetic Official'});
+  await dialog.getByRole('group',{name:'Operative Official-Funktion'}).getByRole('button',{name:'Snowboard übernehmen'}).click();
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
+  await dialog.getByText('Gespeichert: NSA Team Coach · Snowboard',{exact:true}).waitFor();
+  await dialog.getByRole('group',{name:'Operativer Aufenthalt'}).getByRole('button',{name:'Freestyle übernehmen'}).click();
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
+  await dialog.getByText('Gespeichert: 2027-03-06 – 2027-03-22 · Freestyle',{exact:true}).waitFor();
+  assert.deepEqual(submissionsSaved,['function','stay']);
+});

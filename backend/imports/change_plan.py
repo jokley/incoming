@@ -123,6 +123,7 @@ def build_plan(preview, read_context, *, version=None):
     single_bookings = {b['id'] for b in snapshot['bookings'] if b['counts_as_single']}
     protected_people = {p['id'] for p in snapshot['people'] if p.get('single_room_decision_id') or p.get('accommodation_rate_approval_id') or (p.get('room_type') or '').strip().lower() in {'single','double single'}}
     protected_people |= {o['athlete_id'] for o in snapshot['occupants'] if o['room_booking_id'] in single_bookings}
+    reviewed_officials = None
     matched = set()
     roster=[preview_approval_person(p,competitions_by_id=read_context.competitions_by_id) for p in preview['people']]
     for p in preview['people']:
@@ -152,12 +153,21 @@ def build_plan(preview, read_context, *, version=None):
             if k not in {'athletes_last_seen_at','roomlist_last_seen_at'} and getattr(clone,k)!=v]
         identity.update(changes=changes, approvalId=existing.single_room_decision_id,
             approvalApplicability='APPLICABLE' if existing.single_room_decision_id and applicable_approval_groups(existing.single_room_decision,preview_approval_person(p,competitions_by_id=read_context.competitions_by_id),p['matchKey'],roster) else 'REVIEW_REQUIRED' if existing.single_room_decision_id else 'NONE')
+        was_reviewed = False
+        if version and any(c['field'] in {'arrival_date', 'departure_date', 'function'} for c in changes):
+            if reviewed_officials is None:
+                from .official_links import field_reviews
+                reviewed_officials = {key for key, _ in field_reviews(version.session)}
+            was_reviewed = bool({p['matchKey'], existing.competitor_id} & reviewed_officials)
+            if was_reviewed and (not family or len(family) > 1) and not p.get('sharedOfficialReview'):
+                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT',
+                    'Geprüfte Official-Angaben nur mit beiden Teilmeldungen gemeinsam ändern.')
         if family and (before - in_scope or not before):
             conflicts = [change for change in changes if change['field'] not in {'discipline','entry_date','last_update','entries_sent_date'}]
             if before - in_scope:
                 changes[:] = conflicts  # Other-source export metadata is not applied to a shared person.
             linked=p.get('confirmedOfficialLinkId') in {link['id'] for link in read_context.official_links}
-            if (conflicts or (existing.id in protected_people and before-incoming)) and linked:
+            if (conflicts or (existing.id in protected_people and before-incoming)) and (linked or was_reviewed):
                 problem=dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Bestand einer gemeinsamen Person würde geändert. Gemeinsamen Quellenstand und Unterkunft ausdrücklich klären.',details={'personId':existing.id,'fields':[c['field'] for c in conflicts] or ['competitionIds'],'singleScopeReview':True})
                 if problem not in preview.setdefault('errors',[]):preview['errors'].append(problem)
                 preview['isValid']=False
