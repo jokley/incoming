@@ -54,3 +54,18 @@ test('person task categories select server statuses once, including fully housed
  const conflict=person('4','CONFLICT','MISMATCH','PENDING');
  assert.deepEqual(personStatusIndicators(conflict).map(i=>i.kind),['single','conflict']);
 });
+
+test('filtered counters read server coverage and do not treat excluded demand as open', async () => {
+ const {summarizeFilteredPeople}=await import('./assignmentPresentation.ts');
+ const person=(status:string, requirement='REQUIRED')=>({
+  accommodationRequirement:requirement, accommodation:{coverageStatus:status},
+  roomPreference:{hasMismatch:false}, singleRoom:{status:'NO_SINGLE_USE'}
+ }) as import('./fisRules.ts').PersonDispositionStatus;
+ const summary=summarizeFilteredPeople([
+  person('FULLY_ASSIGNED'),person('PARTIALLY_ASSIGNED'),person('UNASSIGNED'),
+  person('NO_ROOM','NO_ROOM'),person('NO_ROOM','NO_DISPO'),person('NO_ROOM','UNRESOLVED'),
+ ]);
+ assert.equal(summary.peopleTotal,6);
+ assert.equal(summary.accommodationPeopleRequired,3);
+ assert.deepEqual([summary.fullyAssigned,summary.partiallyAssigned,summary.unassigned],[1,1,1]);
+});

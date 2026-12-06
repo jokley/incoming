@@ -92,6 +92,7 @@ export function competitionSearchText(memberships?: readonly CompetitionMembersh
 export function dispositionCompetitionGroup(membership: CompetitionMembership): string {
   const base = competitionBaseName(membership);
   if (base === 'Dual Moguls' || base === 'Moguls Team') return 'Moguls';
+  if (['Parallel Giant Slalom', 'Parallel Slalom', 'Parallel Team'].includes(base)) return 'Parallel';
   return disciplineDisplayName(base);
 }
 

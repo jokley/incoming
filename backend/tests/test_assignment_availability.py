@@ -560,3 +560,38 @@ def test_explicit_contingents_preserve_adjacent_capacity_and_booking_identity(st
     retired = [slot for slot in slots() if slot['inventoryId'] is None]
     assert [b['bookingId'] for slot in retired for b in slot['bookings']] == [early_id]
     assert db.session.get(RoomBooking,int(early_id)).room_number == early['roomNumber']
+
+
+@pytest.mark.parametrize('label,capacity,allowed', [(3,2,True), (4,2,True), (4,4,False)])
+def test_multibed_single_wish_preview_and_booked_use(state, label, capacity, allowed):
+    client, people, hotel, room_type = state
+    room_type.name, room_type.max_persons = f'{label}BZ / DU', capacity
+    people[0].room_type = 'Single'
+    db.session.commit()
+
+    preview = projection(state)
+    assert preview['hotels'][str(hotel.id)]['state'] == ('FIT_ALL' if allowed else 'NO_FIT')
+    assert all(row['status'] == ('warning' if allowed else 'blocked') for row in preview['targets']['0'])
+    response = client.post(path(people[0]), json=data(state, 14, 27))
+    assert response.status_code == (201 if allowed else 400), response.json
+    if allowed:
+        booking = RoomBooking.query.one()
+        assert booking.effective_counts_as_single
+        assert len(booking.occupants) == 1
+        assert client.post(path(people[1]), json=data(state, 14, 27, joinBookingId=booking.id)).json['reasonCode'] == 'ROOM_SINGLE_USE'
+    else:
+        assert response.json['reasonCode'] == 'ROOM_USE_MISMATCH'
+        assert RoomBooking.query.count() == 0
+
+
+def test_fit_does_not_count_single_wish_as_shared_provisional_capacity(state):
+    _, people, hotel, room_type = state
+    room_type.name, room_type.max_persons = '4BZ / DU', 4
+    people[0].room_type = 'Double shared'
+    people[1].room_type = 'Single'
+    HotelRoomInventory.query.one().room_count = 1
+    db.session.commit()
+
+    fit = projection(state, (0, 1))['hotels'][str(hotel.id)]
+    assert fit == dict(state='FIT_PARTIAL', count=1, total=2, alreadyUsed=False, conservative=True)
+    assert RoomBooking.query.count() == 0

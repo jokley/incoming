@@ -1,3 +1,4 @@
+import { requiresAccommodation } from './accommodationRequirement.ts';
 import { dispositionCompetitionSummary, type CompetitionMembership } from './competitionPresentation.ts';
 import type { AssignmentSlot, RoomBookingUnit, RoomBookingUnitOccupant } from '../types.ts';
 
@@ -79,4 +80,27 @@ export function personStatusIndicators(person?:PersonDispositionStatus) {
  if(person.accommodation.coverageStatus!=='CONFLICT')indicators.push({kind:'coverage',label:accommodationStatusText[person.accommodation.coverageStatus],tone:person.accommodation.coverageStatus==='FULLY_ASSIGNED'?'success':'neutral'});
  if(person.singleRoom.status!=='PENDING')indicators.push({kind:'single',label:singleStatusText[person.singleRoom.status],tone:['COVERED','APPROVED_EXTRA','EXEMPT'].includes(person.singleRoom.status)?'success':'neutral'});
  return indicators.slice(0,2);
+}
+
+export function summarizeFilteredPeople(people: PersonDispositionStatus[]): PersonDispositionSummary {
+  const summary: PersonDispositionSummary = {
+    peopleTotal: people.length, accommodationPeopleRequired: 0, fullyAssigned: 0,
+    partiallyAssigned: 0, unassigned: 0, accommodationConflicts: 0,
+    roomPreferenceMismatches: 0, pendingSingleRoomPeople: 0, contextlessPendingSingleRoomPeople: 0,
+  };
+  for (const person of people) {
+    if (requiresAccommodation(person)) summary.accommodationPeopleRequired++;
+    switch (person.accommodation.coverageStatus) {
+      case 'FULLY_ASSIGNED': summary.fullyAssigned++; break;
+      case 'PARTIALLY_ASSIGNED': summary.partiallyAssigned++; break;
+      case 'UNASSIGNED': summary.unassigned++; break;
+      case 'CONFLICT': summary.accommodationConflicts++; break;
+    }
+    if (person.roomPreference.hasMismatch) summary.roomPreferenceMismatches++;
+    if (person.singleRoom.status === 'PENDING') {
+      summary.pendingSingleRoomPeople++;
+      if (person.singleRoom.context === null) summary.contextlessPendingSingleRoomPeople++;
+    }
+  }
+  return summary;
 }

@@ -1111,14 +1111,19 @@ def _calculate_unit_validation(unit, slot, existing_bookings):
     elif unit_room_type == 'appartment' and slot['capacity'] < max(1, occupant_count):
         blocking_messages.append('Zimmer passt nicht für Apartment-Einheit')
 
-    from assignment_availability import is_standard_multibed_room, shared_room_use
+    from assignment_availability import (is_standard_multibed_room, shared_room_use,
+        multibed_use_allowed, MULTIBED_USE_MISMATCH, MULTIBED_SINGLE_USE_NOTE)
     shared_multibed = is_standard_multibed_room(slot['capacity'], slot['roomTypeName'], slot.get('apartmentLayout'))
     if shared_multibed and occupant_count > slot['capacity']:
         blocking_messages.append(f"Nur {slot['capacity']} Plätze verfügbar")
-    if shared_multibed and not all(
-            shared_room_use(person.get('roomType') or unit['roomType'], person.get('single_room_status'))
-            for person in unit['occupants']):
-        blocking_messages.append('Zimmer passt nicht zur gewünschten Einzelnutzung')
+    if shared_multibed:
+        shared_use = all(shared_room_use(person.get('roomType') or unit['roomType'], person.get('single_room_status'))
+                         for person in unit['occupants'])
+        single_use = not shared_use and slot['capacity'] == 2 and occupant_count == 1
+        if not multibed_use_allowed(slot['capacity'], occupant_count, shared_use=shared_use, counts_as_single=single_use):
+            blocking_messages.append(MULTIBED_USE_MISMATCH)
+        elif single_use:
+            warning_messages.append(MULTIBED_SINGLE_USE_NOTE)
     if not shared_multibed and unit_room_type and slot_room_type and slot_room_type not in allowed_room_type_labels and not (unit_room_type == 'appartment' and slot_room_type == 'appartment'):
         blocking_messages.append(f'{unit["roomType"]} passt nicht auf {slot["roomTypeName"]}')
 
@@ -1761,6 +1766,17 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
         return None, None, _booking_error('SEGMENT_OUTSIDE_PERSON_STAY',
             'Zuweisung muss innerhalb eines bestätigten Aufenthaltsabschnitts liegen.')
 
+    if not external and (existing_booking is None or existing_booking.room_type_id != room_type_id):
+        from assignment_availability import (is_standard_multibed_room, multibed_use_allowed, shared_room_use,
+                                             MULTIBED_USE_MISMATCH)
+        if is_standard_multibed_room(room_type.max_persons, room_type.name, layout):
+            shared_use = all(shared_room_use(
+                (operative_stay_segment(person, check_in_date, check_out_date) or {}).get('roomType', person.room_type),
+                person.single_room_status) for person in athletes)
+            if not multibed_use_allowed(room_type.max_persons, len(athletes), shared_use=shared_use,
+                                        counts_as_single=bool(data.get('countsAsSingle'))):
+                return None, None, _booking_error('ROOM_USE_MISMATCH', MULTIBED_USE_MISMATCH)
+
     # Exclude only the booking being edited/moved, never another segment.
     person_bookings = event_query(RoomBooking).join(RoomBookingOccupant).filter(
         RoomBookingOccupant.athlete_id.in_(unique_athlete_ids),
@@ -1890,10 +1906,16 @@ def _initialize_new_booking_counts_as_single(data, *, people=None):
         start, end = [date.fromisoformat(data[key]) for key in ('checkInDate', 'checkOutDate')]
     except (KeyError, TypeError, ValueError):
         start = end = None
+    from assignment_availability import is_standard_multibed_room, shared_room_use
+    requests = [(((operative_stay_segment(person, start, end) if start and end else None) or {})
+                 .get('roomType', person.room_type), person.single_room_status) for person in people]
     initialized = dict(data)
     initialized['countsAsSingle'] = default_counts_as_single(capacity, len(athlete_ids),
-        single_request=any(_room_type_label(((operative_stay_segment(person, start, end) if start and end else None) or {}).get('roomType', person.room_type)) == 'single' for person in people),
-        approved_extra=any(person.single_room_status == 'APPROVED_EXTRA' for person in people))
+        single_request=any(_room_type_label(room) == 'single' for room, _ in requests),
+        approved_extra=any(status == 'APPROVED_EXTRA' for _, status in requests))
+    if (room_type and capacity == 2 and len(athlete_ids) == 1
+            and is_standard_multibed_room(capacity, room_type.name, room_type.apartment_layout)):
+        initialized['countsAsSingle'] = any(not shared_room_use(room, status) for room, status in requests)
     return initialized
 
 
@@ -2165,6 +2187,7 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
                     room_request_kind=_room_type_label(athlete.room_type), quota_contexts=contexts,
                     approved_contexts=person_approvals.get(athlete.id, set()))
                 projected['matchesContextFilters'] = matches
+                projected['competitions'] = _planning_competitions(athlete)
                 people.append(projected)
             from arrival_planning import project,operative_projection
             forecast['rows']=[row for row in forecast['rows'] if (not person_type or person_type=='ATHLETE')
