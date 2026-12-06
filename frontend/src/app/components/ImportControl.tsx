@@ -1,3 +1,4 @@
+import type { SharedOfficialDecision } from '../types';
 import {FisAccommodationRequests, fisAccommodationRequirement} from './FisAccommodationRequests';
 import {AccommodationRequirementField, FisDeviationBadge} from './AccommodationRequirementField';
 import type {AccommodationRateCategory, AccommodationRequirement, OperativeAccommodationChanges, OperativeAccommodationField, FisAccommodationRequest} from '../types';
@@ -23,7 +24,8 @@ function Fact({label,children}:{label:string;children:ReactNode}) {return <div c
 export type ImportPersonCorrection =
   | {field: 'requirement'; value: AccommodationRequirement | null}
   | {field: 'rate'; value: AccommodationRateCategory}
-  | {field: 'operative'; value: OperativeAccommodationChanges};
+  | {field: 'operative'; value: OperativeAccommodationChanges}
+  | {field: 'official'; value: SharedOfficialDecision};
 
 export function PersonControlDetails({person, preview, control, findings, requirement, tariff, dates, roomType, suggestions}: {
   person: FisImportPreviewPerson; preview: FisImportPreview; control?: ImportControl;
@@ -93,6 +95,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
 }) {
   const [correction, setCorrection] = useState<ImportPersonCorrection | null>(null);
   const [reason, setReason] = useState('');
+  const [manualStay, setManualStay] = useState({arrivalDate: '', departureDate: ''});
   const [error, setError] = useState('');
   const [errorField, setErrorField] = useState<OperativeAccommodationField>();
   const [saved, setSaved] = useState(false);
@@ -192,7 +195,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const deferredByReview = person.accommodationRequirement === 'UNRESOLVED' && !stagedOpen
     && (person.unresolvedSourceAccommodation || findings.some(issue =>
       issue.code === 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED' && issue.personKeys.includes(person.matchKey)));
-  const allowOperative = canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
+  const officialReview = person.sharedOfficialReview;
+  const allowOperative = !officialReview?.fields.stay && canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
   const fieldMessage = (field: OperativeAccommodationField) => {
     if (errorField === field) return error;
     if (field === 'arrivalDate' && invalidDates && !arrival) return 'Bitte eine Anreise eingeben.';
@@ -223,11 +227,51 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     actions={<EnterpriseDialogActions cancelLabel="Schließen" submitLabel={blocked ? 'Speichern & weiter' : 'Speichern'}
       busy={busy} submitDisabled={!canSave} onCancel={onClose} onSubmit={() => void save(blocked)}
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
+    {officialReview && (['function', 'stay'] as const).map(field => {
+      const review = officialReview.fields[field];
+      if (!review) return null;
+      const label = field === 'function' ? 'Operative Official-Funktion' : 'Operativer Aufenthalt';
+      const text = (value: SharedOfficialDecision['value']) => typeof value === 'string'
+        ? value : value ? `${value.arrivalDate} – ${value.departureDate}` : '—';
+      const select = (origin: string, value?: SharedOfficialDecision['value']) =>
+        choose({field: 'official', value: {field, origin, value, fingerprint: review.fingerprint}});
+      const disabled = !canWrite || busy || review.blocked;
+      return <fieldset key={field} disabled={disabled} className="mb-3 space-y-2 border-b pb-3">
+        <legend className="font-semibold">{label}</legend>
+        <p className="text-sm">{review.decision ? `Gespeichert: ${text(review.decision.value)} · ${review.decision.origin === 'MANUAL' ? 'Manuell' : review.decision.origin}`
+          : review.previous ? `Quelle geändert · erneut prüfen · bisher ${text(review.previous.value)}` : 'Offen · gemeinsame Prüfung blockiert'}</p>
+        {review.blocked && <p className="text-sm">Geschützte Bestandsdaten oder Room-List-Zuordnung zuerst klären.</p>}
+        <div className="grid grid-cols-2 gap-2">
+          {officialReview.sources.map(source => <div key={source.family}>
+            <strong>{source.family}</strong> · Revision {source.versionId}{source.row ? ` · Zeile ${source.row}` : ''}
+            <p>{field === 'function' ? source.function : `${source.arrivalDate ?? '—'} – ${source.departureDate ?? '—'}`}</p>
+            <OpsButton disabled={disabled || (field === 'stay' && (!source.arrivalDate || !source.departureDate
+              || source.arrivalDate >= source.departureDate))} onClick={() => select(source.family)}>
+              {source.family} übernehmen
+            </OpsButton>
+          </div>)}
+        </div>
+        {field === 'function' ? <label>Manuelle Funktion <select defaultValue="" disabled={disabled}
+          onChange={event => event.target.value && select('MANUAL', event.target.value)}>
+          <option value="">Funktion wählen</option>
+          {officialReview.roles.map(role => <option key={role}>{role}</option>)}
+        </select></label> : <div className="flex flex-wrap gap-2">
+          {(['arrivalDate', 'departureDate'] as const).map(key => <TextField key={key} type="date" size="small"
+            label={key === 'arrivalDate' ? 'Manuelle Anreise' : 'Manuelle Abreise'}
+            slotProps={{inputLabel: {shrink: true}}} value={manualStay[key]} disabled={disabled}
+            onChange={event => setManualStay(current => ({...current, [key]:event.target.value}))}/>)}
+          <OpsButton disabled={disabled || !manualStay.arrivalDate || !manualStay.departureDate
+            || manualStay.arrivalDate >= manualStay.departureDate} onClick={() => select('MANUAL', manualStay)}>Zeitraum auswählen</OpsButton>
+        </div>}
+        {correction?.field === 'official' && correction.value.field === field &&
+          <p className="text-sm">Ausgewählt: {correction.value.origin === 'MANUAL' ? text(correction.value.value) : correction.value.origin}</p>}
+      </fieldset>;
+    })}
     <PersonControlDetails person={person} preview={preview} control={session?.importControl} findings={findings}
       suggestions={<>
         <FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
           confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag ins Formular übernehmen"
-          selected={selectedSuggestion} onSelect={canWrite ? selectSuggestion : undefined} disabled={() => busy}/>
+          selected={selectedSuggestion} onSelect={canWrite && !officialReview ? selectSuggestion : undefined} disabled={() => busy}/>
         {suggestionNotice && <p role="status" className="text-sm text-[var(--ops-warning)]">{suggestionNotice}</p>}
       </>}
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}

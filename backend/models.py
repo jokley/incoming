@@ -245,6 +245,17 @@ class ImportSessionEvent(db.Model):
                     description=' / '.join(f"{i.get('firstname','')} {i.get('lastname','')} · {i['family']} · Staff-ID {i['staffId']} · Quellzeile {i.get('row','—')}" for i in linked['identities'])+' · Identität ausdrücklich bestätigt; Unterkunft und Genehmigungen separat.'
             except (TypeError,ValueError,KeyError):pass
 
+        if self.event_type == 'OFFICIAL_FIELD_REVIEW':
+            decision = json.loads(self.description)
+            field = 'Funktion' if decision['field'] == 'function' else 'Aufenthalt'
+            value = decision['value']
+            if isinstance(value, dict):
+                value = f"{value['arrivalDate']} – {value['departureDate']}"
+            revisions = ', '.join(f"{source['family']} #{source['versionId']}" for source in decision['sources'])
+            description = f"{decision['personKey']} · {field} · {value} · {decision['origin']} · {revisions}"
+            if decision.get('reason'):
+                description += f" · {decision['reason']}"
+
         if document:
             subject = document.get('subject') or {}
             names = ', '.join(subject.get('people') or [])

@@ -95,7 +95,17 @@ export function DataImport() {
   const [grouped,setGrouped]=useState(true);
   const [personSearch,setPersonSearch]=useState('');
   const [quotaPeopleFilter,setQuotaPeopleFilter]=useState<QuotaPeopleFilter|null>(null);
-  useEffect(()=>{setGrouped(true);setPersonKey(null);setPersonFilter('all');setPersonSearch('');setQuotaPeopleFilter(null);},[selected?.id,selected?.currentVersionId]);
+  const officialDialogAfterReview = useRef<{sessionId: string; versionId: string | null; personKey: string}>();
+  useEffect(() => {
+    const continuation = officialDialogAfterReview.current;
+    officialDialogAfterReview.current = undefined;
+    setGrouped(true);
+    setPersonKey(continuation && continuation.sessionId === selected?.id
+      && continuation.versionId === selected?.currentVersionId ? continuation.personKey : null);
+    setPersonFilter('all');
+    setPersonSearch('');
+    setQuotaPeopleFilter(null);
+  }, [selected?.id, selected?.currentVersionId]);
   useEffect(()=>setDisplayFamily('all'),[selected?.id]);
   const requestedArea = searchParams.get('area');
   const workspace = requestedArea === 'Aufgaben' || requestedArea === 'Übersicht' || requestedArea === 'Import'
@@ -291,20 +301,28 @@ export function DataImport() {
     const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
     setSavingTask(true);
     try {
-      const updated = correction.field === 'requirement'
+      const updated = correction.field === 'official'
+        ? await api.recheckImportSession(selected.id, {
+          ...review, sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String),
+          officialFieldReview: {...correction.value, personKey: key},
+        })
+        : correction.field === 'requirement'
         ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
         : correction.field === 'rate'
           ? await api.stageAccommodationRate(selected.id, key, correction.value, review)
           : await api.stageOperativeAccommodation(selected.id, key, correction.value, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
+      const pendingOfficial = updated.preview.people.find(person => person.matchKey === key)?.sharedOfficialReview;
+      const next = advance && !Object.values(pendingOfficial?.fields ?? {}).some(field => field && !field.decision)
+        ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
+      if (correction.field === 'official') {
+        officialDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
+      }
       setError(null);
       setSelected(updated);
       setPreview(updated.preview);
       updateQueue(updated);
-      if (advance) {
-        const next = nextImportCorrectionPerson(updated.preview, updated.importControl, key);
-        if (next) showPerson(next);
-      }
+      if (next && correction.field !== 'official') showPerson(next);
       return true;
     } finally {
       setSavingTask(false);
@@ -592,6 +610,9 @@ export function DataImport() {
                 {!preview && <p className="text-sm text-[var(--ops-text-muted)]">Für diese Version liegt keine aktive Importprüfung vor.</p>}
               </section>
               <section aria-label="Übersicht" hidden={workspace!=='Übersicht'} className="space-y-3">
+                {preview?.people.some(person => person.sharedOfficialReview?.fields.function
+                  && !person.sharedOfficialReview.fields.function.decision) &&
+                  <p className="text-sm text-[var(--ops-warning)]">Official-Funktion offen. Quotenanzeige ist vorläufig, der Import bleibt gesperrt.</p>}
                 {workspace==='Übersicht' && previewPanel}
                 {selected.status==='ARCHIVED'&&selected.nnPlanning&&<div className="flex flex-wrap gap-2">
                   <OpsButton onClick={()=>setDetail({title:'Athleten-/Disziplinquote'})}>Athletenquote und Wettbewerbsstarts</OpsButton>

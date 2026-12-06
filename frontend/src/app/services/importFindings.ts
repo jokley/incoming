@@ -8,6 +8,12 @@ export interface ImportFinding {
 const category=(code:string):ImportFinding['category']=>/STAY|ARRIVAL|DEPARTURE/.test(code)?'stay':/ROOM|ACCOMMODATION|PARTNER/.test(code)?'accommodation':'technical';
 export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 'details'>) {
  if (finding.category === 'stay') return 'Aufenthalt';
+ if (finding.code === 'IMPORT_SHARED_PERSON_CONFLICT' && Array.isArray(finding.details?.fields)) {
+  const fields = finding.details.fields;
+  const hasStay = fields.includes('arrivalDate') || fields.includes('departureDate');
+  if (fields.includes('function')) return hasStay ? 'Funktion und Aufenthalt' : 'Funktion';
+  if (hasStay && fields.every(field => field === 'arrivalDate' || field === 'departureDate')) return 'Aufenthalt';
+ }
  if (finding.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT') {
   const fields = finding.details?.fields;
   if (Array.isArray(fields) && fields.includes('accommodationRequirement')) return 'Unterkunftsbedarf';

@@ -571,6 +571,19 @@ export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommoda
   reviewRequired: boolean;
 }>>;
 
+export type SharedOfficialDecision = {
+  field: 'function' | 'stay'; origin: string; fingerprint: string;
+  value?: string | {arrivalDate: string; departureDate: string};
+};
+
+export interface SharedOfficialReview {
+  sources: Array<{family: string; versionId: number; row?: number; function: string; arrivalDate: string | null; departureDate: string | null}>;
+  roles: string[];
+  fields: Partial<Record<SharedOfficialDecision['field'], {
+    fingerprint: string; blocked: boolean; decision: SharedOfficialDecision | null; previous: SharedOfficialDecision | null;
+  }>>;
+}
+
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
   reportedAccommodationRequests?: FisAccommodationRequest[];
   fisCode?: string | null;
@@ -580,6 +593,7 @@ export interface FisImportPreviewPerson extends AccommodationRateFields, Accommo
   entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;
+  sharedOfficialReview?: SharedOfficialReview;
   sourceRows?:Array<{versionId:number;version:number;row?:number}>;
   existingAthleteId?:number|null;
   arrivalDate?:string|null;departureDate?:string|null;

@@ -168,7 +168,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     sources = [(v, load_version_preview(v, read_context=context)) for v in sorted(
         versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
     from excel_import import apply_preview_rates, apply_preview_requirements, apply_single_room_quota_exemptions, _match_room_partner
-    from .official_links import source_view, proposals, issue_proposal
+    from .official_links import source_view, proposals, issue_proposal, field_reviews, shared_field_review
     for version,source in sources:
         candidates=proposals(source.get('people',[]),(source.get('replacementScope') or {}).get('family'),version.session,context)
         if candidates:
@@ -178,6 +178,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             issue_proposal(version.session,candidates)
     sources=[(v,source_view(s,(s.get('replacementScope') or {}).get('family'),context)) for v,s in sources]
     shared_issues=[]
+    official_issues = []
+    reviews = field_reviews(versions[0].session) if len(sources) == 2 else {}
     unresolved_warnings=[]
     allow_unresolved = not consistency_only if allow_unresolved is None else allow_unresolved
     imported=imported_submission_ids(versions[0].session)
@@ -369,6 +371,33 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     if existing is None or normalize_string(existing.function) in {'official', 'nsa coach', 'nsa professional'}:
                         shared_official_function = existing.function if existing else 'Official'
                         conflicts.remove('function')
+                review_fields = {'function', 'arrivalDate', 'departureDate'}
+                has_review = any((target['matchKey'], field) in reviews for field in ('function', 'stay'))
+                if len(sources) == 2 and set(conflicts) <= review_fields and (
+                        has_review or ('function' in conflicts and (linked or {'arrivalDate', 'departureDate'}.intersection(conflicts)))):
+                    existing = _find_existing_athlete(target, context.athlete_maps)
+                    review = shared_field_review(target, incoming, prior_version, version, prior_source, source,
+                                                 existing, reviews, context.operative_accommodation)
+                    if review:
+                        target['sharedOfficialReview'] = review
+                        pending = []
+                        for field, decision in review['fields'].items():
+                            keys = ('function',) if field == 'function' else ('arrivalDate', 'departureDate')
+                            conflicts = [key for key in conflicts if key not in keys]
+                            if not decision['decision']:
+                                pending.extend(keys)
+                            elif field == 'function':
+                                shared_official_function = decision['decision']['value']
+                            else:
+                                target.update({key: parse_date(value) for key, value in decision['decision']['value'].items()})
+                        if pending:
+                            details = person_conflict(target, incoming, prior_version, prior_source, version, source, pending)
+                            details['nextAction'] = 'Offene Felder einzeln im Personendialog prüfen.'
+                            official_issues.append(dict(code='IMPORT_SHARED_PERSON_CONFLICT', details=details,
+                                message='Official-Funktion oder Aufenthalt ausdrücklich prüfen.'))
+                    elif has_review:
+                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT',
+                            'Eine frühere Official-Entscheidung passt nicht mehr zur Quellenidentität. Erneut gemeinsam prüfen.')
                 housing={'roomType','accommodationRequirement','arrivalDate','departureDate'}
                 can_defer = False
                 retained_decision = None
@@ -539,8 +568,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         result[field]=[{**item,'sourceVersionId':v.id} for v,s in sources for item in s.get(field,[]) if not (field=='errors' and len(sources)>1 and (item.get('details') or {}).get('singleScopeReview'))]
     result['warnings'] += unresolved_warnings
     result['sharedAccommodationIssues'] = shared_issues
-    result['errors'] += shared_issues
-    if shared_issues:result['isValid']=False
+    result['errors'] += shared_issues + official_issues
+    if shared_issues or official_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
     def reviewed_values(field, value):
@@ -617,6 +646,12 @@ def require_submission_consistency(session, preview):
     if (preview.get('replacementScope') or {}).get('kind')=='SPORT_FAMILY':
         merged=merge_submission_previews(list(submission_heads(session).values()), consistency_only=True,
             allow_unresolved=bool(preview.get('submissionSources')))
+        official = next((error for error in merged['errors'] if error.get('code') == 'IMPORT_SHARED_PERSON_CONFLICT'), None)
+        if official:
+            raise ImportValidationError(official['code'], official['message'], details=official['details'])
+        if (not preview.get('submissionSources')
+                and any(person.get('sharedOfficialReview') for person in merged['people'])):
+            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Geprüfte Official-Angaben nur im gemeinsamen Nationsentwurf übernehmen.')
         deferred = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
                     if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
         from .shared_accommodation import is_shared_requirement_conflict
