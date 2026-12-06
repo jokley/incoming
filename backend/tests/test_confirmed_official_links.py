@@ -1386,6 +1386,33 @@ def test_fra_room_decision_can_be_saved_before_partner_wish(owner):
     assert RoomBooking.query.count() == 0
 
 
+def test_fra_paired_housing_can_be_decided_in_joint_import_dialog(owner):
+    _, sb, snowboard, workbooks = staggered_fra_pair(owner)
+    joint = compose(sb, owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    preview = joint.json['preview']
+    ludovic, julien = sorted(preview['people'], key=lambda row: row['firstname'])
+    assert all(person['accommodationRequirement'] == 'UNRESOLVED' for person in (ludovic, julien))
+    client = app.test_client()
+    saved = client.patch(
+        f"/api/import/sessions/{joint.json['id']}/accommodation-requirements/{ludovic['matchKey']}",
+        json=dict(accommodationRequirement='REQUIRED', versionId=joint.json['currentVersionId'],
+                  planDigest=preview['changePlan']['digest']))
+    assert saved.status_code == 200 and not saved.json['preview']['errors'], saved.json
+    assert all(room['sourceOnlyPartner'] for room in saved.json['preview']['rooms'])
+    run({'session': saved.json}, owner)
+    first, second = Athlete.query.order_by(Athlete.firstname).all()
+    assert (first.accommodation_requirement, second.accommodation_requirement) == ('REQUIRED', 'UNRESOLVED')
+    assert first.room_type == 'Double shared'
+    assert first.shared_with_name is None and second.shared_with_name is None
+    assert client.get(f'/api/athletes/{first.id}').json['reportedAccommodationRequests'][0]['partner']
+    assert RoomBooking.query.count() == 0
+    repeated = compose(upload(owner, 'SB', snowboard, workbooks=workbooks), owner)
+    assert repeated.status_code == 200 and not repeated.json['preview']['errors'], repeated.json
+    assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
+    assert first.accommodation_requirement == 'REQUIRED' and first.shared_with_name is None
+
+
 @pytest.mark.parametrize('first,second', [('FS', 'SB'), ('SB', 'FS')])
 def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_files, first, second, tmp_path):
     from test_event_quota_rules import decision
