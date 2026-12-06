@@ -178,9 +178,26 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const visibleSegments = segmentDraft ?? savedSegments;
   const usesSegments = segmentDraft !== null || savedSegments.length > 0;
   const orderedSegments = [...visibleSegments].sort((a,b) => a.checkInDate.localeCompare(b.checkInDate));
-  const invalidSegments = Boolean(segmentDraft?.length && (segmentDraft.length < 2 || orderedSegments.some((row, i) =>
-    !row.checkInDate || !row.checkOutDate || row.checkInDate >= row.checkOutDate || !row.roomType
-    || (i > 0 && orderedSegments[i - 1].checkOutDate > row.checkInDate))));
+  const segmentError = (index: number, field: 'checkInDate' | 'checkOutDate' | 'roomType' | 'sharedWithName') => {
+    const row = visibleSegments[index];
+    if (fieldError?.field === `operativeStaySegments.${index}.${field}`) return fieldError.message;
+    if (!segmentDraft || !row) return undefined;
+    if (field === 'checkInDate') {
+      if (!row.checkInDate) return 'Bitte eine Anreise angeben.';
+      if (row.checkInDate < stay.arrivalDate) return 'Der Abschnitt beginnt vor der operativen Anreise.';
+      if (orderedSegments.some(other => other !== row && other.checkInDate <= row.checkInDate
+          && other.checkOutDate > row.checkInDate)) return 'Der Abschnitt überschneidet sich mit einem anderen Abschnitt.';
+    }
+    if (field === 'checkOutDate') {
+      if (!row.checkOutDate || row.checkOutDate <= row.checkInDate) return 'Abreise muss nach der Anreise liegen.';
+      if (row.checkOutDate > stay.departureDate) return 'Der Abschnitt endet nach der operativen Abreise.';
+    }
+    if (field === 'roomType' && !row.roomType) return 'Bitte einen Zimmertyp wählen.';
+    if (field === 'sharedWithName' && row.sharedWithName?.trim() && row.roomType !== 'Double shared')
+      return 'Ein Partnerwunsch ist nur im gemeinsamen Doppelzimmer möglich.';
+  };
+  const invalidSegments = Boolean(segmentDraft?.length && (segmentDraft.length < 2 || segmentDraft.some((_, index) =>
+    (['checkInDate', 'checkOutDate', 'roomType', 'sharedWithName'] as const).some(field => segmentError(index, field)))));
   const segmentGaps = orderedSegments.map((row, i) => ({
     from: i ? orderedSegments[i - 1].checkOutDate : stay.arrivalDate, until: row.checkInDate,
   }));
@@ -229,8 +246,11 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     setSegmentDraft([{...wish, checkInDate: stay.arrivalDate, checkOutDate: split},
       {...wish, checkInDate: split, checkOutDate: stay.departureDate}]);
   };
-  const changeSegment = (index: number, patch: Partial<NonNullable<Athlete['operativeStaySegments']>[number]>) =>
+  const changeSegment = (index: number, patch: Partial<NonNullable<Athlete['operativeStaySegments']>[number]>) => {
+    setFieldError(undefined);
+    setSaveError(null);
     setSegmentDraft(current => current?.map((row, i) => i === index ? {...row, ...patch} : row) ?? null);
+  };
   const close = () => { if (!saving && (!(dirty || segmentDraft) || window.confirm('Ungespeicherte Änderungen verwerfen?'))) onClose(); };
   const wishKey = (request: NonNullable<Athlete['reportedAccommodationRequests']>[number]) =>
     [request.roomType?.trim().toLowerCase() || '', request.partner?.trim().toLowerCase() || ''].join('|');
@@ -383,27 +403,31 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               <FieldGrid rowGap={2.5}>
                 <TextField type="date" size="small" label={`Anreise Abschnitt ${index + 1}`} value={row.checkInDate}
                   disabled={segmentDraft === null || saving} slotProps={{inputLabel: {shrink: true}}}
+                  error={Boolean(segmentError(index, "checkInDate"))} helperText={segmentError(index, "checkInDate")}
                   onChange={event => changeSegment(index, {checkInDate: event.target.value})}/>
                 <TextField type="date" size="small" label={`Abreise Abschnitt ${index + 1}`} value={row.checkOutDate}
                   disabled={segmentDraft === null || saving} slotProps={{inputLabel: {shrink: true}}}
+                  error={Boolean(segmentError(index, "checkOutDate"))} helperText={segmentError(index, "checkOutDate")}
                   onChange={event => changeSegment(index, {checkOutDate: event.target.value})}/>
                 <TextField select size="small" id={`stay-room-type-${index}`} label="Zimmertyp" value={row.roomType}
                   slotProps={{inputLabel: {shrink: true}}}
-                  disabled={segmentDraft === null || saving} onChange={event => changeSegment(index, {roomType: event.target.value})}>
+                  disabled={segmentDraft === null || saving} error={Boolean(segmentError(index, "roomType"))} helperText={segmentError(index, "roomType")}
+                  onChange={event => changeSegment(index, {roomType: event.target.value})}>
                   {row.roomType && !isOperativeRoomType(row.roomType) && <MenuItem value={row.roomType} disabled>Historischer Zimmertyp</MenuItem>}
                   {operativeRoomTypeOptions.map(({value, label}) => <MenuItem key={value} value={value}>{label}</MenuItem>)}
                 </TextField>
                 <TextField size="small" label="Zimmerpartnerwunsch" value={row.sharedWithName ?? ''}
                   slotProps={{inputLabel: {shrink: true}}}
                   disabled={segmentDraft === null || saving || (row.roomType !== 'Double shared' && !row.sharedWithName)}
+                  error={Boolean(segmentError(index, "sharedWithName"))} helperText={segmentError(index, "sharedWithName")}
                   onChange={event => changeSegment(index, {sharedWithName: event.target.value})}/>
               </FieldGrid>
               {segmentDraft && segmentDraft.length > 2 && <Button size="small" disabled={saving}
-                onClick={() => setSegmentDraft(segmentDraft.filter((_, i) => i !== index))}>Abschnitt {index + 1} entfernen</Button>}
+                onClick={() => {setFieldError(undefined); setSegmentDraft(segmentDraft.filter((_, i) => i !== index));}}>Abschnitt {index + 1} entfernen</Button>}
             </Box>)}
             {segmentGaps.filter(({from, until}) => from && until && from < until).map(({from, until}) =>
               <Typography key={from} color="warning.main" variant="body2">Lücke ohne Unterkunftsbedarf · {date(from)} bis {date(until)}</Typography>)}
-            {invalidSegments && <Typography color="error.main" variant="body2">Bitte vollständige, überschneidungsfreie Abschnitte angeben.</Typography>}
+            {segmentDraft?.length === 1 && <Typography color="error.main" variant="body2">Bitte mindestens zwei Aufenthaltsabschnitte angeben.</Typography>}
             {canEditSegments && segmentDraft === null && <Stack direction="row" gap={1}>
               <Button size="small" disabled={dirty} onClick={() => setSegmentDraft(savedSegments)}>Abschnitte bearbeiten</Button>
               <Button size="small" disabled={dirty} onClick={() => setSegmentDraft([])}>Teilung aufheben</Button>
