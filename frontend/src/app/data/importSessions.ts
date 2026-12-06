@@ -58,6 +58,7 @@ export interface ImportQueueSession extends Pick<ImportSession,
   'currentVersionId' | 'errors' | 'warnings' | 'importedAt'> {
   pendingDecisions: number;
   hasOpenSubmissions: boolean;
+  hasWithheldPeople?: boolean;
   unresolvedAccommodationCount?: number;
   matchesDecision?: boolean;
 }
@@ -68,5 +69,6 @@ export function importQueueSession(session: ImportSession): ImportQueueSession {
     version: session.currentVersion?.version ?? session.version,
     pendingDecisions: session.approvals.filter(approval => approval.decision === 'PENDING').length,
     hasOpenSubmissions: hasOpenSubmissions(session),
+    hasWithheldPeople: Boolean(session.preview?.withheldPeople?.length),
     unresolvedAccommodationCount: session.unresolvedAccommodationPeople?.length };
 }

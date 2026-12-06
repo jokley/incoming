@@ -442,7 +442,9 @@ def parse_entries_list(df, athlete_maps, competition_mapping=None, event_name=No
                 errors.append({
                     'code': 'ENTRY_DUPLICATE_PERSON',
                     'message': f'Duplicate person found in ENTRIES-LIST at row {row_number}',
-                    'details': {'row': row_number, 'previousRow': prior_number},
+                    'details': {'row': row_number, 'previousRow': prior_number, 'personKey': unique_key,
+                        'identityEvidence': [prior_identity, identity],
+                        'sourceValues': {str(column): str(raw) for column, raw in row.items() if pd.notna(raw)}},
                 })
                 continue
         if is_cancelled and prior_number is not None:
@@ -1981,6 +1983,7 @@ def project_effective_nation(preview, read_context):
     from imports.identity import build_name_key
     scope=preview.get('replacementScope') or {}
     if scope.get('kind')!='SPORT_FAMILY' or preview.get('_evaluatingNation'):return
+    retain_absent = bool(preview.get('withheldPeople'))
     families=set(scope.get('families') or [scope.get('family')])
     people=deepcopy(preview['people']);matched=set();changed=False
     for person in people:
@@ -1995,8 +1998,8 @@ def project_effective_nation(preview, read_context):
     nations={p.get('nationCode') for p in people + preview.get('cancelledPeople', [])}
     for existing in read_context.athletes:
         if existing.id in matched or existing.nation_code not in nations:continue
-        outside=[c.id for c in existing.competitions if competition_athlete_family(c) not in families]
-        if not outside:continue
+        outside=[c.id for c in existing.competitions if retain_absent or competition_athlete_family(c) not in families]
+        if not outside and not retain_absent:continue
         person=dict(eventId=read_context.event_id,existingAthleteId=existing.id,
             matchKey=canonical_fis_code(existing.fis_code) or existing.competitor_id or build_name_key(existing.lastname,existing.firstname,existing.nation_code),
             fisCode=existing.fis_code,competitorId=existing.competitor_id,firstname=existing.firstname,lastname=existing.lastname,

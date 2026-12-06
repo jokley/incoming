@@ -81,7 +81,7 @@ def state(event_id, nation):
 
 
 def input_fingerprint(preview):
-    return digest({**{k:preview[k] for k in ('replacementScope','submissionSources','submissionSourceDigests','sharedAccommodationIssues','reviewSourceVersionId','evaluationPeople','cancelledPeople','operativeAccommodationOverrides','operativeRooms','staySectionReviews','staySectionProposals') if k in preview}, **{k:preview.get(k) for k in ('people','rooms','entriesColumns','roomColumns',
+    return digest({**{k:preview[k] for k in ('replacementScope','submissionSources','submissionSourceDigests','sharedAccommodationIssues','reviewSourceVersionId','evaluationPeople','cancelledPeople','operativeAccommodationOverrides','operativeRooms','staySectionReviews','staySectionProposals','withheldPeople') if k in preview}, **{k:preview.get(k) for k in ('people','rooms','entriesColumns','roomColumns',
         'quotaRulesDigest','quotaRulesRevision','quotaRulesSnapshot','athleteQuotaChecks','roomListHasNoData','accommodationRateOverrides','accommodationRequirementOverrides',
         'singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions','carriedSingleRoomQuotaExemptKeys')}})
 
@@ -178,7 +178,11 @@ def build_plan(preview, read_context, *, version=None):
                     'nextAction': 'Gemeinsamen Nationsentwurf prüfen; geschützte Buchungen und Genehmigungen nicht überschreiben.'})
         people['update' if changes or incoming!=before else 'unchanged'].append(identity)
 
-    absent = set(old)-matched
+    if preview.get('withheldPeople'):
+        # Absence in a partial roster cannot establish an intentional removal.
+        # Keep all unmatched live people and their memberships in this plan.
+        people['withheld'] = preview['withheldPeople']
+    absent = set() if preview.get('withheldPeople') else set(old)-matched
     proven_unmapped = {i for i in absent & strong_cancellations if not memberships[i] and
         cancellation_source_proven(i, family, event_id, nation, read_context)} if family else set()
     if family and any((not memberships[i] and i not in proven_unmapped) or any(cid not in read_context.competitions_by_id or competition_athlete_family(read_context.competitions_by_id[cid]) is None for cid in memberships[i]) for i in absent):

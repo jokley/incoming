@@ -383,6 +383,15 @@ def apply_operative_accommodation(preview, people, rooms, context):
         persisted = saved.get(existing.id, {}) if existing else {}
         staged = commands.get(key, {})
         decisions = {**persisted, **staged}
+        role = decisions.pop('officialFunction', None)
+        if role and existing.function == role['new']:
+            from imports.official_links import REVIEW_ROLES
+            if person.get('function') not in (*REVIEW_ROLES, 'Official'):
+                issues.append({'code': 'OPERATIVE_ACCOMMODATION_OFFICIAL_FUNCTION',
+                    'message': 'Die neue FIS-Funktion gehört zu einer anderen Quotenkategorie.',
+                    'details': {'personKey': key, 'field': 'officialFunction'}})
+            person.setdefault('_operativeAccommodationOriginal', {})['function'] = person['function']
+            person['function'] = role['new']
         if not decisions:
             continue
         source = person.setdefault('operativeAccommodationSource', operative_source_values(person))
@@ -403,7 +412,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
                                         operative_value(field, reported) != operative_value(field, decision['source']))))}
         person['operativeAccommodationDeviations'] = deviations
         person['operativeAccommodationFields'] = sorted(values)
-        person['_operativeAccommodationOriginal'] = {field: person.get(field) for field in values}
+        person.setdefault('_operativeAccommodationOriginal', {}).update({field: person.get(field) for field in values})
         person.update(values)
         if person['accommodationRequirement'] in NO_BOOKABLE_DEMAND:
             continue
@@ -519,7 +528,7 @@ def validate_operative_stay_segments(rows, old, base_room_type, *, bounds=None, 
     return value, None
 
 
-def save_operative_stay_segments(athlete, data):
+def save_operative_stay_segments(athlete, data, official_change=None):
     from flask import g, jsonify
     from accommodation_mutations import lock_accommodation_writes
     from auth import current_user
@@ -544,9 +553,15 @@ def save_operative_stay_segments(athlete, data):
     g.audit_snapshot = athlete.to_dict()
     sources = reported_accommodation_requests(athlete)
     revisions = sorted({row['reviewVersionId'] for row in sources if row.get('reviewVersionId')})
+    changes = {}
     if value != old:
         athlete.operative_stay_segments = value or None
-        record_operative_accommodation(athlete, {'staySegments': {'old': old, 'new': value,
-            'sourceRevisionIds': revisions}}, getattr(current_user(), 'username', None), revision=revisions[0] if len(revisions) == 1 else None)
+        changes['staySegments'] = {'old': old, 'new': value, 'sourceRevisionIds': revisions}
+    if official_change:
+        athlete.function = official_change['new']
+        changes['officialFunction'] = official_change
+    if changes:
+        record_operative_accommodation(athlete, changes, getattr(current_user(), 'username', None),
+            revision=revisions[0] if len(revisions) == 1 else None, reason=data.get('operativeReason', '').strip())
         db.session.commit()
     return get_athlete(athlete.id)

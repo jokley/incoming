@@ -88,7 +88,7 @@ def import_queue_rows(event_id, decision_id=None):
 
     preview = func.json_to_record(cast(func.nullif(version.preview_json, ''), JSON)).table_valued(
         column('replacementScope', JSON), column('submissionSources', JSON),
-        column('_workflow', JSON), column('errors', JSON), column('warnings', JSON),
+        column('_workflow', JSON), column('errors', JSON), column('warnings', JSON), column('withheldPeople', JSON),
     ).render_derived(with_types=True).lateral()
     current = version.id == session.current_version_id
     versions = defaultdict(list)
@@ -99,6 +99,7 @@ def import_queue_rows(event_id, decision_id=None):
             '_workflow', func.json_build_object('state', preview.c._workflow['state'])).label('facts'),
         case((current, func.json_array_length(preview.c.errors))).label('errors'),
         case((current, func.json_array_length(preview.c.warnings))).label('warnings'),
+        case((current, func.json_array_length(preview.c.withheldPeople))).label('withheld'),
     ).select_from(version).join(session, session.id == version.session_id).outerjoin(preview, true()).filter(session.event_id == event_id):
         versions[row.session_id].append(row)
 
@@ -139,6 +140,7 @@ def import_queue_rows(event_id, decision_id=None):
             errors=(current_version.errors or 0) if current_version else 0,
             warnings=(current_version.warnings or 0) if current_version else 0,
             pendingDecisions=pending[row.id], hasOpenSubmissions=any(item.id not in imported for item in heads.values()),
+            hasWithheldPeople=bool(current_version and current_version.withheld),
             importedAt=row.imported_at.isoformat() + 'Z' if row.imported_at else None,
             unresolvedAccommodationCount=unresolved_by_nation.get(row.nation, 0),
             **({'matchesDecision': True} if row.id == decision_session_id else {})))
@@ -167,6 +169,50 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         return deepcopy(context.merged_previews[cache_key])
     sources = [(v, load_version_preview(v, read_context=context)) for v in sorted(
         versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
+    withheld = []
+    if len(sources) == 2:
+        from .identity import build_name_key
+        from .normalization import canonical_fis_code, normalize_whitespace
+
+        names, fis_ids, staff_ids = set(), set(), set()
+        for version, source in sources:
+            for error in source.get('errors', []):
+                details = error.get('details', {})
+                if error['code'] != 'ENTRY_DUPLICATE_PERSON' or not details.get('identityEvidence'):
+                    continue
+                for name, fis, staff, _ in details['identityEvidence']:
+                    if name:
+                        names.add(name)
+                    if fis:
+                        fis_ids.add(fis)
+                    if staff:
+                        staff_ids.add(staff)
+                withheld.append(dict(versionId=version.id, family=source['replacementScope']['family'],
+                    row=details['row'], previousRow=details['previousRow'], groupKey=details['personKey'], reason='Mehrdeutige Personenmeldung',
+                    sourceValues=details['sourceValues']))
+
+        if withheld:
+            for version, source in sources:
+                excluded = [p for p in source['people'] if
+                    build_name_key(p['lastname'], p['firstname'], p['nationCode']) in names
+                    or canonical_fis_code(p.get('fisCode')) in fis_ids
+                    or normalize_whitespace(p.get('competitorId')) in staff_ids]
+                keys = {p['matchKey'] for p in excluded}
+                source['people'] = [p for p in source['people'] if p['matchKey'] not in keys]
+                source['rooms'] = [room for room in source['rooms']
+                    if not keys.intersection((room.get('person1Key'), room.get('person2Key')))]
+                source['errors'] = [error for error in source.get('errors', []) if
+                    not (error['code'] == 'ENTRY_DUPLICATE_PERSON' and error.get('details', {}).get('identityEvidence'))]
+                for person in excluded:
+                    row = person.get('sourceRowNumber', person['rowNumber'])
+                    original = next((entry for entry in withheld if entry['versionId'] == version.id
+                                     and entry.get('previousRow') == row), None)
+                    if original:
+                        original['person'] = person
+                    else:
+                        withheld.append(dict(versionId=version.id, family=source['replacementScope']['family'],
+                            row=row, groupKey=person['matchKey'],
+                            reason='Identität der Personenmeldung nicht eindeutig', person=person))
     from excel_import import apply_preview_rates, apply_preview_requirements, apply_single_room_quota_exemptions, _match_room_partner
     from .official_links import source_view, proposals, issue_proposal, field_reviews, shared_field_review
     for version,source in sources:
@@ -568,6 +614,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         result['cancelledPeople'] = cancellations
     else:
         result.pop('cancelledPeople', None)
+    if withheld:
+        result['withheldPeople'] = withheld
     result.update(people=people,rooms=rooms,roomListHasNoData=all(p.get('roomListHasNoData') for p in people))
     for field in ('errors','warnings'):
         result[field]=[{**item,'sourceVersionId':v.id} for v,s in sources for item in s.get(field,[]) if not (field=='errors' and len(sources)>1 and (item.get('details') or {}).get('singleScopeReview'))]
@@ -597,6 +645,9 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     details={'personKey': person['matchKey']}))
     result['sharedAccommodationIssues'] = shared_issues
     result['errors'] += shared_issues + official_issues
+    if withheld and not people:
+        result['errors'].append(dict(code='IMPORT_NO_SAFE_PEOPLE',
+            message='In diesen Meldungen kann noch keine Person sicher übernommen werden.'))
     if shared_issues or official_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
@@ -727,7 +778,7 @@ def restore_preview(value):
         if not isinstance(item,dict):return item
         result={}
         for k,v in item.items():
-            if k in {'staySectionProposals', 'staySectionReviews', 'operativeStaySegments'}:
+            if k in {'staySectionProposals', 'staySectionReviews', 'operativeStaySegments', 'withheldPeople'}:
                 result[k] = v
                 continue
             if isinstance(v,str) and v and k in DATE_FIELDS:

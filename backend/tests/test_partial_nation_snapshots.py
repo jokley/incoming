@@ -761,3 +761,79 @@ def test_joint_official_role_and_arrival_outside_review_eligibility_explain_both
     assert sources['Freestyle'] == {'function': 'NSA Medical', 'arrivalDate': 'Sat, 06 Mar 2027 00:00:00 GMT'}
     assert 'getrennt' in details['nextAction']
     assert Athlete.query.count() == 0
+
+
+
+def test_joint_duplicate_withholds_only_that_identity_and_preserves_booking(owner):
+    from models import RoomBooking
+
+    fs = rows('FS')
+    fs += [{**fs[0], 'Firstname': f'Official{i}', 'Fiscode': str(9100000+i),
+            'Competitorid/Staff ID': f'official-{i}'} for i in range(88)]
+    for row in fs:
+        row.update(Function='NSA Coach', Room_type='No room')
+    fs[0]['Room_type'] = 'Double shared'
+    for row in fs[1:5]:
+        row['Room_type'] = 'Double shared'
+    sb = [{**{key: value for key, value in row.items() if key != CODES['FS']},
+           CODES['SB']: 'YES', 'Room_type': 'No room'} for row in fs[1:5]]
+    original = upload(owner, 'FS', fs[:1])
+    run(original, owner)
+    existing = Athlete.query.filter_by(fis_code=fs[0]['Fiscode']).one()
+    protected_id = existing.id
+    booking_id = booking([existing]).id
+    conflict = {**fs[0], 'Firstname': 'Different source name'}
+    upload(owner, 'FS', [*fs, conflict])
+    incoming = upload(owner, 'SB', sb)
+    joint = compose(incoming, owner)
+    assert joint.status_code == 200, joint.json
+    preview = joint.json['preview']
+    assert not preview['errors'], preview['errors']
+    assert len(preview['people']) == 94
+    assert sum(person['accommodationRequirement'] == 'UNRESOLVED' for person in preview['people']) == 4
+    assert len(preview['withheldPeople']) == 1
+    assert preview['withheldPeople'][0]['person']['fisCode'] == fs[0]['Fiscode']
+    assert preview['changePlan']['people']['withheld'] == preview['withheldPeople']
+    assert preview['changePlan']['people']['remove'] == []
+    assert run({'session': joint.json}, owner)['summary']['peopleCreated'] == 94
+    assert Athlete.query.count() == 95
+    assert db.session.get(Athlete, protected_id).firstname == fs[0]['Firstname']
+    assert db.session.get(RoomBooking, booking_id) is not None
+    repeated = compose(incoming, owner)
+    assert repeated.status_code == 200, repeated.json
+    assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
+    upload(owner, 'FS', fs)
+    corrected = compose(incoming, owner)
+    assert corrected.status_code == 200 and not corrected.json['preview'].get('withheldPeople'), corrected.json
+    assert run({'session': corrected.json}, owner)['summary']['peopleCreated'] == 0
+    assert Athlete.query.count() == 95
+    assert db.session.get(RoomBooking, booking_id) is not None
+
+
+def test_official_function_and_stay_saved_together_with_email_reason(owner):
+    from models import AuditEvent
+
+    source = {**rows('FS')[2], 'Function': 'NSA Coach'}
+    single = upload(owner, 'FS', [source])
+    run(single, owner)
+    athlete = Athlete.query.one()
+    athlete_id = athlete.id
+    api = app.test_client()
+    url = f'/api/athletes/{athlete_id}'
+    change = {'officialFunction': 'NSA Team Coach', 'expectedOfficialFunction': 'NSA Coach',
+              'arrivalDate': '2027-03-05', 'operativeReason': 'Nation hat per E-Mail bestätigt.'}
+    invalid = api.patch(url, json={**change, 'departureDate': '2027-03-03'})
+    assert invalid.status_code == 400
+    assert db.session.get(Athlete, athlete_id).function == 'NSA Coach'
+    saved = api.patch(url, json=change)
+    assert saved.status_code == 200, saved.json
+    assert saved.json['function'] == 'NSA Team Coach'
+    assert saved.json['arrivalDate'] == '2027-03-05'
+    audit = next(json.loads(record.changes_json) for record in AuditEvent.query.filter_by(entity_id=str(athlete_id))
+                 if record.changes_json and 'operativeAccommodation' in json.loads(record.changes_json))
+    assert audit['reason'] == change['operativeReason']
+    assert audit['operativeAccommodation']['officialFunction']['source'] == 'MANUAL'
+    repeated = upload(owner, 'FS', [source])
+    assert run(repeated, owner)['summary']['peopleCreated'] == 0
+    assert db.session.get(Athlete, athlete_id).function == 'NSA Team Coach'
+    assert db.session.get(Athlete, athlete_id).arrival_date.isoformat() == '2027-03-05'

@@ -2385,6 +2385,14 @@ def preview_fis_import():
                             for error in json.loads(known.preview_json).get('errors', []) if error.get('details')
                         )
                 if reuse_known:
+                    def duplicate_rows_with_evidence(preview):
+                        return {error['details']['row'] for error in preview.get('errors', [])
+                                if error['code'] == 'ENTRY_DUPLICATE_PERSON'
+                                and error.get('details', {}).get('identityEvidence')}
+                    duplicate_rows = duplicate_rows_with_evidence(result)
+                    if duplicate_rows:
+                        reuse_known = duplicate_rows <= duplicate_rows_with_evidence(json.loads(known.preview_json))
+                if reuse_known:
                     imported = imported_submission_ids(session)
                     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
                                                        share_detail_context=True)
@@ -2394,9 +2402,13 @@ def preview_fis_import():
                     context_changed = rules_changed or (
                         digest(state(session.event_id, session.nation)) != stored_context if stored_context else
                         session.status != 'IMPORTED' and bool((payload.get('preview') or {}).get('planStale')))
-                    complete = session.status == 'IMPORTED' and all(version.id in imported for version in heads.values())
+                    withheld = bool(current.get('withheldPeople'))
+                    complete = (session.status == 'IMPORTED' and not withheld
+                                and all(version.id in imported for version in heads.values()))
                     if context_changed:
                         message = 'Dateien unverändert. Der Prüfkontext hat sich geändert. Gemeinsame Prüfung erforderlich.'
+                    elif withheld and session.status == 'IMPORTED':
+                        message = 'Dateien unverändert. Zurückgestellte Personen bleiben im Importplan sichtbar.'
                     elif complete:
                         message = 'Dateien unverändert und bereits importiert.'
                         if not stored_context:
@@ -3974,12 +3986,30 @@ def _update_athlete_operations(athlete, data):
     room_changes = {}
     date_fields = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date'}
     date_changes = {}
+    reason = data.get('operativeReason', '')
+    if not isinstance(reason, str) or len(reason) > 500:
+        return jsonify(field='operativeReason', message='Bitte höchstens 500 Zeichen als Begründung angeben.'), 400
+    official_change = None
+    if 'officialFunction' in data:
+        from imports.official_links import REVIEW_ROLES
+        lock_accommodation_writes()
+        db.session.refresh(athlete)
+        requested_role = data['officialFunction']
+        if athlete.function not in REVIEW_ROLES or requested_role not in REVIEW_ROLES:
+            return jsonify(field='officialFunction', message='Bitte eine zulässige Official-Funktion wählen.'), 400
+        if data.get('expectedOfficialFunction') != athlete.function:
+            return jsonify(field='officialFunction', message='Funktion wurde geändert. Bitte Person erneut öffnen.'), 409
+        if requested_role != athlete.function:
+            if (athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA'
+                    or athlete.accommodation_rate_approval_id):
+                return jsonify(field='officialFunction', message='Die Funktion ist durch eine Genehmigung geschützt.'), 409
+            official_change = dict(old=athlete.function, new=requested_role, source='MANUAL', reason=reason.strip())
     restore_source = data.get('returnToFis') is True
     if 'operativeStaySegments' in data:
-        if set(data) - {'operativeStaySegments', 'expectedStaySegments'}:
+        if set(data) - {'operativeStaySegments', 'expectedStaySegments', 'operativeReason', 'officialFunction', 'expectedOfficialFunction'}:
             return jsonify(message='Aufenthaltsabschnitte bitte separat speichern.'), 400
         from accommodation_requirements import save_operative_stay_segments
-        return save_operative_stay_segments(athlete, data)
+        return save_operative_stay_segments(athlete, data, official_change)
 
     if restore_source or {'accommodationRequirement', *room_fields, *date_fields}.intersection(data):
         from accommodation_requirements import ensure_no_bookings
@@ -4172,10 +4202,13 @@ def _update_athlete_operations(athlete, data):
         athlete.accommodation_rate_category = category
         athlete.accommodation_rate_source = 'MANUAL'
         athlete.accommodation_rate_approval_id = None
+    if official_change:
+        athlete.function = official_change['new']
+        operative_changes['officialFunction'] = official_change
     if operative_changes:
         user = current_user()
         record_operative_accommodation(athlete, operative_changes, user.username if user else None,
-                                       revision=source_revision)
+                                       revision=source_revision, reason=reason.strip())
     db.session.commit()
     from routes.athletes import get_athlete
     return get_athlete(athlete.id)

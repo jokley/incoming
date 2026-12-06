@@ -584,7 +584,7 @@ class ApiService {
 
   async getAthlete(id: string): Promise<Athlete> { return this.request(`/athletes/${id}`); }
 
-  async updateAthlete(id: string, data: { operativeStaySegments?: import('../types').OperativeStaySegment[]; expectedStaySegments?: import('../types').OperativeStaySegment[]; expectedStayDates?: {arrivalDate: string | null; departureDate: string | null}; returnToFis?: boolean; confirmPartnerRemoval?: boolean; roomType?: string | null; sharedWithName?: string | null; accommodationRequirement?: AccommodationRequirement | null; accommodationRateCategory?: 'STANDARD' | 'SPECIAL'; arrivalDate?: string | null; departureDate?: string | null; internalNote?: string | null; singleRoomQuotaExemptReason?: SingleRoomQuotaExemptReason }): Promise<Athlete> {
+  async updateAthlete(id: string, data: { officialFunction?: string; expectedOfficialFunction?: string; operativeReason?: string; operativeStaySegments?: import('../types').OperativeStaySegment[]; expectedStaySegments?: import('../types').OperativeStaySegment[]; expectedStayDates?: {arrivalDate: string | null; departureDate: string | null}; returnToFis?: boolean; confirmPartnerRemoval?: boolean; roomType?: string | null; sharedWithName?: string | null; accommodationRequirement?: AccommodationRequirement | null; accommodationRateCategory?: 'STANDARD' | 'SPECIAL'; arrivalDate?: string | null; departureDate?: string | null; internalNote?: string | null; singleRoomQuotaExemptReason?: SingleRoomQuotaExemptReason }): Promise<Athlete> {
     return this.request(`/athletes/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
   }
 

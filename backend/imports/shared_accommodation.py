@@ -129,6 +129,18 @@ def section_resolves(issue, section_reviews):
         for ref in details['roomSources'])
 
 
+def sourced_stay_sections(sections, event_id, nation, key, origin):
+    from uuid import NAMESPACE_URL, uuid5
+
+    saved = [{k: value for k, value in section.items() if k != 'roomKey'} for section in sections]
+    for section in saved:
+        section['sourceFacts'] = {field: section[field] for field in
+                                  ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')}
+        section.update(id=str(uuid5(NAMESPACE_URL, f"incoming:{event_id}:{nation}:{key}:{section['family']}")),
+                       source=origin)
+    return saved
+
+
 def apply_reviewed_stay_sections(preview, context, rooms):
     from .identity import _find_existing_athlete
     from .normalization import parse_date
@@ -144,6 +156,12 @@ def apply_reviewed_stay_sections(preview, context, rooms):
         existing = _find_existing_athlete(person, context.athlete_maps)
         old = existing.operative_stay_segments if existing else None
         saved = old or commands.get(key)
+        # Exact joint source evidence already proves these disjoint stays.
+        # Apply it only to new people without another staged decision.
+        if (saved is None and existing is None and len(preview.get('submissionSources', {})) == 2
+                and not any(key in preview.get(field, {}) for field in
+                            ('operativeAccommodationOverrides', 'accommodationRequirementOverrides'))):
+            saved = sourced_stay_sections(sections, context.event_id, person['nationCode'], key, 'IMPORT')
         if (not saved or (existing and not old and not can_defer_imported_requirement(existing))
                 or not section_matches(saved, sections)
                 or person['accommodationRequirement'] != 'REQUIRED'):
@@ -169,7 +187,6 @@ def apply_reviewed_stay_sections(preview, context, rooms):
 def confirm_stay_sections(session, fresh, previous, key, context, username, reason, rows=None):
     import json
     from accommodation_requirements import validate_operative_stay_segments
-    from uuid import NAMESPACE_URL, uuid5
     from models import db, ImportSessionEvent
     from .event_context import ImportValidationError
     from .identity import _find_existing_athlete
@@ -188,12 +205,7 @@ def confirm_stay_sections(session, fresh, previous, key, context, username, reas
     old = previous.get('staySectionReviews', {}).get(key)
     if rows is None and old and section_matches(old, sections):
         return old
-    saved = [{k: value for k, value in section.items() if k != 'roomKey'} for section in sections]
-    for section in saved:
-        section['sourceFacts'] = {field: section[field] for field in
-                                  ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')}
-        section.update(id=str(uuid5(NAMESPACE_URL, f"incoming:{session.event_id}:{session.nation}:{key}:{section['family']}")),
-                       source='MANUAL')
+    saved = sourced_stay_sections(sections, session.event_id, session.nation, key, 'MANUAL')
     if rows is not None:
         source_facts = [section['sourceFacts'] for section in saved]
         # Unsaved source rows are addressed by their source family. Persisted

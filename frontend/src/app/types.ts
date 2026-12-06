@@ -161,7 +161,7 @@ export interface OperativeStaySegment {
   checkOutDate: string;
   roomType: string;
   sharedWithName?: string | null;
-  source?: 'MANUAL';
+  source?: 'MANUAL' | 'IMPORT';
   family?: string; sourceVersionId?: number; entryRow?: number; roomRow?: number;
 }
 
@@ -656,6 +656,9 @@ export interface ImportChangePlan {
 }
 
 export interface FisImportPreview {
+  withheldPeople?: Array<{versionId: number; family: string; row?: number; previousRow?: number; groupKey: string;
+    reason: string; person?: {firstname: string; lastname: string}}>;
+
   staySectionProposals?: Record<string, ImportedStaySection[]>;
   cancelledPeople?:Array<{rowNumber:number;firstname:string;lastname:string;nationCode:string;fisCode?:string|null;competitorId?:string|null;present:'CANCELLED';sourceFamily?:string|null;sourceVersionId?:number}>;
   replacementScope?:{kind:'FULL_NATION'|'SPORT_FAMILY'|'UNCONFIRMED';family?:'Snowboard'|'Freestyle';families?:Array<'Snowboard'|'Freestyle'>};
