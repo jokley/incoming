@@ -1366,3 +1366,101 @@ def test_fra_room_decision_can_be_saved_before_partner_wish(owner):
     assert resolved.status_code == 200, resolved.json
     assert resolved.json['sharedWithName'] == proposal['partner']
     assert RoomBooking.query.count() == 0
+
+
+@pytest.mark.parametrize('first,second', [('FS', 'SB'), ('SB', 'FS')])
+def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_files, first, second, tmp_path):
+    from test_event_quota_rules import decision
+    from routes.accommodation_segments import coverage_for
+
+    initial = aut_upload(owner, aut_files[first])
+    assert initial.status_code == 200
+    proposal = aut_upload(owner, aut_files[second])
+    assert proposal.status_code == 422 and confirm(proposal.json).status_code == 201
+    following = aut_upload(owner, aut_files[second])
+    joint = compose(following.json, owner)
+    assert joint.status_code == 200, joint.json
+    preview = joint.json['preview']
+    assert len(preview['people']) == 95
+    walter, = [p for p in preview['people'] if p['lastname'].upper() == 'FORSTENPOINTNER']
+    key = walter['matchKey']
+    sections = preview['staySectionProposals'][key]
+    assert [(s['family'], s['checkInDate'], s['checkOutDate'], s['entryRow'], s['roomRow']) for s in sections] == [
+        ('Freestyle', '2027-03-09', '2027-03-15', 27, 23),
+        ('Snowboard', '2027-03-16', '2027-03-21', 39, 20),
+    ]
+    assert [s['sharedWithName'].lower() for s in sections] == ['stefan raffetseder', 'andrea londero']
+    client = app.test_client()
+    url = f"/api/import/sessions/{joint.json['id']}"
+    updated = client.post(f'{url}/recheck', json={
+        'sourceVersionIds': list(preview['submissionSources'].values()), 'versionId': joint.json['currentVersionId'],
+        'planDigest': preview['changePlan']['digest'], 'staySectionsPersonKey': key,
+    })
+    assert updated.status_code == 200, updated.json
+    result = updated.json
+    assert not result['preview']['errors'], result['preview']['errors']
+    def untouched(data):
+        return {p['matchKey']: tuple(p.get(field) for field in
+            ('arrivalDate', 'departureDate', 'roomType', 'accommodationRequirement', 'competitionIds'))
+            for p in data['people'] if p['matchKey'] != key}
+    assert untouched(result['preview']) == untouched(preview)
+    for approval in result['approvals']:
+        if approval['decision'] == 'PENDING':
+            assert approval['quotaDetails']['decisionKind'] == 'ATHLETE_QUOTA'
+            approved = decision(result['id'], approval['id'], approval['quotaDetails']['uncoveredExtent'])
+            assert approved.status_code == 200, approved.json
+    run({'session': result}, owner)
+    person = Athlete.query.filter(db.func.upper(Athlete.lastname) == 'FORSTENPOINTNER').one()
+    assert Athlete.query.count() == 95
+    assert RoomBooking.query.count() == 0
+    assert person.shared_with_name is None
+    persisted = client.get(f'/api/athletes/{person.id}').json['operativeStaySegments']
+    assert [s['sharedWithName'].lower() for s in persisted] == ['stefan raffetseder', 'andrea londero']
+    assert coverage_for(person)['openIntervals'] == [
+        dict(checkInDate='2027-03-09', checkOutDate='2027-03-15'),
+        dict(checkInDate='2027-03-16', checkOutDate='2027-03-21'),
+    ]
+    repeated = compose(aut_upload(owner, aut_files[second]).json, owner)
+    assert repeated.status_code == 200 and not repeated.json['preview']['errors'], repeated.json
+    assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
+    assert person.operative_stay_segments == persisted
+    assert RoomBooking.query.count() == 0
+
+    if first == 'FS':
+        from datetime import date
+        from openpyxl import load_workbook
+        from models import Hotel, HotelRoomInventory, RoomType
+        hotel, room = Hotel(name='Isolierter Abschnittstest'), RoomType(name='Double', max_persons=2)
+        db.session.add_all([hotel, room])
+        db.session.flush()
+        db.session.add(HotelRoomInventory(event_id=owner.id, hotel=hotel, room_type=room, room_count=1,
+            available_from=date(2027, 3, 1), available_until=date(2027, 3, 31)))
+        db.session.commit()
+        for row in persisted:
+            booked = client.post(f'/api/assignments/persons/{person.id}/segments', json={
+                'hotelId': str(hotel.id), 'roomTypeId': str(room.id), 'roomNumber': 'Zimmer 01',
+                'checkInDate': row['checkInDate'], 'checkOutDate': row['checkOutDate'],
+            })
+            assert booked.status_code == 201, booked.json
+        bookings = [(row.id, row.check_in_date, row.check_out_date) for row in RoomBooking.query.order_by(RoomBooking.id)]
+        assert len(bookings) == 2
+
+        changed_files = []
+        for original, edits in zip(aut_files['SB'], [
+            [(39, 27, '17.03.2027'), (47, 27, '17.03.2027')],
+            [(20, 8, '17.03.2027'), (20, 19, '17.03.2027')],
+        ]):
+            changed = tmp_path / original.name
+            workbook = load_workbook(original)
+            for row, column, value in edits:
+                workbook.worksheets[0].cell(row, column, value)
+            workbook.save(changed)
+            changed_files.append(changed)
+        fresh = aut_upload(owner, changed_files)
+        assert fresh.status_code == 200, fresh.json
+        changed = compose(fresh.json, owner)
+        assert changed.status_code == 200, changed.json
+        assert changed.json['preview']['errors']
+        assert review({'session': changed.json}, owner).status_code == 409
+        assert person.operative_stay_segments == persisted
+        assert [(row.id, row.check_in_date, row.check_out_date) for row in RoomBooking.query.order_by(RoomBooking.id)] == bookings

@@ -162,6 +162,7 @@ export interface OperativeStaySegment {
   roomType: string;
   sharedWithName?: string | null;
   source?: 'MANUAL';
+  family?: string; sourceVersionId?: number; entryRow?: number; roomRow?: number;
 }
 
 export interface AccommodationCoverage {
@@ -584,6 +585,12 @@ export interface SharedOfficialReview {
   }>>;
 }
 
+export type ImportedStaySection = {
+  family: string; checkInDate: string; checkOutDate: string;
+  roomType: string; sharedWithName: string; sourceVersionId: number;
+  entryRow: number; roomRow: number;
+};
+
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
   reportedAccommodationRequests?: FisAccommodationRequest[];
   fisCode?: string | null;
@@ -594,6 +601,7 @@ export interface FisImportPreviewPerson extends AccommodationRateFields, Accommo
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;
   sharedOfficialReview?: SharedOfficialReview;
+  operativeStaySegments?: ImportedStaySection[];
   sourceRows?:Array<{versionId:number;version:number;row?:number}>;
   existingAthleteId?:number|null;
   arrivalDate?:string|null;departureDate?:string|null;
@@ -648,6 +656,7 @@ export interface ImportChangePlan {
 }
 
 export interface FisImportPreview {
+  staySectionProposals?: Record<string, ImportedStaySection[]>;
   cancelledPeople?:Array<{rowNumber:number;firstname:string;lastname:string;nationCode:string;fisCode?:string|null;competitorId?:string|null;present:'CANCELLED';sourceFamily?:string|null;sourceVersionId?:number}>;
   replacementScope?:{kind:'FULL_NATION'|'SPORT_FAMILY'|'UNCONFIRMED';family?:'Snowboard'|'Freestyle';families?:Array<'Snowboard'|'Freestyle'>};
   submissionSources?:Record<string,number>;

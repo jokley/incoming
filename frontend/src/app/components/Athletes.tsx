@@ -415,6 +415,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
           {usesSegments && <>
             <Typography variant="subtitle2">Aufenthaltsabschnitte</Typography>
             {visibleSegments.map((row, index) => <Box key={row.id ?? index} sx={{mt: 2}}>
+              {row.family && <Typography variant="caption" color="text.secondary">
+                {row.family} · Revision {row.sourceVersionId} · Entries List Zeile {row.entryRow} · Room List Zeile {row.roomRow}
+              </Typography>}
               <FieldGrid rowGap={2.5}>
                 <TextField type="date" size="small" label={`Anreise Abschnitt ${index + 1}`} value={row.checkInDate}
                   disabled={segmentDraft === null || saving} slotProps={{inputLabel: {shrink: true}}}
