@@ -1327,3 +1327,42 @@ def test_aus_november_original_sources(owner, monkeypatch):
     imported = run({'session': result.json}, owner)
     assert imported['summary']['peopleCreated'] == 0
     assert {p.id for p in Athlete.query.all()} == person_ids
+
+
+def test_fra_room_decision_can_be_saved_before_partner_wish(owner):
+    _, sb, snowboard, workbooks = staggered_fra_pair(owner)
+    joint = compose(sb, owner)
+    assert joint.status_code == 200 and not joint.json['preview']['errors'], joint.json
+    run({'session': joint.json}, owner)
+    person, partner = Athlete.query.order_by(Athlete.firstname).all()
+    ids = person.id, partner.id
+    client = app.test_client()
+    url = f'/api/athletes/{person.id}'
+    details = client.get(url).json
+    proposal = next(source for source in details['reportedAccommodationRequests'] if source['family'] == 'Freestyle')
+    decision = {'accommodationRequirement': 'REQUIRED', 'roomType': proposal['roomType']}
+    rejected = client.patch(url, json={**decision, 'sharedWithName': 'Nicht eindeutig zugeordnet'})
+    assert rejected.status_code == 409 and rejected.json['field'] == 'sharedWithName'
+    assert db.session.get(Athlete, ids[0]).accommodation_requirement == 'UNRESOLVED'
+
+    saved = client.patch(url, json={**decision, 'sharedWithName': None})
+    assert saved.status_code == 200, saved.json
+    assert saved.json['accommodationRequirement'] == 'REQUIRED'
+    assert saved.json['sharedWithName'] is None
+    assert [{key: value for key, value in source.items() if key != 'matchesDecision'}
+            for source in saved.json['reportedAccommodationRequests']] == details['reportedAccommodationRequests']
+    assert (saved.json['arrivalDate'], saved.json['departureDate']) == (proposal['arrivalDate'], proposal['departureDate'])
+    assert RoomBooking.query.count() == 0
+
+    repeated = upload(owner, 'SB', snowboard, workbooks=workbooks)
+    recheck = compose(repeated, owner)
+    assert recheck.status_code == 200 and not recheck.json['preview']['errors'], recheck.json
+    assert run({'session': recheck.json}, owner)['summary']['peopleCreated'] == 0
+    assert db.session.get(Athlete, ids[0]).accommodation_requirement == 'REQUIRED'
+    assert db.session.get(Athlete, ids[0]).shared_with_name is None
+    assert db.session.get(Athlete, ids[1]).accommodation_requirement == 'UNRESOLVED'
+
+    resolved = client.patch(url, json={'sharedWithName': proposal['partner']})
+    assert resolved.status_code == 200, resolved.json
+    assert resolved.json['sharedWithName'] == proposal['partner']
+    assert RoomBooking.query.count() == 0

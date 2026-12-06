@@ -447,6 +447,9 @@ test('athlete FIS proposals populate and save missing operative dates',async t=>
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await personDialog.getByText('Speichern fehlgeschlagen – erneut versuchen.').waitFor();
  assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'Beispiel Partner');
+ await personDialog.getByRole('button',{name:'Partnerwunsch offenlassen'}).click();
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'');
+ await personDialog.getByText('Gemeldeter Partnerwunsch offen.',{exact:false}).waitFor();
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await personDialog.getByText(/Athlete3 Synthetic/).waitFor();
  await personDialog.getByRole('button',{name:'Zimmerwunsch übernehmen'}).click();
@@ -455,6 +458,9 @@ test('athlete FIS proposals populate and save missing operative dates',async t=>
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await page.getByRole('status').filter({hasText:'alle Unterkunftsklärungen abgeschlossen'}).waitFor();
  await personRow.click();
+ await personDialog.getByText('Gemeldeter Partnerwunsch offen.',{exact:false}).waitFor();
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'');
+ await personDialog.getByText('Zimmerpartnerwunsch · Beispiel Partner',{exact:true}).waitFor();
  assert.equal(await personDialog.getByLabel('Anreise',{exact:true}).inputValue(),'2027-03-12');
  assert.equal(await personDialog.getByLabel('Abreise',{exact:true}).inputValue(),'2027-03-22');
  await personDialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
