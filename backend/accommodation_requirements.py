@@ -471,7 +471,8 @@ def save_operative_stay_segments(athlete, data):
     rows = data['operativeStaySegments']
     if not isinstance(rows, list) or not (not rows and old or 2 <= len(rows) <= 30):
         return jsonify(message='Bitte zwei bis 30 Aufenthaltsabschnitte angeben.'), 400
-    known_ids = {row['id'] for row in old}
+    old_by_id = {row['id']: row for row in old}
+    known_ids = old_by_id.keys()
     seen_ids, parsed = set(), []
     def invalid_segment(index, field, message):
         return jsonify(field=f'operativeStaySegments.{index}.{field}', message=message), 400
@@ -522,7 +523,9 @@ def save_operative_stay_segments(athlete, data):
     g.audit_snapshot = athlete.to_dict()
     sources = reported_accommodation_requests(athlete)
     revisions = sorted({row['reviewVersionId'] for row in sources if row.get('reviewVersionId')})
-    value = [dict(id=identity, checkInDate=start.isoformat(), checkOutDate=end.isoformat(),
+    provenance = ('family', 'sourceVersionId', 'entryRow', 'roomRow', 'partnerKey', 'sourceFacts')
+    value = [dict({key: old_by_id.get(identity, {})[key] for key in provenance if key in old_by_id.get(identity, {})},
+                  id=identity, checkInDate=start.isoformat(), checkOutDate=end.isoformat(),
                   roomType=room_type, sharedWithName=partner or None, source='MANUAL')
              for start, end, room_type, partner, identity, _ in parsed]
     if value != old:

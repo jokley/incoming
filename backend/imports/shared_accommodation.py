@@ -1,6 +1,6 @@
 """Person-owned accommodation evidence; absence never means an explicit No room."""
 from copy import deepcopy
-from accommodation_requirements import source_requirement
+from accommodation_requirements import can_defer_imported_requirement, source_requirement
 
 FIELDS=('accommodationRequirement','accommodationRequirementSource','importAccommodationRequirement','accommodationRequirementReviewRequired','roomType','sharedWithName','arrivalDate','departureDate','lateCheckout','firstMeal','lastMeal','specialMeal')
 
@@ -62,3 +62,138 @@ def requires_stay_clarification(finding):
     return (finding.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'}
             and set(details.get('requirements', ())) == {'REQUIRED', 'NO_ROOM'}
             and bool({'arrivalDate', 'departureDate'} & set(details.get('fields', ()))))
+
+
+def stay_section_proposal(person, rooms, sources, row_people, stay_issue):
+    """Offer the existing segment model only for proven, disjoint source periods."""
+    from .normalization import parse_date, normalize_string
+    details = stay_issue['details']
+    if (not person.get('confirmedOfficialLinkId') or details['requirements'] != ['REQUIRED', 'REQUIRED']
+            or not set(details['fields']) <= {'arrivalDate', 'departureDate'} or len(rooms) != 2):
+        return None
+    periods = {(parse_date(p['arrivalDate']), parse_date(p['departureDate'])) for p in details['periods']}
+    sections = []
+    for room in rooms:
+        keys = (room.get('person1Key'), room.get('person2Key'))
+        refs = room.get('sourceRows', [])
+        start, end = parse_date(room.get('checkInDate')), parse_date(room.get('checkOutDate'))
+        if (len(refs) != 1 or None in keys or keys[0] == keys[1] or (start, end) not in periods
+                or not start or not end or start >= end or normalize_string(room.get('roomType')) != 'double shared'):
+            return None
+        ref = refs[0]
+        source = sources.get(ref['versionId'])
+        peer = row_people.get(keys[1] if keys[0] == person['matchKey'] else keys[0])
+        entry = next((row for row in person['sourceRows'] if row['versionId'] == ref['versionId']), None)
+        if (not source or not peer or not entry or peer['nationCode'] != person['nationCode']
+                or peer.get('sharedOfficialReview')):
+            return None
+        original = next((p for p in source['people'] if p['matchKey'] == person['matchKey']), {})
+        original = original.get('entryAccommodationSource') or original
+        from excel_import import _match_room_partner
+        if original.get('sharedWithName') and not _match_room_partner(original['sharedWithName'], person['nationCode'], [peer]):
+            return None
+        family = source['replacementScope']['family']
+        partner = f"{peer['firstname']} {peer['lastname']}"
+        sections.append(dict(checkInDate=start.isoformat(), checkOutDate=end.isoformat(), roomType='Double shared',
+            sharedWithName=partner, family=family, sourceVersionId=ref['versionId'], entryRow=entry['row'],
+            roomRow=ref['row'], roomKey=room['sourceRowKey'], partnerKey=peer['matchKey']))
+    sections.sort(key=lambda row: row['checkInDate'])
+    if len({s['family'] for s in sections}) != 2 or sections[0]['checkOutDate'] > sections[1]['checkInDate']:
+        return None
+    return sections
+
+
+def section_matches(saved, proposals):
+    keys = ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')
+    def facts(rows):
+        return sorted(tuple((row.get('sourceFacts') or row).get(key, '') for key in keys) for row in rows)
+    source_rows = [row for row in saved if row.get('sourceFacts')] or saved
+    return len(source_rows) == 2 and facts(source_rows) == facts(proposals)
+
+
+def section_resolves(issue, section_reviews):
+    details = issue.get('details', {})
+    sections = section_reviews.get(details.get('personKey'))
+    if not sections:
+        return False
+    if issue['code'] in {'IMPORT_SHARED_STAY_SECTIONS', 'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS',
+                         'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'}:
+        return True
+    if issue['code'] != 'IMPORT_SHARED_ACCOMMODATION_CONFLICT':
+        return False
+    if details.get('conflictKind') == 'PARTNER_WISH':
+        return True
+    return details.get('conflictKind') == 'ROOM_PAIR' and all(
+        any(ref['versionId'] == section['sourceVersionId'] and ref['row'] == section['roomRow'] for section in sections)
+        for ref in details['roomSources'])
+
+
+def apply_reviewed_stay_sections(preview, context, rooms):
+    from .identity import _find_existing_athlete
+    from .normalization import parse_date
+
+    proposed = preview.get('staySectionProposals', {})
+    commands = preview.get('staySectionReviews', {})
+    if not proposed:
+        return {}, rooms
+    people = {person['matchKey']: person for person in preview['people']}
+    applied = {}
+    for key, sections in proposed.items():
+        person = people[key]
+        existing = _find_existing_athlete(person, context.athlete_maps)
+        old = existing.operative_stay_segments if existing else None
+        saved = old or commands.get(key)
+        if (not saved or (existing and not old and not can_defer_imported_requirement(existing))
+                or not section_matches(saved, sections)
+                or person['accommodationRequirement'] != 'REQUIRED'):
+            continue
+        applied[key] = sections
+        person['_staySectionOriginal'] = {field: person.get(field) for field in
+                                          ('arrivalDate', 'departureDate', 'sharedWithName', 'sourceOnlyPartner')}
+        person.update(operativeStaySegments=saved, arrivalDate=parse_date(saved[0]['checkInDate']),
+                      departureDate=parse_date(saved[-1]['checkOutDate']), sharedWithName=None,
+                      sourceOnlyPartner=True)
+    evidence = {section['roomKey'] for sections in applied.values() for section in sections}
+    participants = {section['partnerKey'] for sections in applied.values() for section in sections}
+    for key in participants:
+        person = people[key]
+        # Only the partner request relating to this exact Room List evidence is
+        # withheld from operational pairing. Other accommodation stays are unchanged.
+        if not any(key in (room.get('person1Key'), room.get('person2Key')) and room['sourceRowKey'] not in evidence for room in preview['rooms']):
+            person['_staySectionOriginal'] = {field: person.get(field) for field in ('sharedWithName', 'sourceOnlyPartner')}
+            person.update(sharedWithName=None, sourceOnlyPartner=True)
+    return applied, [room for room in rooms if room.get('sourceRowKey') not in evidence] if evidence else rooms
+
+
+def confirm_stay_sections(session, fresh, previous, key, context, username, reason):
+    import json
+    from uuid import NAMESPACE_URL, uuid5
+    from models import db, ImportSessionEvent
+    from .event_context import ImportValidationError
+    from .identity import _find_existing_athlete
+    from .workflow import require_submission_sources
+
+    require_submission_sources(session, previous)
+    sections = fresh.get('staySectionProposals', {}).get(key) if isinstance(key, str) else None
+    if not sections or sections != previous.get('staySectionProposals', {}).get(key):
+        raise ImportValidationError('STALE_PREVIEW', 'Abschnitte gehören nicht mehr zum aktuellen gemeinsamen Prüfstand.')
+    person = next(p for p in fresh['people'] if p['matchKey'] == key)
+    existing = _find_existing_athlete(person, context.athlete_maps)
+    if (existing and (not can_defer_imported_requirement(existing) or existing.id in context.operative_accommodation)
+            or any(key in previous.get(field, {}) for field in ('operativeAccommodationOverrides', 'accommodationRequirementOverrides'))):
+        raise ImportValidationError('STAY_SECTION_REVIEW_BLOCKED',
+            'Buchung, Unterkunftsentscheidung oder Genehmigung besteht. Abschnitte im Bestand separat prüfen.')
+    old = previous.get('staySectionReviews', {}).get(key)
+    if old and section_matches(old, sections):
+        return old
+    saved = [{k: value for k, value in section.items() if k != 'roomKey'} for section in sections]
+    for section in saved:
+        section['sourceFacts'] = {field: section[field] for field in
+                                  ('family', 'checkInDate', 'checkOutDate', 'roomType', 'sharedWithName', 'partnerKey')}
+        section.update(id=str(uuid5(NAMESPACE_URL, f"incoming:{session.event_id}:{session.nation}:{key}:{section['family']}")),
+                       source='MANUAL')
+    db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
+        event_type='OPERATIVE_ACCOMMODATION_MANUAL', title='Getrennte FIS-Aufenthalte operativ bestätigt',
+        description=json.dumps(dict(personKey=key, old=old or [], new=saved, reason=reason), ensure_ascii=False),
+        username=username))
+    return saved

@@ -2793,6 +2793,9 @@ def stage_accommodation_requirement(session_id, person_key):
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify(error='Person is not part of the current import version'), 404
+    if target.get('operativeStaySegments'):
+        return jsonify(error='STAY_SECTION_REVIEW_BLOCKED',
+                       message='Bestätigte Aufenthaltsabschnitte bitte gemeinsam prüfen.'), 409
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
     try:
@@ -3555,7 +3558,7 @@ def recheck_import_session(session_id):
         return jsonify(error='IMPORT_SESSION_CLOSED', message='Importsession geschlossen. Dateien erneut hochladen, um eine neue Prüfung zu beginnen.'), 409
     if not session.current_version:return jsonify(error='IMPORT_REVIEW_REQUIRED'),409
     data=request.get_json(silent=True) or {}
-    if 'officialFieldReview' in data and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
+    if ('officialFieldReview' in data or 'staySectionsPersonKey' in data) and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
         return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
     source_version=None
     composed=None
@@ -3567,11 +3570,11 @@ def recheck_import_session(session_id):
             return jsonify(error='STALE_PREVIEW',message='Nur aktuelle Teilmeldungen dieser Nation auswählen.'),409
         versions=[heads[str(i)] for i in identities]
         read_context = None
-        if 'officialFieldReview' in data:
+        if 'officialFieldReview' in data or 'staySectionsPersonKey' in data:
             from imports.official_links import record_field_review
             from imports.read_context import ImportReadContext
             read_context = ImportReadContext(session.event_id)
-            command = data['officialFieldReview']
+            command = data.get('officialFieldReview', {})
             previous = load_version_preview(session.current_version)
             if (not isinstance(command, dict) or len(versions) != 2 or not previous.get('submissionSources')
                     or set(previous['submissionSources'].values()) != {version.id for version in versions}
@@ -3581,8 +3584,13 @@ def recheck_import_session(session_id):
             try:
                 reason = check_import_correction(session, previous, data)
                 fresh = merge_submission_previews(versions, read_context=read_context)
-                record_field_review(session, fresh, command, current_user().username, reason)
-                read_context.merged_previews.clear()
+                if 'staySectionsPersonKey' in data:
+                    from imports.shared_accommodation import confirm_stay_sections
+                    section_review = confirm_stay_sections(session, fresh, previous, data['staySectionsPersonKey'],
+                                                           read_context, current_user().username, reason)
+                else:
+                    record_field_review(session, fresh, command, current_user().username, reason)
+                    read_context.merged_previews.clear()
             except ImportValidationError as exc:
                 db.session.rollback()
                 return jsonify(exc.to_dict()), 409
@@ -3595,8 +3603,10 @@ def recheck_import_session(session_id):
                 # staged corrections. Recalculation still validates each command
                 # against the current operational state and original evidence.
                 for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
-                              'operativeAccommodationOverrides'):
-                    composed[field].update(previous.get(field, {}))
+                              'operativeAccommodationOverrides', 'staySectionReviews'):
+                    composed.setdefault(field, {}).update(previous.get(field, {}))
+                if 'staySectionsPersonKey' in data:
+                    composed['staySectionReviews'][data['staySectionsPersonKey']] = section_review
         source_version=versions[0]
     if data.get('sourceVersionId') is not None:
         from imports.workflow import submission_heads

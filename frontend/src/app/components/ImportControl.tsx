@@ -25,7 +25,8 @@ export type ImportPersonCorrection =
   | {field: 'requirement'; value: AccommodationRequirement | null}
   | {field: 'rate'; value: AccommodationRateCategory}
   | {field: 'operative'; value: OperativeAccommodationChanges}
-  | {field: 'official'; value: SharedOfficialDecision};
+  | {field: 'official'; value: SharedOfficialDecision}
+  | {field: 'staySections'};
 
 export function PersonControlDetails({person, preview, control, findings, requirement, tariff, dates, roomType, suggestions}: {
   person: FisImportPreviewPerson; preview: FisImportPreview; control?: ImportControl;
@@ -196,7 +197,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     && (person.unresolvedSourceAccommodation || findings.some(issue =>
       issue.code === 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED' && issue.personKeys.includes(person.matchKey)));
   const officialReview = person.sharedOfficialReview;
-  const allowOperative = !officialReview?.fields.stay && canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
+  const sections = preview.staySectionProposals?.[person.matchKey];
+  const allowOperative = !sections && !officialReview?.fields.stay && canWrite && !deferredByReview && !busy && (!correction || correction.field === 'operative');
   const fieldMessage = (field: OperativeAccommodationField) => {
     if (errorField === field) return error;
     if (field === 'arrivalDate' && invalidDates && !arrival) return 'Bitte eine Anreise eingeben.';
@@ -227,6 +229,18 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     actions={<EnterpriseDialogActions cancelLabel="Schließen" submitLabel={blocked ? 'Speichern & weiter' : 'Speichern'}
       busy={busy} submitDisabled={!canSave} onCancel={onClose} onSubmit={() => void save(blocked)}
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
+    {sections && <section aria-label="Getrennte Aufenthaltsabschnitte" className="mb-3 space-y-2 border-b pb-3 text-sm">
+      <h3 className="font-semibold">{person.operativeStaySegments?.length
+        ? 'Operative Aufenthaltsabschnitte' : 'Getrennte FIS-Aufenthalte'}</h3>
+      {(person.operativeStaySegments ?? sections).map(section => <div key={section.family}>
+        <strong>{section.family}</strong> · {section.checkInDate} – {section.checkOutDate}
+        <p>Doppelzimmer · Wunschpartner {section.sharedWithName}</p>
+        <small>Revision {section.sourceVersionId} · Entries List Zeile {section.entryRow} · Room List Zeile {section.roomRow}</small>
+      </div>)}
+      {!person.operativeStaySegments?.length && <OpsButton disabled={!canWrite || busy}
+        onClick={() => choose({field: 'staySections'})}>Beide Abschnitte übernehmen</OpsButton>}
+      {correction?.field === 'staySections' && <p>Getrennte Abschnitte zum Speichern ausgewählt.</p>}
+    </section>}
     {officialReview && (['function', 'stay'] as const).map(field => {
       const review = officialReview.fields[field];
       if (!review) return null;
@@ -271,7 +285,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       suggestions={<>
         <FisAccommodationRequests requests={person.reportedAccommodationRequests} operative={person}
           confirmationRequired={needIssue || sharedNeedIssue} actionLabel="Vorschlag ins Formular übernehmen"
-          selected={selectedSuggestion} onSelect={canWrite && !officialReview ? selectSuggestion : undefined} disabled={() => busy}/>
+          selected={selectedSuggestion} onSelect={canWrite && !officialReview && !sections ? selectSuggestion : undefined} disabled={() => busy}/>
         {suggestionNotice && <p role="status" className="text-sm text-[var(--ops-warning)]">{suggestionNotice}</p>}
       </>}
       dates={<div className="grid gap-2 sm:grid-cols-2">{dateField('arrivalDate', 'Anreise')}{dateField('departureDate', 'Abreise')}</div>}
@@ -315,9 +329,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onChange={value => choose(value === (person.accommodationRateCategory ?? 'STANDARD') ? null : {field: 'rate', value})}/>
         {error && correction?.field === 'rate' && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
       </>}/>
-    {correction && correction.value !== null && <TextField sx={{mt: 2}} fullWidth size="small" label="Bemerkung (optional)" value={reason}
+    {correction && (correction.field === 'staySections' || correction.value !== null) && <TextField sx={{mt: 2}} fullWidth size="small" label="Bemerkung (optional)" value={reason}
       disabled={busy} slotProps={{htmlInput: {maxLength: 500}}} onChange={event => setReason(event.target.value)}/>}
-    {error && correction?.field === 'operative' && !errorField && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
+    {error && (correction?.field === 'staySections' || correction?.field === 'operative' && !errorField) && <p role="alert" className="text-sm text-[var(--ops-error)]">{error}</p>}
     {saved && <p role="status" className="mt-2 text-sm">
       {blocked ? 'Gespeichert. Für diese Person ist noch eine Klärung nötig.' : 'Gespeichert und erneut geprüft.'}
       {!blocked && preview.errors.length > 0 && ' In der Meldung sind noch Fehler offen.'}

@@ -95,10 +95,10 @@ export function DataImport() {
   const [grouped,setGrouped]=useState(true);
   const [personSearch,setPersonSearch]=useState('');
   const [quotaPeopleFilter,setQuotaPeopleFilter]=useState<QuotaPeopleFilter|null>(null);
-  const officialDialogAfterReview = useRef<{sessionId: string; versionId: string | null; personKey: string}>();
+  const personDialogAfterReview = useRef<{sessionId: string; versionId: string | null; personKey: string}>();
   useEffect(() => {
-    const continuation = officialDialogAfterReview.current;
-    officialDialogAfterReview.current = undefined;
+    const continuation = personDialogAfterReview.current;
+    personDialogAfterReview.current = undefined;
     setGrouped(true);
     setPersonKey(continuation && continuation.sessionId === selected?.id
       && continuation.versionId === selected?.currentVersionId ? continuation.personKey : null);
@@ -301,7 +301,12 @@ export function DataImport() {
     const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
     setSavingTask(true);
     try {
-      const updated = correction.field === 'official'
+      const renewedReview = correction.field === 'official' || correction.field === 'staySections';
+      const updated = correction.field === 'staySections'
+        ? await api.recheckImportSession(selected.id, {...review,
+          sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String), staySectionsPersonKey: key,
+        })
+        : correction.field === 'official'
         ? await api.recheckImportSession(selected.id, {
           ...review, sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String),
           officialFieldReview: {...correction.value, personKey: key},
@@ -315,14 +320,14 @@ export function DataImport() {
       const pendingOfficial = updated.preview.people.find(person => person.matchKey === key)?.sharedOfficialReview;
       const next = advance && !Object.values(pendingOfficial?.fields ?? {}).some(field => field && !field.decision)
         ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
-      if (correction.field === 'official') {
-        officialDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
+      if (renewedReview) {
+        personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
       }
       setError(null);
       setSelected(updated);
       setPreview(updated.preview);
       updateQueue(updated);
-      if (next && correction.field !== 'official') showPerson(next);
+      if (next && !renewedReview) showPerson(next);
       return true;
     } finally {
       setSavingTask(false);

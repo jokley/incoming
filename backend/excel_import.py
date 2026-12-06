@@ -2044,6 +2044,9 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         person.update(person.pop('_operativeAccommodationOriginal', {}))
         person.pop('operativeAccommodationDeviations', None)
         person.pop('operativeAccommodationFields', None)
+        if '_staySectionOriginal' in person:
+            person.update(person.pop('_staySectionOriginal'))
+        person.pop('operativeStaySegments', None)
         person.pop('operativeStayReviewed', None)
         person['fisCode'] = canonical_fis_code(person.get('fisCode')) or None
     people, rooms = preview.get('people', []), preview.get('rooms', [])
@@ -2100,6 +2103,10 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
     from accommodation_requirements import apply_operative_accommodation
     source_rooms = rooms
     rooms, operative_issues = apply_operative_accommodation(preview, people, rooms, read_context)
+    from imports.shared_accommodation import apply_reviewed_stay_sections, section_resolves
+    section_reviews, rooms = apply_reviewed_stay_sections(preview, read_context, rooms)
+    if section_reviews:
+        requirement_issues = [issue for issue in requirement_issues if not section_resolves(issue, section_reviews)]
     if rooms is source_rooms:
         preview.pop('operativeRooms', None)
     else:
@@ -2154,6 +2161,8 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
         for issue in shared_issues:
+            if section_resolves(issue, section_reviews):
+                continue
             key = (issue.get('details') or {}).get('personKey')
             if key in shared_keys:
                 continue
@@ -2243,6 +2252,8 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
             athlete.room_type = person.get('roomType')
         if not person.get('sourceOnlyPartner') and (not preserve_missing_roomlist or person.get('sharedWithName')):
             athlete.shared_with_name = person.get('sharedWithName')
+    if not segmented and person.get('operativeStaySegments'):
+        athlete.operative_stay_segments = person['operativeStaySegments']
     athlete.late_checkout = person.get('lateCheckout', False)
     athlete.first_meal = person.get('firstMeal')
     athlete.last_meal = person.get('lastMeal')

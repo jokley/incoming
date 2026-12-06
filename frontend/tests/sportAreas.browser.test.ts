@@ -926,14 +926,23 @@ test('joint Official decisions are saved independently in the existing person di
     ]}};
   const event = {id:'1',name:'Synthetic event',active:true,year:2027,planningPeriods:[]};
   const submissions = [{family:'Freestyle',versionId:'10',people:1,status:'DRAFT'},{family:'Snowboard',versionId:'20',people:1,status:'DRAFT'}];
+  const staySections = [
+    {family:'Freestyle',checkInDate:'2027-03-09',checkOutDate:'2027-03-15',roomType:'Double shared',
+      sharedWithName:'Partner One',sourceVersionId:10,entryRow:27,roomRow:23},
+    {family:'Snowboard',checkInDate:'2027-03-16',checkOutDate:'2027-03-21',roomType:'Double shared',
+      sharedWithName:'Partner Two',sourceVersionId:20,entryRow:39,roomRow:20},
+  ];
+  let sectionMode = false, sectionsSaved = false;
   let revision = 30;
   const submissionsSaved: string[] = [];
   const session = () => {
-    const errors = Object.values(fields).some(field => field && !field.decision)
+    const errors = (sectionMode ? !sectionsSaved : Object.values(fields).some(field => field && !field.decision))
       ? [{code:'IMPORT_SHARED_PERSON_CONFLICT',message:'Official-Funktion oder Aufenthalt ausdrücklich prüfen.',details:{personKey:'staff'}}] : [];
     return {id:'1',nation:'NZL',status:'PROFESSIONALLY_REVIEWED',errors:errors.length,warnings:0,version:revision,
       currentVersionId:String(revision),uploadedAt:'2026-11-15T12:00:00Z',currentVersion:null,versions:[],history:[],approvals:[],submissions,
-      preview:{eventId:'1',people:[person],rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
+      preview:{eventId:'1',people:[sectionMode ? {...person,sharedOfficialReview:undefined,
+        operativeStaySegments: sectionsSaved ? staySections : undefined} : person],
+        staySectionProposals: sectionMode ? {staff:staySections} : undefined,rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
         submissionSources:{Freestyle:10,Snowboard:20},replacementScope:{kind:'SPORT_FAMILY'},
         changePlan:{digest:`plan-${revision}`,people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},
           operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},
@@ -944,6 +953,14 @@ test('joint Official decisions are saved independently in the existing person di
     const path = new URL(route.request().url()).pathname.slice(4);
     if (path === '/import/sessions/1/recheck') {
       const body = route.request().postDataJSON();
+      if (sectionMode) {
+        assert.equal(body.staySectionsPersonKey, 'staff');
+        assert.equal(body.versionId, String(revision));
+        assert.deepEqual(body.sourceVersionIds, ['10','20']);
+        sectionsSaved = true;
+        revision++;
+        return route.fulfill({json:session()});
+      }
       const command = body.officialFieldReview as import('../src/app/types').SharedOfficialDecision & {personKey:string};
       assert.equal(command.personKey, 'staff');
       assert.equal(body.versionId, String(revision));
@@ -970,4 +987,16 @@ test('joint Official decisions are saved independently in the existing person di
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
   await dialog.getByText('Gespeichert: 2027-03-06 – 2027-03-22 · Freestyle',{exact:true}).waitFor();
   assert.deepEqual(submissionsSaved,['function','stay']);
+
+  sectionMode = true;
+  await page.reload();
+  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
+  const segments = dialog.getByRole('region',{name:'Getrennte Aufenthaltsabschnitte'});
+  await segments.getByText('Doppelzimmer · Wunschpartner Partner One',{exact:true}).waitFor();
+  await segments.getByText('Doppelzimmer · Wunschpartner Partner Two',{exact:true}).waitFor();
+  await segments.getByRole('button',{name:'Beide Abschnitte übernehmen'}).click();
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
+  await segments.getByRole('heading',{name:'Operative Aufenthaltsabschnitte'}).waitFor();
+  assert.equal(sectionsSaved,true);
 });
