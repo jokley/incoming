@@ -193,8 +193,9 @@ test('live quota view exposes contextless pending people instead of an empty or 
 test('person work summary uses supplied totals and hides stale success during evaluation',async()=>{
  const {PersonWorkSummary,PersonStatusIcons,PersonDispositionContext}=await server.ssrLoadModule('/src/app/components/assignment/PersonDispositionStatus.tsx');
  const summary={peopleTotal:7,accommodationPeopleRequired:7,fullyAssigned:4,unassigned:1,partiallyAssigned:1,accommodationConflicts:1,roomPreferenceMismatches:2,pendingSingleRoomPeople:3,contextlessPendingSingleRoomPeople:1};
- const props={summary,scope:'Eventgesamt · Personen',family:'',onFamily:()=>{},onCategory:()=>{},onRetry:()=>{}};
+ const props={summary,scope:'Eventgesamt · Personen',onCategory:()=>{},onRetry:()=>{}};
  const ready=renderToStaticMarkup(createElement(PersonWorkSummary,{...props,ready:true,loading:false}));
+ assert.doesNotMatch(ready,/<(?:select|input)\b/);
  assert.match(text(ready),/Vollständig 4 \/ 7/);assert.match(text(ready),/EZ ungeklärt 3/);
  const waiting=renderToStaticMarkup(createElement(PersonWorkSummary,{...props,ready:false,loading:true}));
  assert.ok(!text(waiting).includes('4 / 7'));assert.match(text(waiting),/wird aktualisiert/);

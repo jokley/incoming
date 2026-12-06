@@ -18,9 +18,9 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  const page=await browser.newPage({viewport:{width:1440,height:1050}});page.setDefaultTimeout(10000);page.setDefaultNavigationTimeout(30000);
  const origin=`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
  const interval={checkInDate:'2027-03-11',checkOutDate:'2027-03-23'};
- let legacyJoined=false,legacySingle=true,single=true,fail=false,delayFamily=false,readOnly=false,singleWish=false,apartmentMode=false,legacyMode=false,legacyBedroom:number|null=null,newBedroom:number|null=null;
- let releaseFamily:()=>void=()=>{};
- let familyGate=Promise.resolve();
+ let legacyJoined=false,legacySingle=true,single=true,fail=false,delayNation=false,readOnly=false,singleWish=false,apartmentMode=false,legacyMode=false,legacyBedroom:number|null=null,newBedroom:number|null=null;
+ let releaseNation:()=>void=()=>{};
+ let nationGate=Promise.resolve();
  let mutationGate=Promise.resolve();let releaseMutation:()=>void=()=>{};
  let quotaGate=Promise.resolve();let releaseQuota:()=>void=()=>{};
  let failBookingState=false;
@@ -87,7 +87,7 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
    assert.equal(url.searchParams.get('includePeople'),'true');
    const payload=overview(url.searchParams);
    await quotaGate;
-   if(delayFamily&&url.searchParams.get('sportFamily')==='Freestyle')await familyGate;
+   if(delayNation&&url.searchParams.get('nationCode')==='AUT')await nationGate;
    return route.fulfill({status:fail?503:200,json:fail?{message:'Synthetic unavailable'}:payload});
   }
   if(path==='/assignments/booking-state'){
@@ -149,6 +149,20 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  }
  const summary=page.locator('section[aria-label="Personen Soll/Ist"]');
  await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor({timeout:30000});
+ // Race: an older filtered response must not overwrite a newer evaluation.
+ assert.equal(await summary.locator('select, input').count(),0);
+ const nationFilter=page.locator('aside select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ delayNation=true;nationGate=new Promise<void>(resolve=>{releaseNation=resolve;});
+ const oldFilterRequest=page.waitForRequest(r=>r.url().includes('nationCode=AUT'));
+ await nationFilter.selectOption('AUT');
+ await oldFilterRequest;
+ await summary.getByRole('button',{name:'Vollständig —',exact:true}).waitFor();
+ await nationFilter.selectOption('EST');
+ await summary.getByRole('button',{name:'Vollständig 1 / 1',exact:true}).waitFor();
+ releaseNation();delayNation=false;
+ await summary.getByRole('button',{name:'Vollständig 1 / 1',exact:true}).waitFor();
+ await nationFilter.selectOption('');
+ await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor();
  if(bookingSyncOnly){
   await summary.getByRole('button',{name:'EZ ungeklärt 1',exact:true}).click();
   await page.getByRole('dialog').getByRole('button',{name:'Kontextlos · AUT',exact:true}).click();
@@ -282,17 +296,6 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  assert.deepEqual(writes,['/assignments/bookings/booking-orphan']);
  assert.ok(requests.filter(r=>r==='GET /fis/official-quotas').length>=2);
  await bookingDialog.getByRole('button',{name:'Schließen',exact:true}).click();await bookingDialog.waitFor({state:'hidden'});
- // Race: an older filtered response must not overwrite a newer evaluation.
- delayFamily=true;familyGate=new Promise<void>(resolve=>{releaseFamily=resolve;});
- const oldFilterRequest=page.waitForRequest(r=>r.url().includes('sportFamily=Freestyle'));
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('Freestyle');
- await oldFilterRequest;
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('Snowboard');
- await summary.getByRole('button',{name:'Vollständig 2 / 4',exact:true}).waitFor();
- releaseFamily();delayFamily=false;
- await summary.getByRole('button',{name:'Vollständig 2 / 4',exact:true}).waitFor();
- await summary.getByLabel('Bereich der Personenübersicht').selectOption('');
- await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor();
  fail=true;await page.getByRole('button',{name:'Aktualisieren',exact:true}).click();
  await summary.getByText('Personenstatus konnte nicht neu bewertet werden.').waitFor();
  assert.equal(await summary.getByRole('button',{name:'Vollständig —',exact:true}).isDisabled(),true);
@@ -575,6 +578,14 @@ test('provisional real people remain draggable and blocked selections preserve r
  await hotelFilter.selectOption('partial');
  await page.getByText('Hotel Teil',{exact:true}).waitFor();
  assert.equal(await page.getByText('Hotel Ganz',{exact:true}).count(),0);
+ assert.equal(await work.locator('select, input').count(),0);
+ await page.getByRole('button',{name:'Quoten',exact:true}).click();
+ const discipline=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Disziplinen'})});
+ await discipline.selectOption('Freeski Park & Pipe');
+ await page.getByRole('button',{name:'FIS Rules',exact:true}).click();
+ await page.getByRole('heading',{name:/FIS Unterkunft & Quoten/}).waitFor();
+ await page.getByRole('button',{name:'Disposition',exact:true}).click();
+ await work.getByText('1 Person',{exact:true}).waitFor();
  assert.deepEqual(writes,[]);assert.deepEqual(errors,[]);
 });
 

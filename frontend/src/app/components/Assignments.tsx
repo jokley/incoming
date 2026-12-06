@@ -53,7 +53,7 @@ import type { OperationsLocationState } from '../operationsContext';
 import { usePermissions } from '../auth/AuthProvider';
 import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
-import { dispositionCompetitionGroup, dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender, sportAreaLabel } from '../services/competitionPresentation';
+import { dispositionCompetitionGroup, dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
 import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
@@ -138,7 +138,6 @@ export function Assignments() {
   const quotaRequest=useRef(0);
   const [personCategory,setPersonCategory]=useState<PersonTaskCategory|null>(null);
   const [statusPersonId,setStatusPersonId]=useState<string|null>(null);
-  const [statusFamily,setStatusFamily]=useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAssignmentAction | null>(null);
@@ -165,6 +164,7 @@ export function Assignments() {
   const [filterCompetition, setFilterCompetition] = useState('');
   const [filterGender, setFilterGender] = useState('');
   const quotaGender = view === 'quotas' ? filterGender : '';
+  const quotaDiscipline = view === 'quotas' ? filterDiscipline : '';
   const [filterPersonType, setFilterPersonType] = useState<QueuePersonType>('');
   const requestedWorkflow = routeQuery.get('workflow') || (routeQuery.get('status') === 'open' ? 'open' : '');
   const [filterStatus, setFilterStatus] = useState<QueueStatus>(requestedWorkflow === 'review' ? 'all' : 'pending');
@@ -236,7 +236,7 @@ export function Assignments() {
     let second = 0;
     const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => void loadQuotaUsage()); });
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [planningLoaded, filterNation, filterDiscipline, quotaGender, filterPersonType, statusFamily]);
+  }, [planningLoaded, filterNation, quotaDiscipline, quotaGender, filterPersonType]);
   useEffect(()=>()=>{quotaRequest.current+=1;},[]);
 
   useEffect(() => {
@@ -367,10 +367,9 @@ export function Assignments() {
       setQuotaRefreshing(true);
       const overview = await api.getOfficialQuotaOverview({
         includePeople:true,
-        sportFamily:statusFamily||undefined,
         personType:filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':undefined,
         nationCode: filterNation || undefined,
-        discipline: filterDiscipline || undefined,
+        discipline: quotaDiscipline || undefined,
         gender: quotaGender || undefined,
       });
       if(requestId!==quotaRequest.current)return;
@@ -595,12 +594,12 @@ export function Assignments() {
   const activeHotel = filteredHotels.find((hotel) => hotel.hotelId === activeHotelId) ?? null;
 
   const scopeParts = [filterNation, filterCompetition, filterGender, filterPersonType === 'athletes' ? 'Athleten' : filterPersonType && 'Officials',
-    queueSearch.trim(), statusFamily && sportAreaLabel(statusFamily), filterDiscipline];
+    queueSearch.trim(), quotaDiscipline];
   const statusScope = scopeParts.some(Boolean) ? `Gefilterte Personen · ${scopeParts.filter(Boolean).join(' · ')}` : 'Eventgesamt · Personen';
   const filters=quotaOverview.personFilters;
   const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!bookingSync&&!personStatusError
-    &&filters?.nationCode===(filterNation||null)&&filters.discipline===(filterDiscipline||null)&&filters.gender===(quotaGender||null)
-    &&filters.sportFamily===(statusFamily||null)&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
+    &&filters?.nationCode===(filterNation||null)&&filters.discipline===(quotaDiscipline||null)&&filters.gender===(quotaGender||null)
+    &&filters.sportFamily===null&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
   const personStatusMap=useMemo(()=>new Map((quotaOverview.personStatuses??[]).map(person=>[person.personId,person])),[quotaOverview.personStatuses]);
   const filteredPeople = useMemo(() => [...personStatusMap.values()].filter(person =>
     matchesPersonSelection(person, person.personalGender, assignmentFilters)), [personStatusMap, assignmentFilters]);
@@ -932,11 +931,12 @@ export function Assignments() {
           officialsOverContexts={currentQuotaUsage.filter(exceedsOfficialsLimit).length}
           saving={saving}
           onRefresh={handleRefresh}
+          quotaScope={[filters?.nationCode || 'Eventgesamt', filters?.discipline, filters?.gender].filter(Boolean).join(' · ')}
           quotaRows={currentQuotaUsage}
           quotaRefreshing={quotaRefreshing}
         />
 
-        {view==='dispatch'&&<PersonWorkSummary summary={summary} ready={personStatusReady} loading={quotaRefreshing||saving} error={personStatusError} scope={statusScope} family={statusFamily} onFamily={setStatusFamily} onCategory={category=>{setStatusPersonId(null);setPersonCategory(category);}} onRetry={()=>void loadQuotaUsage()}/>}
+        {view==='dispatch'&&<PersonWorkSummary summary={summary} ready={personStatusReady} loading={quotaRefreshing||saving} error={personStatusError} scope={statusScope} onCategory={category=>{setStatusPersonId(null);setPersonCategory(category);}} onRetry={()=>void loadQuotaUsage()}/>}
 
         {bookingSync && <div role="status" className="mx-3 my-2 flex gap-2 text-sm">
           {bookingSync === 'pending' ? 'Buchung gespeichert. Ansicht wird aktualisiert …' : <>
@@ -1203,6 +1203,7 @@ function TopBar({
   saving,
   onRefresh,
   quotaRows,
+  quotaScope,
   quotaRefreshing,
 }: {
   view: AppView;
@@ -1215,6 +1216,7 @@ function TopBar({
   saving: boolean;
   onRefresh: () => void;
   quotaRows: OfficialQuotaUsage[];
+  quotaScope: string;
   quotaRefreshing: boolean;
 }) {
   return (
@@ -1263,12 +1265,12 @@ function TopBar({
 
         {officialsOverContexts > 0 && (
           <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
-            Officials-Limit überschritten ({officialsOverContexts})
+            {quotaScope} · Officials-Limit überschritten ({officialsOverContexts})
           </div>
         )}
         {(actionableQuotaCases > 0 || contextlessSingleRoomCases > 0) && (
           <div className="rounded-full border border-amber-700/60 bg-amber-500/10 px-2.5 py-1 font-semibold text-[var(--ops-assignment-text-warning)]">
-            {actionableQuotaCases > 0 && `${actionableQuotaCases} Kontexte mit offener EZ-Entscheidung`}
+            {quotaScope} · {actionableQuotaCases > 0 && `${actionableQuotaCases} Kontexte mit offener EZ-Entscheidung`}
             {actionableQuotaCases > 0 && contextlessSingleRoomCases > 0 && ' · '}
             {contextlessSingleRoomCases > 0 && `${contextlessSingleRoomCases} Personen ohne EZ-Quotenkontext`}
           </div>
