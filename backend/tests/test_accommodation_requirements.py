@@ -697,3 +697,34 @@ def test_operative_stay_segments_are_audited_and_protect_booking_gaps(state, ath
     assert booked.status_code == 409 and booked.json['reasonCode'] == 'ACCOMMODATION_STAY_HAS_BOOKINGS'
     assert snapshot() == before_bookings
     assert len(before_bookings) == 2
+
+
+def test_adjacent_stay_segments_keep_independent_partner_wishes(state, athlete_stay_client):
+    _, people, _, _ = state
+    athlete = people[0]
+    athlete.arrival_date, athlete.departure_date = date(2027, 3, 9), date(2027, 3, 21)
+    athlete.room_type = 'Double shared'
+    db.session.commit()
+    url = f'/api/athletes/{athlete.id}'
+    rows = [
+        dict(checkInDate='2027-03-09', checkOutDate='2027-03-16', roomType='Double shared', sharedWithName='Erster Wunschpartner'),
+        dict(checkInDate='2027-03-16', checkOutDate='2027-03-21', roomType='Double shared', sharedWithName='Zweiter Wunschpartner'),
+    ]
+
+    for updates, field in (
+        ({'checkInDate': '2027-03-15'}, 'checkInDate'),
+        ({'checkOutDate': '2027-03-22'}, 'checkOutDate'),
+        ({'roomType': 'Double alone'}, 'sharedWithName'),
+    ):
+        rejected = athlete_stay_client.patch(url, json={
+            'expectedStaySegments': [], 'operativeStaySegments': [rows[0], {**rows[1], **updates}],
+        })
+        assert rejected.status_code == 400
+        assert rejected.json['field'] == f'operativeStaySegments.1.{field}'
+
+    result = athlete_stay_client.patch(url, json={'expectedStaySegments': [], 'operativeStaySegments': rows})
+    assert result.status_code == 200, result.json
+    saved = result.json['operativeStaySegments']
+    assert [row['sharedWithName'] for row in saved] == ['Erster Wunschpartner', 'Zweiter Wunschpartner']
+    assert saved[0]['checkOutDate'] == saved[1]['checkInDate']
+    assert RoomBooking.query.count() == 0

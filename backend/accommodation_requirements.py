@@ -473,30 +473,47 @@ def save_operative_stay_segments(athlete, data):
         return jsonify(message='Bitte zwei bis 30 Aufenthaltsabschnitte angeben.'), 400
     known_ids = {row['id'] for row in old}
     seen_ids, parsed = set(), []
-    for row in rows:
-        try:
-            if not isinstance(row, dict):
-                raise ValueError
-            start, end = [date.fromisoformat(row[key]) for key in ('checkInDate', 'checkOutDate')]
-            if not athlete.arrival_date or not athlete.departure_date or not athlete.arrival_date <= start < end <= athlete.departure_date:
-                raise ValueError
-            room_type = row['roomType']
-            if room_type not in {'Single', 'Double shared', 'Double alone', athlete.room_type} or not room_type or source_requirement([room_type])[0] != 'REQUIRED':
-                raise ValueError
-            partner = (row.get('sharedWithName') or '').strip()
-            if len(partner) > 200 or partner and room_type != 'Double shared':
-                raise ValueError
-            identity = row.get('id')
-            if identity is not None and (identity not in known_ids or identity in seen_ids):
-                raise ValueError
-            identity = identity or str(uuid4())
-            seen_ids.add(identity)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            return jsonify(message='Abschnitt prüfen: gültige Daten innerhalb des Aufenthalts und Partnerwunsch nur bei gemeinsamem Doppelzimmer.'), 400
-        parsed.append((start, end, room_type, partner, identity))
+    def invalid_segment(index, field, message):
+        return jsonify(field=f'operativeStaySegments.{index}.{field}', message=message), 400
+
+    for index, row in enumerate(rows):
+        if not isinstance(row, dict):
+            return invalid_segment(index, 'checkInDate', 'Aufenthaltsabschnitt ist ungültig.')
+        dates = {}
+        for field in ('checkInDate', 'checkOutDate'):
+            try:
+                dates[field] = date.fromisoformat(row.get(field))
+            except (TypeError, ValueError):
+                return invalid_segment(index, field, 'Bitte ein gültiges Datum angeben.')
+        start, end = dates['checkInDate'], dates['checkOutDate']
+        if not athlete.arrival_date or start < athlete.arrival_date:
+            return invalid_segment(index, 'checkInDate', 'Abschnitt darf nicht vor der operativen Anreise beginnen.')
+        if end <= start:
+            return invalid_segment(index, 'checkOutDate', 'Abreise muss nach der Anreise liegen.')
+        if not athlete.departure_date or end > athlete.departure_date:
+            return invalid_segment(index, 'checkOutDate', 'Abschnitt darf nicht nach der operativen Abreise enden.')
+        room_type = row.get('roomType')
+        if (not isinstance(room_type, str) or not room_type
+                or room_type not in {'Single', 'Double shared', 'Double alone', athlete.room_type}
+                or source_requirement([room_type])[0] != 'REQUIRED'):
+            return invalid_segment(index, 'roomType', 'Bitte einen gültigen Zimmertyp wählen.')
+        partner = row.get('sharedWithName')
+        if partner is not None and not isinstance(partner, str):
+            return invalid_segment(index, 'sharedWithName', 'Bitte einen gültigen Zimmerpartnerwunsch angeben.')
+        partner = (partner or '').strip()
+        if len(partner) > 200 or partner and room_type != 'Double shared':
+            return invalid_segment(index, 'sharedWithName',
+                                   'Partnerwunsch nur im gemeinsamen Doppelzimmer und mit maximal 200 Zeichen angeben.')
+        identity = row.get('id')
+        if identity is not None and (not isinstance(identity, str) or identity not in known_ids or identity in seen_ids):
+            return jsonify(message='Aufenthaltsabschnitt wurde geändert. Bitte den Dialog erneut öffnen.'), 409
+        identity = identity or str(uuid4())
+        seen_ids.add(identity)
+        parsed.append((start, end, room_type, partner, identity, index))
     parsed.sort()
-    if any(booking_intervals_overlap(a[0], a[1], b[0], b[1]) for a, b in zip(parsed, parsed[1:])):
-        return jsonify(message='Aufenthaltsabschnitte dürfen sich nicht überschneiden.'), 400
+    for previous, current in zip(parsed, parsed[1:]):
+        if booking_intervals_overlap(previous[0], previous[1], current[0], current[1]):
+            return invalid_segment(current[-1], 'checkInDate', 'Aufenthaltsabschnitte dürfen sich nicht überschneiden.')
 
     from app import _room_type_label
     if parsed and (any(_room_type_label(row[2]) == 'single' for row in parsed) != (_room_type_label(athlete.room_type) == 'single')
@@ -507,7 +524,7 @@ def save_operative_stay_segments(athlete, data):
     revisions = sorted({row['reviewVersionId'] for row in sources if row.get('reviewVersionId')})
     value = [dict(id=identity, checkInDate=start.isoformat(), checkOutDate=end.isoformat(),
                   roomType=room_type, sharedWithName=partner or None, source='MANUAL')
-             for start, end, room_type, partner, identity in parsed]
+             for start, end, room_type, partner, identity, _ in parsed]
     if value != old:
         athlete.operative_stay_segments = value or None
         record_operative_accommodation(athlete, {'staySegments': {'old': old, 'new': value,
