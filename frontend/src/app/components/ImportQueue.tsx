@@ -25,7 +25,7 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
     }
     return [...byNation].map(([nation, rows]) => {
       rows.sort((a,b) => b.uploadedAt.localeCompare(a.uploadedAt) || Number(b.id)-Number(a.id));
-      const draft = rows.find(row => !completedImportStatuses.has(row.status) || row.status === 'IMPORTED' && row.hasOpenSubmissions);
+      const draft = rows.find(row => !completedImportStatuses.has(row.status) || row.status === 'IMPORTED' && (row.hasOpenSubmissions || row.hasWithheldPeople));
       const imported = rows.filter(row => row.importedAt || row.status === 'IMPORTED')
         .sort((a,b) => (b.importedAt ?? '').localeCompare(a.importedAt ?? ''))[0];
       const primary = draft ?? imported ?? rows[0];
@@ -66,7 +66,7 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
               {imported ? `Letzter Import${imported.importedAt ? ` · ${date.format(new Date(imported.importedAt))}` : ': abgeschlossen'}` : 'Noch kein erfolgreicher Import'}
             </span>
             {draft && <span className="mt-1 block text-xs">
-              {draft.hasOpenSubmissions ? 'Teilmeldung offen' : IMPORT_SESSION_STATUS[draft.status]} · Prüfstand {draft.version}
+              {draft.hasWithheldPeople ? 'Personen zurückgestellt' : draft.hasOpenSubmissions ? 'Teilmeldung offen' : IMPORT_SESSION_STATUS[draft.status]} · Prüfstand {draft.version}
               {draft.errors > 0 && ` · ${draft.errors} Fehler`}
             </span>}
             {pending > 0 && <span className="block text-xs">{pending} Entscheidungen offen</span>}

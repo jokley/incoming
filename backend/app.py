@@ -2385,6 +2385,14 @@ def preview_fis_import():
                             for error in json.loads(known.preview_json).get('errors', []) if error.get('details')
                         )
                 if reuse_known:
+                    def duplicate_rows_with_evidence(preview):
+                        return {error['details']['row'] for error in preview.get('errors', [])
+                                if error['code'] == 'ENTRY_DUPLICATE_PERSON'
+                                and error.get('details', {}).get('identityEvidence')}
+                    duplicate_rows = duplicate_rows_with_evidence(result)
+                    if duplicate_rows:
+                        reuse_known = duplicate_rows <= duplicate_rows_with_evidence(json.loads(known.preview_json))
+                if reuse_known:
                     imported = imported_submission_ids(session)
                     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
                                                        share_detail_context=True)
@@ -2394,9 +2402,13 @@ def preview_fis_import():
                     context_changed = rules_changed or (
                         digest(state(session.event_id, session.nation)) != stored_context if stored_context else
                         session.status != 'IMPORTED' and bool((payload.get('preview') or {}).get('planStale')))
-                    complete = session.status == 'IMPORTED' and all(version.id in imported for version in heads.values())
+                    withheld = bool(current.get('withheldPeople'))
+                    complete = (session.status == 'IMPORTED' and not withheld
+                                and all(version.id in imported for version in heads.values()))
                     if context_changed:
                         message = 'Dateien unverändert. Der Prüfkontext hat sich geändert. Gemeinsame Prüfung erforderlich.'
+                    elif withheld and session.status == 'IMPORTED':
+                        message = 'Dateien unverändert. Zurückgestellte Personen bleiben im Importplan sichtbar.'
                     elif complete:
                         message = 'Dateien unverändert und bereits importiert.'
                         if not stored_context:
@@ -2793,6 +2805,9 @@ def stage_accommodation_requirement(session_id, person_key):
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify(error='Person is not part of the current import version'), 404
+    if target.get('operativeStaySegments'):
+        return jsonify(error='STAY_SECTION_REVIEW_BLOCKED',
+                       message='Bestätigte Aufenthaltsabschnitte bitte gemeinsam prüfen.'), 409
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
     try:
@@ -2802,6 +2817,9 @@ def stage_accommodation_requirement(session_id, person_key):
     requested = None
     previous = {}
     if operative is not None:
+        if ('stay' in (target.get('sharedOfficialReview') or {}).get('fields', {})
+                and {'arrivalDate', 'departureDate'}.intersection(operative)):
+            return jsonify(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'), 409
         if not data.get('versionId') or not data.get('planDigest'):
             return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
         if existing and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
@@ -2853,7 +2871,7 @@ def stage_accommodation_requirement(session_id, person_key):
                                message='Die Aufenthaltsdaten dieser Person widersprechen sich. Bitte zuerst die Daten klären.'), 409
             if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
-                    or not (shared_deferral or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                    or not (shared_deferral or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('errors', [])))):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
@@ -2862,13 +2880,15 @@ def stage_accommodation_requirement(session_id, person_key):
             requested = previous.get('beforeNoDispo')
         override = {'requirement': requested, 'base': requirement_projection(existing)}
         from imports.shared_accommodation import is_shared_requirement_conflict
-        if requested in {'REQUIRED', 'NO_ROOM'} and any(
+        deferred_source_decision = (existing is None and target.get('unresolvedSourceAccommodation')
+                                    and (target.get('fisCode') or target.get('competitorId')))
+        if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
-                for issue in preview.get('sharedAccommodationIssues', [])):
-            if target.get('sharedWithName') or any(
+                for issue in preview.get('sharedAccommodationIssues', []))):
+            if not deferred_source_decision and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
-                    for room in preview.get('rooms', [])):
+                    for room in preview.get('rooms', []))):
                 return jsonify(message='Der Zimmerpartnerwunsch muss separat geklärt werden.'), 409
             if not data.get('versionId') or not data.get('planDigest'):
                 return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
@@ -3552,6 +3572,8 @@ def recheck_import_session(session_id):
         return jsonify(error='IMPORT_SESSION_CLOSED', message='Importsession geschlossen. Dateien erneut hochladen, um eine neue Prüfung zu beginnen.'), 409
     if not session.current_version:return jsonify(error='IMPORT_REVIEW_REQUIRED'),409
     data=request.get_json(silent=True) or {}
+    if ('officialFieldReview' in data or 'staySectionsPersonKey' in data) and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
+        return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
     source_version=None
     composed=None
     if data.get('sourceVersionIds') is not None:
@@ -3561,7 +3583,41 @@ def recheck_import_session(session_id):
         if not isinstance(identities,list) or not identities or len(set(map(str,identities)))!=len(identities) or any(str(i) not in heads for i in identities):
             return jsonify(error='STALE_PREVIEW',message='Nur aktuelle Teilmeldungen dieser Nation auswählen.'),409
         versions=[heads[str(i)] for i in identities]
-        composed=merge_submission_previews(versions)
+        read_context = None
+        if 'officialFieldReview' in data or 'staySectionsPersonKey' in data:
+            from imports.official_links import record_field_review
+            from imports.read_context import ImportReadContext
+            read_context = ImportReadContext(session.event_id)
+            command = data.get('officialFieldReview', {})
+            previous = load_version_preview(session.current_version)
+            if (not isinstance(command, dict) or len(versions) != 2 or not previous.get('submissionSources')
+                    or set(previous['submissionSources'].values()) != {version.id for version in versions}
+                    or session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'CANCELLED'}
+                    or str(data.get('versionId')) != str(session.current_version_id) or not data.get('planDigest')):
+                return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
+            try:
+                reason = check_import_correction(session, previous, data)
+                fresh = merge_submission_previews(versions, read_context=read_context)
+                if 'staySectionsPersonKey' in data:
+                    from imports.shared_accommodation import confirm_stay_sections
+                    section_review = confirm_stay_sections(session, fresh, previous, data['staySectionsPersonKey'],
+                                                           read_context, current_user().username, reason,
+                                                           rows=data.get('staySections'))
+                else:
+                    commands = command.get('fields', [command])
+                    if (not isinstance(commands, list) or not 1 <= len(commands) <= 2
+                            or any(not isinstance(item, dict) or item.get('field') not in ('function', 'stay')
+                                   for item in commands)
+                            or len({item['field'] for item in commands}) != len(commands)):
+                        raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte Funktion oder Aufenthalt prüfen.')
+                    for item in commands:
+                        record_field_review(session, fresh, {**item, 'personKey': command.get('personKey')},
+                                            current_user().username, reason)
+                    read_context.merged_previews.clear()
+            except ImportValidationError as exc:
+                db.session.rollback()
+                return jsonify(exc.to_dict()), 409
+        composed=merge_submission_previews(versions, read_context=read_context)
         if session.status not in {'IMPORTED', 'REPLACED', 'CANCELLED'}:
             previous = load_version_preview(session.current_version)
             if (previous.get('submissionSources') == composed['submissionSources']
@@ -3570,8 +3626,10 @@ def recheck_import_session(session_id):
                 # staged corrections. Recalculation still validates each command
                 # against the current operational state and original evidence.
                 for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
-                              'operativeAccommodationOverrides'):
-                    composed[field].update(previous.get(field, {}))
+                              'operativeAccommodationOverrides', 'staySectionReviews'):
+                    composed.setdefault(field, {}).update(previous.get(field, {}))
+                if 'staySectionsPersonKey' in data:
+                    composed['staySectionReviews'][data['staySectionsPersonKey']] = section_review
         source_version=versions[0]
     if data.get('sourceVersionId') is not None:
         from imports.workflow import submission_heads
@@ -3928,12 +3986,30 @@ def _update_athlete_operations(athlete, data):
     room_changes = {}
     date_fields = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date'}
     date_changes = {}
+    reason = data.get('operativeReason', '')
+    if not isinstance(reason, str) or len(reason) > 500:
+        return jsonify(field='operativeReason', message='Bitte höchstens 500 Zeichen als Begründung angeben.'), 400
+    official_change = None
+    if 'officialFunction' in data:
+        from imports.official_links import REVIEW_ROLES
+        lock_accommodation_writes()
+        db.session.refresh(athlete)
+        requested_role = data['officialFunction']
+        if athlete.function not in REVIEW_ROLES or requested_role not in REVIEW_ROLES:
+            return jsonify(field='officialFunction', message='Bitte eine zulässige Official-Funktion wählen.'), 400
+        if data.get('expectedOfficialFunction') != athlete.function:
+            return jsonify(field='officialFunction', message='Funktion wurde geändert. Bitte Person erneut öffnen.'), 409
+        if requested_role != athlete.function:
+            if (athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA'
+                    or athlete.accommodation_rate_approval_id):
+                return jsonify(field='officialFunction', message='Die Funktion ist durch eine Genehmigung geschützt.'), 409
+            official_change = dict(old=athlete.function, new=requested_role, source='MANUAL', reason=reason.strip())
     restore_source = data.get('returnToFis') is True
     if 'operativeStaySegments' in data:
-        if set(data) - {'operativeStaySegments', 'expectedStaySegments'}:
+        if set(data) - {'operativeStaySegments', 'expectedStaySegments', 'operativeReason', 'officialFunction', 'expectedOfficialFunction'}:
             return jsonify(message='Aufenthaltsabschnitte bitte separat speichern.'), 400
         from accommodation_requirements import save_operative_stay_segments
-        return save_operative_stay_segments(athlete, data)
+        return save_operative_stay_segments(athlete, data, official_change)
 
     if restore_source or {'accommodationRequirement', *room_fields, *date_fields}.intersection(data):
         from accommodation_requirements import ensure_no_bookings
@@ -3994,10 +4070,10 @@ def _update_athlete_operations(athlete, data):
                     room_changes.update(room_type=None, shared_with_name=None)
                     room_type = None
             if room_changes.get('shared_with_name') and not room_type:
-                return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Bitte einen gemeinsamen Zimmertyp wählen.'), 400
+                return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', field='sharedWithName', message='Bitte einen gemeinsamen Zimmertyp wählen.'), 400
             if 'shared' not in (room_type or '').casefold():
                 if room_changes.get('shared_with_name'):
-                    return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', message='Ein Wunschpartner ist nur bei gemeinsamer Zimmernutzung möglich.'), 400
+                    return jsonify(error='ACCOMMODATION_WISH_REQUIRES_SHARED_ROOM', field='sharedWithName', message='Ein Wunschpartner ist nur bei gemeinsamer Zimmernutzung möglich.'), 400
                 if ('room_type' in room_changes and room_type != athlete.room_type
                         and athlete.shared_with_name
                         and not (data.get('confirmPartnerRemoval') is True and 'sharedWithName' in data
@@ -4009,7 +4085,7 @@ def _update_athlete_operations(athlete, data):
                 candidates = [{'firstname': a.firstname, 'lastname': a.lastname, 'nationCode': a.nation_code}
                               for a in event_query(Athlete).filter(Athlete.nation_code == athlete.nation_code, Athlete.id != athlete.id)]
                 if not _match_room_partner(room_changes['shared_with_name'], athlete.nation_code, candidates):
-                    return jsonify(error='ACCOMMODATION_PARTNER_UNCLEAR', message='Der Wunschpartner ist in dieser Nation nicht eindeutig zugeordnet.'), 409
+                    return jsonify(error='ACCOMMODATION_PARTNER_UNCLEAR', field='sharedWithName', message='Der Wunschpartner ist in dieser Nation nicht eindeutig zugeordnet.'), 409
         if room_changes.get('room_type', athlete.room_type) != athlete.room_type and (
                 athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA'):
             return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.', field='roomType'), 409
@@ -4126,10 +4202,13 @@ def _update_athlete_operations(athlete, data):
         athlete.accommodation_rate_category = category
         athlete.accommodation_rate_source = 'MANUAL'
         athlete.accommodation_rate_approval_id = None
+    if official_change:
+        athlete.function = official_change['new']
+        operative_changes['officialFunction'] = official_change
     if operative_changes:
         user = current_user()
         record_operative_accommodation(athlete, operative_changes, user.username if user else None,
-                                       revision=source_revision)
+                                       revision=source_revision, reason=reason.strip())
     db.session.commit()
     from routes.athletes import get_athlete
     return get_athlete(athlete.id)

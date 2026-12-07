@@ -161,7 +161,8 @@ export interface OperativeStaySegment {
   checkOutDate: string;
   roomType: string;
   sharedWithName?: string | null;
-  source?: 'MANUAL';
+  source?: 'MANUAL' | 'IMPORT';
+  family?: string; sourceVersionId?: number; entryRow?: number; roomRow?: number;
 }
 
 export interface AccommodationCoverage {
@@ -571,6 +572,25 @@ export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommoda
   reviewRequired: boolean;
 }>>;
 
+export type SharedOfficialDecision = {
+  field: 'function' | 'stay'; origin: string; fingerprint: string;
+  value?: string | {arrivalDate: string; departureDate: string};
+};
+
+export interface SharedOfficialReview {
+  sources: Array<{family: string; versionId: number; row?: number; function: string; arrivalDate: string | null; departureDate: string | null}>;
+  roles: string[];
+  fields: Partial<Record<SharedOfficialDecision['field'], {
+    fingerprint: string; blocked: boolean; decision: SharedOfficialDecision | null; previous: SharedOfficialDecision | null;
+  }>>;
+}
+
+export type ImportedStaySection = OperativeStaySegment & {
+  family: string; checkInDate: string; checkOutDate: string;
+  roomType: string; sourceVersionId: number;
+  entryRow: number; roomRow: number;
+};
+
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
   reportedAccommodationRequests?: FisAccommodationRequest[];
   fisCode?: string | null;
@@ -580,6 +600,8 @@ export interface FisImportPreviewPerson extends AccommodationRateFields, Accommo
   entryAccommodationSource?: { roomType?: string | null; arrivalDate?: string | null; departureDate?: string | null; sharedWithName?: string | null };
   sourceIdentities?:Array<{family:string;staffId:string;function?:string;row?:number}>;
   sourceCompetitorId?:string;confirmedOfficialLinkId?:number;
+  sharedOfficialReview?: SharedOfficialReview;
+  operativeStaySegments?: ImportedStaySection[];
   sourceRows?:Array<{versionId:number;version:number;row?:number}>;
   existingAthleteId?:number|null;
   arrivalDate?:string|null;departureDate?:string|null;
@@ -634,6 +656,10 @@ export interface ImportChangePlan {
 }
 
 export interface FisImportPreview {
+  withheldPeople?: Array<{versionId: number; family: string; row?: number; previousRow?: number; groupKey: string;
+    reason: string; person?: {firstname: string; lastname: string}}>;
+
+  staySectionProposals?: Record<string, ImportedStaySection[]>;
   cancelledPeople?:Array<{rowNumber:number;firstname:string;lastname:string;nationCode:string;fisCode?:string|null;competitorId?:string|null;present:'CANCELLED';sourceFamily?:string|null;sourceVersionId?:number}>;
   replacementScope?:{kind:'FULL_NATION'|'SPORT_FAMILY'|'UNCONFIRMED';family?:'Snowboard'|'Freestyle';families?:Array<'Snowboard'|'Freestyle'>};
   submissionSources?:Record<string,number>;

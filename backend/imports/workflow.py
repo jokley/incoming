@@ -88,7 +88,7 @@ def import_queue_rows(event_id, decision_id=None):
 
     preview = func.json_to_record(cast(func.nullif(version.preview_json, ''), JSON)).table_valued(
         column('replacementScope', JSON), column('submissionSources', JSON),
-        column('_workflow', JSON), column('errors', JSON), column('warnings', JSON),
+        column('_workflow', JSON), column('errors', JSON), column('warnings', JSON), column('withheldPeople', JSON),
     ).render_derived(with_types=True).lateral()
     current = version.id == session.current_version_id
     versions = defaultdict(list)
@@ -99,6 +99,7 @@ def import_queue_rows(event_id, decision_id=None):
             '_workflow', func.json_build_object('state', preview.c._workflow['state'])).label('facts'),
         case((current, func.json_array_length(preview.c.errors))).label('errors'),
         case((current, func.json_array_length(preview.c.warnings))).label('warnings'),
+        case((current, func.json_array_length(preview.c.withheldPeople))).label('withheld'),
     ).select_from(version).join(session, session.id == version.session_id).outerjoin(preview, true()).filter(session.event_id == event_id):
         versions[row.session_id].append(row)
 
@@ -139,6 +140,7 @@ def import_queue_rows(event_id, decision_id=None):
             errors=(current_version.errors or 0) if current_version else 0,
             warnings=(current_version.warnings or 0) if current_version else 0,
             pendingDecisions=pending[row.id], hasOpenSubmissions=any(item.id not in imported for item in heads.values()),
+            hasWithheldPeople=bool(current_version and current_version.withheld),
             importedAt=row.imported_at.isoformat() + 'Z' if row.imported_at else None,
             unresolvedAccommodationCount=unresolved_by_nation.get(row.nation, 0),
             **({'matchesDecision': True} if row.id == decision_session_id else {})))
@@ -167,8 +169,52 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         return deepcopy(context.merged_previews[cache_key])
     sources = [(v, load_version_preview(v, read_context=context)) for v in sorted(
         versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
+    withheld = []
+    if len(sources) == 2:
+        from .identity import build_name_key
+        from .normalization import canonical_fis_code, normalize_whitespace
+
+        names, fis_ids, staff_ids = set(), set(), set()
+        for version, source in sources:
+            for error in source.get('errors', []):
+                details = error.get('details', {})
+                if error['code'] != 'ENTRY_DUPLICATE_PERSON' or not details.get('identityEvidence'):
+                    continue
+                for name, fis, staff, _ in details['identityEvidence']:
+                    if name:
+                        names.add(name)
+                    if fis:
+                        fis_ids.add(fis)
+                    if staff:
+                        staff_ids.add(staff)
+                withheld.append(dict(versionId=version.id, family=source['replacementScope']['family'],
+                    row=details['row'], previousRow=details['previousRow'], groupKey=details['personKey'], reason='Mehrdeutige Personenmeldung',
+                    sourceValues=details['sourceValues']))
+
+        if withheld:
+            for version, source in sources:
+                excluded = [p for p in source['people'] if
+                    build_name_key(p['lastname'], p['firstname'], p['nationCode']) in names
+                    or canonical_fis_code(p.get('fisCode')) in fis_ids
+                    or normalize_whitespace(p.get('competitorId')) in staff_ids]
+                keys = {p['matchKey'] for p in excluded}
+                source['people'] = [p for p in source['people'] if p['matchKey'] not in keys]
+                source['rooms'] = [room for room in source['rooms']
+                    if not keys.intersection((room.get('person1Key'), room.get('person2Key')))]
+                source['errors'] = [error for error in source.get('errors', []) if
+                    not (error['code'] == 'ENTRY_DUPLICATE_PERSON' and error.get('details', {}).get('identityEvidence'))]
+                for person in excluded:
+                    row = person.get('sourceRowNumber', person['rowNumber'])
+                    original = next((entry for entry in withheld if entry['versionId'] == version.id
+                                     and entry.get('previousRow') == row), None)
+                    if original:
+                        original['person'] = person
+                    else:
+                        withheld.append(dict(versionId=version.id, family=source['replacementScope']['family'],
+                            row=row, groupKey=person['matchKey'],
+                            reason='Identität der Personenmeldung nicht eindeutig', person=person))
     from excel_import import apply_preview_rates, apply_preview_requirements, apply_single_room_quota_exemptions, _match_room_partner
-    from .official_links import source_view, proposals, issue_proposal
+    from .official_links import source_view, proposals, issue_proposal, field_reviews, shared_field_review
     for version,source in sources:
         candidates=proposals(source.get('people',[]),(source.get('replacementScope') or {}).get('family'),version.session,context)
         if candidates:
@@ -178,6 +224,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             issue_proposal(version.session,candidates)
     sources=[(v,source_view(s,(s.get('replacementScope') or {}).get('family'),context)) for v,s in sources]
     shared_issues=[]
+    official_issues = []
+    reviews = field_reviews(versions[0].session) if len(sources) == 2 else {}
     unresolved_warnings=[]
     allow_unresolved = not consistency_only if allow_unresolved is None else allow_unresolved
     imported=imported_submission_ids(versions[0].session)
@@ -318,12 +366,21 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 'values': {field: person.get(field) for field in fields}}
 
     def person_conflict(target, incoming, prior_version, prior_source, version, source, fields):
+        if 'function' in fields and {'arrivalDate', 'departureDate'}.intersection(fields):
+            next_action = ('Official-Funktion und Aufenthaltsdaten getrennt mit der Nation klären. '
+                           'Die Funktion ist für die Quotenberechnung relevant. '
+                           'Korrigierte Teilmeldungen erneut gemeinsam prüfen.')
+        elif 'function' in fields:
+            next_action = ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. '
+                           'Korrigierte Teilmeldung erneut prüfen.')
+        else:
+            next_action = ('Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. '
+                           'Keine automatische Übernahme.')
         return {'personKey': target['matchKey'], 'personName': f"{target['firstname']} {target['lastname']}",
                 'fields': fields, 'sourceRows': target['sourceRows'] + incoming['sourceRows'],
                 'sources': [conflict_source(prior_version, prior_source, target, fields),
                             conflict_source(version, source, incoming, fields)],
-                'nextAction': ('Official-Funktion mit der Nation klären; die Funktion ist für die Quotenberechnung relevant. Korrigierte Teilmeldung erneut prüfen.'
-                               if 'function' in fields else 'Widersprüchliche Angaben mit der Nation klären und korrigierte Teilmeldung erneut prüfen. Keine automatische Übernahme.')}
+                'nextAction': next_action}
 
     def comparable(person, field):
         return normalize_gender(person.get(field)) if field=='gender' else normalize_string(str(person.get(field) or ''))
@@ -360,6 +417,33 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     if existing is None or normalize_string(existing.function) in {'official', 'nsa coach', 'nsa professional'}:
                         shared_official_function = existing.function if existing else 'Official'
                         conflicts.remove('function')
+                review_fields = {'function', 'arrivalDate', 'departureDate'}
+                has_review = any((target['matchKey'], field) in reviews for field in ('function', 'stay'))
+                if len(sources) == 2 and set(conflicts) <= review_fields and (
+                        has_review or ('function' in conflicts and (linked or {'arrivalDate', 'departureDate'}.intersection(conflicts)))):
+                    existing = _find_existing_athlete(target, context.athlete_maps)
+                    review = shared_field_review(target, incoming, prior_version, version, prior_source, source,
+                                                 existing, reviews, context.operative_accommodation)
+                    if review:
+                        target['sharedOfficialReview'] = review
+                        pending = []
+                        for field, decision in review['fields'].items():
+                            keys = ('function',) if field == 'function' else ('arrivalDate', 'departureDate')
+                            conflicts = [key for key in conflicts if key not in keys]
+                            if not decision['decision']:
+                                pending.extend(keys)
+                            elif field == 'function':
+                                shared_official_function = decision['decision']['value']
+                            else:
+                                target.update({key: parse_date(value) for key, value in decision['decision']['value'].items()})
+                        if pending:
+                            details = person_conflict(target, incoming, prior_version, prior_source, version, source, pending)
+                            details['nextAction'] = 'Offene Felder einzeln im Personendialog prüfen.'
+                            official_issues.append(dict(code='IMPORT_SHARED_PERSON_CONFLICT', details=details,
+                                message='Official-Funktion oder Aufenthalt ausdrücklich prüfen.'))
+                    elif has_review:
+                        raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT',
+                            'Eine frühere Official-Entscheidung passt nicht mehr zur Quellenidentität. Erneut gemeinsam prüfen.')
                 housing={'roomType','accommodationRequirement','arrivalDate','departureDate'}
                 can_defer = False
                 retained_decision = None
@@ -417,8 +501,11 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     unresolved_warnings.append(warning)
                     if deferred_imported_id is not None:
                         target['deferredImportedPersonId'] = deferred_imported_id
+                    required_source = target if left == 'REQUIRED' else incoming
+                    required_type = (required_source.get('entryAccommodationSource') or required_source).get('roomType')
                     target.update(
-                        unresolvedSourceAccommodation=can_defer, accommodationRequirement="UNRESOLVED",
+                        unresolvedSourceAccommodation=can_defer, unresolvedSourceRequiredRoomType=required_type,
+                        accommodationRequirement="UNRESOLVED",
                         roomType=None, sharedWithName=None,
                     )
                 elif retained_decision is not None:
@@ -459,7 +546,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         if partner(left,left_key) is None or partner(left,left_key)!=partner(right,right_key):
             linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
             if aliases.get((left,left_key)) in linked_keys:
-                shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',details={'personKey':aliases.get((left,left_key))}))
+                shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',details={'personKey':aliases.get((left,left_key)), 'conflictKind': 'PARTNER_WISH'}))
             else:
                 raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.', details=details)
     room_for_person, by_signature = {}, {}
@@ -481,7 +568,9 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                         linked_intersection = set(keys) & set(item['keys']) & linked_keys
                         owner_key = next(iter(linked_intersection)) if len(linked_intersection) == 1 else None
                         shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber'),
-                                'personKey': owner_key}))
+                                'personKey': owner_key, 'conflictKind': 'ROOM_PAIR', 'roomSources': [
+                                    {'versionId': item['versionId'], 'row': item['room'].get('rowNumber')},
+                                    {'versionId': version.id, 'row': room.get('rowNumber')}] }))
                     else:
                         previous_room = item['room']
                         previous_version, previous_source = next((v, s) for v, s in sources if v.id == item['versionId'])
@@ -525,13 +614,41 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
         result['cancelledPeople'] = cancellations
     else:
         result.pop('cancelledPeople', None)
+    if withheld:
+        result['withheldPeople'] = withheld
     result.update(people=people,rooms=rooms,roomListHasNoData=all(p.get('roomListHasNoData') for p in people))
     for field in ('errors','warnings'):
         result[field]=[{**item,'sourceVersionId':v.id} for v,s in sources for item in s.get(field,[]) if not (field=='errors' and len(sources)>1 and (item.get('details') or {}).get('singleScopeReview'))]
     result['warnings'] += unresolved_warnings
+    from .shared_accommodation import section_matches, stay_section_proposal
+    source_by_version = {version.id: source for version, source in sources}
+    row_people = {person['matchKey']: person for person in people}
+    proposals = {}
+    for issue in shared_issues:
+        if issue['code'] == 'IMPORT_SHARED_STAY_SECTIONS':
+            key = issue['details']['personKey']
+            sections = stay_section_proposal(row_people[key], [item['room'] for item in room_for_person.get(key, [])],
+                                             source_by_version, row_people, issue)
+            if sections:
+                proposals[key] = sections
+    if proposals:
+        result['staySectionProposals'] = proposals
+    if len(sources) == 2:
+        for person in people:
+            if not person.get('confirmedOfficialLinkId'):
+                continue
+            existing = _find_existing_athlete(person, context.athlete_maps)
+            if (existing and any(row.get('sourceFacts') for row in (existing.operative_stay_segments or []))
+                    and not section_matches(existing.operative_stay_segments, proposals.get(person['matchKey'], []))):
+                official_issues.append(dict(code='IMPORT_STAY_SECTION_SOURCE_CHANGED',
+                    message='FIS-Aufenthalt oder Partnerwunsch geändert. Gespeicherte Abschnitte bleiben erhalten und müssen geprüft werden.',
+                    details={'personKey': person['matchKey']}))
     result['sharedAccommodationIssues'] = shared_issues
-    result['errors'] += shared_issues
-    if shared_issues:result['isValid']=False
+    result['errors'] += shared_issues + official_issues
+    if withheld and not people:
+        result['errors'].append(dict(code='IMPORT_NO_SAFE_PEOPLE',
+            message='In diesen Meldungen kann noch keine Person sicher übernommen werden.'))
+    if shared_issues or official_issues:result['isValid']=False
     for field in ('entriesColumns','roomColumns','dayColumns'):
         result[field]=list(dict.fromkeys(value for _,s in sources for value in s.get(field,[])))
     def reviewed_values(field, value):
@@ -608,12 +725,24 @@ def require_submission_consistency(session, preview):
     if (preview.get('replacementScope') or {}).get('kind')=='SPORT_FAMILY':
         merged=merge_submission_previews(list(submission_heads(session).values()), consistency_only=True,
             allow_unresolved=bool(preview.get('submissionSources')))
+        official = next((error for error in merged['errors'] if error.get('code') == 'IMPORT_SHARED_PERSON_CONFLICT'), None)
+        if official:
+            raise ImportValidationError(official['code'], official['message'], details=official['details'])
+        if (not preview.get('submissionSources')
+                and any(person.get('sharedOfficialReview') for person in merged['people'])):
+            raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Geprüfte Official-Angaben nur im gemeinsamen Nationsentwurf übernehmen.')
         deferred = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
                     if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
         from .shared_accommodation import is_shared_requirement_conflict
         reviewed = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
                     if command.get('sharedRequirementDecision')}
-        conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS'}
+        from .shared_accommodation import section_matches, section_resolves
+        sections = {p['matchKey']: evidence for p in preview['people']
+                    if (evidence := merged.get('staySectionProposals', {}).get(p['matchKey']))
+                    and section_matches(p.get('operativeStaySegments', []), evidence)
+                    and preview.get('submissionSources') == merged.get('submissionSources')}
+        conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
+                   and not section_resolves(e, sections)
                    and not (preview.get('submissionSources') == merged.get('submissionSources')
                             and e in merged.get('sharedAccommodationIssues', [])
                             and ((e.get('details') or {}).get('personKey') in deferred
@@ -649,6 +778,9 @@ def restore_preview(value):
         if not isinstance(item,dict):return item
         result={}
         for k,v in item.items():
+            if k in {'staySectionProposals', 'staySectionReviews', 'operativeStaySegments', 'withheldPeople'}:
+                result[k] = v
+                continue
             if isinstance(v,str) and v and k in DATE_FIELDS:
                 v=date.fromisoformat(v[:10])
             elif isinstance(v,str) and v and k in DATETIME_FIELDS:

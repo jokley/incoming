@@ -279,7 +279,7 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  page.once('dialog',dlg=>dlg.accept());
  await italy.click();
  await page.getByRole('alert').filter({hasText:'Prüfstand veraltet'}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Importieren',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Sichere Personen importieren',exact:true}).count(),0);
  await area('Aufgaben').click();
  await page.getByRole('button',{name:'Rückfrage ansehen',exact:true}).click();
  await page.getByText('Synthetic accommodation question').waitFor();
@@ -447,6 +447,9 @@ test('athlete FIS proposals populate and save missing operative dates',async t=>
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await personDialog.getByText('Speichern fehlgeschlagen – erneut versuchen.').waitFor();
  assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'Beispiel Partner');
+ await personDialog.getByRole('button',{name:'Partnerwunsch offenlassen'}).click();
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'');
+ await personDialog.getByText('Gemeldeter Partnerwunsch offen.',{exact:false}).waitFor();
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await personDialog.getByText(/Athlete3 Synthetic/).waitFor();
  await personDialog.getByRole('button',{name:'Zimmerwunsch übernehmen'}).click();
@@ -455,6 +458,9 @@ test('athlete FIS proposals populate and save missing operative dates',async t=>
  await personDialog.getByRole('button',{name:'Speichern & weiter'}).click();
  await page.getByRole('status').filter({hasText:'alle Unterkunftsklärungen abgeschlossen'}).waitFor();
  await personRow.click();
+ await personDialog.getByText('Gemeldeter Partnerwunsch offen.',{exact:false}).waitFor();
+ assert.equal(await personDialog.getByRole('textbox',{name:'Gewünschter Zimmerpartner'}).inputValue(),'');
+ await personDialog.getByText('Zimmerpartnerwunsch · Beispiel Partner',{exact:true}).waitFor();
  assert.equal(await personDialog.getByLabel('Anreise',{exact:true}).inputValue(),'2027-03-12');
  assert.equal(await personDialog.getByLabel('Abreise',{exact:true}).inputValue(),'2027-03-22');
  await personDialog.getByRole('button',{name:'Abbrechen',exact:true}).click();
@@ -743,7 +749,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  session.status='APPROVED';
  await page.reload();
  await page.getByRole('button',{name:'Gemeinsame Prüfung fortsetzen',exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Importieren',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Sichere Personen importieren',exact:true}).count(),0);
  assert.equal(await page.getByText('Prüfumfang ändern',{exact:true}).count(),0);
  assert.equal(await page.getByRole('button',{name:'Snowboard separat prüfen',exact:true}).count(),0);
  await openPeople();
@@ -893,4 +899,149 @@ test('analytics switches between event, saved Excel drafts, imported people and 
  await sources.getByRole('button',{name:'Live'}).click();
  await page.getByRole('button',{name:/CZE.*2 Bettennächte/}).waitFor();
 
+});
+
+test('joint Official decisions and edited stays are saved once in the existing person dialog', async t => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const vite = await createServer({root, configFile: `${root}vite.config.ts`, envFile:false,
+    define:{'import.meta.env.VITE_API_URL':JSON.stringify('/api')}, base:'/', cacheDir:await mkdtemp(`${tmpdir()}/official-review-`),
+    server:{host:'127.0.0.1', port:0, open:false, hmr:false, ws:false}});
+  t.after(() => vite.close());
+  await vite.listen();
+  const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+  const browser = await chromium.launch({headless:true, executablePath:'/usr/bin/chromium'});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  const fields: NonNullable<import('../src/app/types').FisImportPreviewPerson['sharedOfficialReview']>['fields'] = {
+    function:{fingerprint:'role', blocked:false, decision:null, previous:null},
+    stay:{fingerprint:'stay', blocked:false, decision:null, previous:null},
+  };
+  const person = {matchKey:'staff', firstname:'Synthetic', lastname:'Official', nationCode:'NZL', rowNumber:2,
+    function:'NSA Professional', roomType:'Double shared', accommodationRequirement:'REQUIRED',
+    arrivalDate:'2027-03-06', departureDate:'2027-03-22',
+    sharedOfficialReview:{roles:['NSA Professional','NSA Team Coach'], fields, sources:[
+      {family:'Freestyle',versionId:10,function:'NSA Professional',arrivalDate:'2027-03-06',departureDate:'2027-03-22'},
+      {family:'Snowboard',versionId:20,function:'NSA Team Coach',arrivalDate:'2027-03-02',departureDate:'2027-03-22'},
+    ]}};
+  const event = {id:'1',name:'Synthetic event',active:true,year:2027,planningPeriods:[]};
+  const submissions = [{family:'Freestyle',versionId:'10',people:1,status:'DRAFT'},{family:'Snowboard',versionId:'20',people:1,status:'DRAFT'}];
+  const staySections = [
+    {family:'Freestyle',checkInDate:'2027-03-09',checkOutDate:'2027-03-15',roomType:'Double shared',
+      sharedWithName:'Partner One',sourceVersionId:10,entryRow:27,roomRow:23},
+    {family:'Snowboard',checkInDate:'2027-03-16',checkOutDate:'2027-03-21',roomType:'Double shared',
+      sharedWithName:'Partner Two',sourceVersionId:20,entryRow:39,roomRow:20},
+  ];
+  let sectionMode = false, joint = false, housingMode = false, housingSaved = false;
+  const housing = {...person, accommodationRequirement:'UNRESOLVED', unresolvedSourceAccommodation:true,
+    sourceOnlyPartner:true, roomType:null, sharedOfficialReview:undefined, confirmedOfficialLinkId:1, competitorId:'staff',
+    reportedAccommodationRequests:[
+      {family:'Freestyle',version:10,roomType:'Double shared',partner:'Other Official',roomRows:[2],
+        arrivalDate:person.arrivalDate,departureDate:person.departureDate},
+      {family:'Snowboard',version:20,roomType:'No room',roomRows:[],
+        arrivalDate:person.arrivalDate,departureDate:person.departureDate},
+    ]};
+  let sectionsSaved: typeof staySections | undefined;
+  let revision = 30;
+  const submissionsSaved: string[] = [];
+  const session = () => {
+    const errors = !housingMode && (sectionMode ? !sectionsSaved : Object.values(fields).some(field => field && !field.decision))
+      ? [{code:'IMPORT_SHARED_PERSON_CONFLICT',message:'Official-Funktion oder Aufenthalt ausdrücklich prüfen.',details:{personKey:'staff'}}] : [];
+    return {id:'1',nation:'NZL',status:'PROFESSIONALLY_REVIEWED',errors:errors.length,warnings:0,version:revision,
+      currentVersionId:String(revision),uploadedAt:'2026-11-15T12:00:00Z',currentVersion:null,versions:[],history:[],approvals:[],submissions,
+      preview:{eventId:'1',people:[sectionMode ? {...person,sharedOfficialReview:undefined,
+        operativeStaySegments: sectionsSaved} : housingMode
+        ? {...housing, accommodationRequirement:housingSaved ? 'REQUIRED' : 'UNRESOLVED'}
+        : {...person, sharedOfficialReview:joint ? person.sharedOfficialReview : undefined}],
+        staySectionProposals: sectionMode ? {staff:staySections} : undefined,rooms:[],errors,warnings:[],quotaChecks:[],athleteQuotaChecks:[],isValid:!errors.length,
+        submissionSources:joint ? {Freestyle:10,Snowboard:20} : {Freestyle:10},replacementScope:{kind:'SPORT_FAMILY'},
+        changePlan:{digest:`plan-${revision}`,people:{create:[],update:[],unchanged:[],remove:[]},memberships:{add:[],remove:[]},
+          operations:{bookingIds:[],deleteEmptyBookingIds:[],bookings:[],partnerIds:[]},validationErrors:[]},
+        dispositionAnalysis:{changes:[],categories:Object.fromEntries(['removedAthletes','dispositionAffected','quotaAffected'].map(name=>[name,{records:[]}]))}},
+      importControl:{people:[{personKey:'staff',competitions:[],quotaContexts:[]}],issues:[],competitions:[]}};
+  };
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname.slice(4);
+    if (path === '/import/sessions/1/recheck') {
+      const body = route.request().postDataJSON();
+      if (!joint) {
+        assert.deepEqual(body.sourceVersionIds, ['10','20']);
+        joint = true;
+        revision++;
+        return route.fulfill({json:session()});
+      }
+      if (sectionMode) {
+        assert.equal(body.staySectionsPersonKey, 'staff');
+        assert.equal(body.versionId, String(revision));
+        assert.deepEqual(body.sourceVersionIds, ['10','20']);
+        assert.equal(body.staySections[1].sharedWithName, 'Partner Edited');
+        sectionsSaved = body.staySections;
+        revision++;
+        return route.fulfill({json:session()});
+      }
+      const command = body.officialFieldReview as {fields:import('../src/app/types').SharedOfficialDecision[];personKey:string};
+      assert.equal(command.personKey, 'staff');
+      assert.equal(body.versionId, String(revision));
+      assert.equal(body.planDigest, `plan-${revision}`);
+      assert.equal(command.fields.length, 2);
+      for (const item of command.fields) {
+        submissionsSaved.push(item.field);
+        const value = item.field === 'function' ? 'NSA Team Coach' : {arrivalDate:'2027-03-06', departureDate:'2027-03-22'};
+        fields[item.field]!.decision = {...item,value};
+      }
+      revision++;
+      return route.fulfill({json:session()});
+    }
+    if (path === '/import/sessions/1/accommodation-requirements/staff') {
+      assert.equal(route.request().method(), 'PATCH');
+      const body = route.request().postDataJSON();
+      assert.equal(body.accommodationRequirement, 'REQUIRED');
+      assert.equal(body.sharedWithName, undefined);
+      assert.equal(body.planDigest, `plan-${revision}`);
+      housingSaved = true;
+      return route.fulfill({json:session()});
+    }
+    const bodies: Record<string,unknown> = {'/auth/me':{username:'local-admin',groups:['incoming-admin'],permissions:['*']},
+      '/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},
+      '/import/sessions':[session()],'/import/sessions/1':session()};
+    return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
+  });
+  await page.goto(`${origin}/import?sessionId=1`);
+  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
+  const dialog = page.getByRole('dialog',{name:'Synthetic Official'});
+  await dialog.getByRole('button',{name:'Gemeinsam prüfen',exact:true}).click();
+  await dialog.getByRole('combobox',{name:'Funktion',exact:true}).click();
+  await page.getByRole('option',{name:'Snowboard · NSA Team Coach'}).click();
+  await dialog.getByRole('combobox',{name:'Aufenthalt',exact:true}).click();
+  await page.getByRole('option',{name:/Freestyle · 2027-03-06/}).click();
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  assert.match(await dialog.getByRole('combobox',{name:/^Funktion/}).innerText(), /Snowboard · NSA Team Coach/);
+  assert.deepEqual(submissionsSaved,['function','stay']);
+
+  sectionMode = true;
+  await page.reload();
+  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
+  await page.setViewportSize({width:390,height:844});
+  const segments = dialog.getByRole('region',{name:'Aufenthalte'});
+  const partners = segments.getByRole('textbox',{name:'Zimmerpartnerwunsch'});
+  assert.equal(await partners.nth(0).inputValue(),'Partner One');
+  assert.equal(await partners.nth(1).inputValue(),'Partner Two');
+  assert.equal(await dialog.getByText('Beide Abschnitte übernehmen',{exact:true}).count(),0);
+  assert.equal(await dialog.getByLabel('Anreise',{exact:true}).count(),2);
+  await partners.nth(1).fill('Partner Edited');
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  assert.equal(await partners.nth(1).inputValue(),'Partner Edited');
+
+  sectionMode = false;
+  housingMode = true;
+  await page.goto(`${origin}/import?sessionId=1&personKey=staff`);
+  await dialog.getByText('FIS-Quellen & Verlauf',{exact:true}).click();
+  await dialog.getByRole('button',{name:'Vorschlag ins Formular übernehmen'}).first().click();
+  assert.match(await dialog.getByRole('combobox',{name:/Unterkunftsbedarf/}).innerText(), /Unterkunft benötigt/);
+  await dialog.getByRole('button',{name:'Speichern',exact:true}).click();
+  assert.equal(housingSaved,true);
 });

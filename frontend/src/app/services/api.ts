@@ -584,7 +584,7 @@ class ApiService {
 
   async getAthlete(id: string): Promise<Athlete> { return this.request(`/athletes/${id}`); }
 
-  async updateAthlete(id: string, data: { operativeStaySegments?: import('../types').OperativeStaySegment[]; expectedStaySegments?: import('../types').OperativeStaySegment[]; expectedStayDates?: {arrivalDate: string | null; departureDate: string | null}; returnToFis?: boolean; confirmPartnerRemoval?: boolean; roomType?: string | null; sharedWithName?: string | null; accommodationRequirement?: AccommodationRequirement | null; accommodationRateCategory?: 'STANDARD' | 'SPECIAL'; arrivalDate?: string | null; departureDate?: string | null; internalNote?: string | null; singleRoomQuotaExemptReason?: SingleRoomQuotaExemptReason }): Promise<Athlete> {
+  async updateAthlete(id: string, data: { officialFunction?: string; expectedOfficialFunction?: string; operativeReason?: string; operativeStaySegments?: import('../types').OperativeStaySegment[]; expectedStaySegments?: import('../types').OperativeStaySegment[]; expectedStayDates?: {arrivalDate: string | null; departureDate: string | null}; returnToFis?: boolean; confirmPartnerRemoval?: boolean; roomType?: string | null; sharedWithName?: string | null; accommodationRequirement?: AccommodationRequirement | null; accommodationRateCategory?: 'STANDARD' | 'SPECIAL'; arrivalDate?: string | null; departureDate?: string | null; internalNote?: string | null; singleRoomQuotaExemptReason?: SingleRoomQuotaExemptReason }): Promise<Athlete> {
     return this.request(`/athletes/${id}`, { method: 'PATCH', body: JSON.stringify(data) });
   }
 
@@ -1030,7 +1030,7 @@ class ApiService {
     });
   }
   async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
-  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]}):Promise<ImportSession> { return this.request(`/import/sessions/${id}/recheck`,{method:'POST',body:JSON.stringify(selection??{})}); }
+  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> { return this.request(`/import/sessions/${id}/recheck`,{method:'POST',body:JSON.stringify(selection??{})}); }
   async importSession(id: string, versionId?:string|null): Promise<FisImportConfirmResult> { return requireImportConfirmation(await this.request(`/import/sessions/${id}/import`, { method: 'POST',body:JSON.stringify({versionId}) })); }
   async archiveImportSession(id: string, versionId: string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/archive`, { method: 'POST',body:JSON.stringify({versionId}) }); }
   async cancelImportSession(id: string, versionId?:string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/cancel`, { method: 'POST',body:JSON.stringify({versionId}) }); }

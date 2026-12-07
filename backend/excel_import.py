@@ -442,7 +442,9 @@ def parse_entries_list(df, athlete_maps, competition_mapping=None, event_name=No
                 errors.append({
                     'code': 'ENTRY_DUPLICATE_PERSON',
                     'message': f'Duplicate person found in ENTRIES-LIST at row {row_number}',
-                    'details': {'row': row_number, 'previousRow': prior_number},
+                    'details': {'row': row_number, 'previousRow': prior_number, 'personKey': unique_key,
+                        'identityEvidence': [prior_identity, identity],
+                        'sourceValues': {str(column): str(raw) for column, raw in row.items() if pd.notna(raw)}},
                 })
                 continue
         if is_cancelled and prior_number is not None:
@@ -1981,6 +1983,7 @@ def project_effective_nation(preview, read_context):
     from imports.identity import build_name_key
     scope=preview.get('replacementScope') or {}
     if scope.get('kind')!='SPORT_FAMILY' or preview.get('_evaluatingNation'):return
+    retain_absent = bool(preview.get('withheldPeople'))
     families=set(scope.get('families') or [scope.get('family')])
     people=deepcopy(preview['people']);matched=set();changed=False
     for person in people:
@@ -1995,8 +1998,8 @@ def project_effective_nation(preview, read_context):
     nations={p.get('nationCode') for p in people + preview.get('cancelledPeople', [])}
     for existing in read_context.athletes:
         if existing.id in matched or existing.nation_code not in nations:continue
-        outside=[c.id for c in existing.competitions if competition_athlete_family(c) not in families]
-        if not outside:continue
+        outside=[c.id for c in existing.competitions if retain_absent or competition_athlete_family(c) not in families]
+        if not outside and not retain_absent:continue
         person=dict(eventId=read_context.event_id,existingAthleteId=existing.id,
             matchKey=canonical_fis_code(existing.fis_code) or existing.competitor_id or build_name_key(existing.lastname,existing.firstname,existing.nation_code),
             fisCode=existing.fis_code,competitorId=existing.competitor_id,firstname=existing.firstname,lastname=existing.lastname,
@@ -2044,6 +2047,9 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         person.update(person.pop('_operativeAccommodationOriginal', {}))
         person.pop('operativeAccommodationDeviations', None)
         person.pop('operativeAccommodationFields', None)
+        if '_staySectionOriginal' in person:
+            person.update(person.pop('_staySectionOriginal'))
+        person.pop('operativeStaySegments', None)
         person.pop('operativeStayReviewed', None)
         person['fisCode'] = canonical_fis_code(person.get('fisCode')) or None
     people, rooms = preview.get('people', []), preview.get('rooms', [])
@@ -2100,6 +2106,10 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
     from accommodation_requirements import apply_operative_accommodation
     source_rooms = rooms
     rooms, operative_issues = apply_operative_accommodation(preview, people, rooms, read_context)
+    from imports.shared_accommodation import apply_reviewed_stay_sections, section_resolves
+    section_reviews, rooms = apply_reviewed_stay_sections(preview, read_context, rooms)
+    if section_reviews:
+        requirement_issues = [issue for issue in requirement_issues if not section_resolves(issue, section_reviews)]
     if rooms is source_rooms:
         preview.pop('operativeRooms', None)
     else:
@@ -2154,6 +2164,8 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
         for issue in shared_issues:
+            if section_resolves(issue, section_reviews):
+                continue
             key = (issue.get('details') or {}).get('personKey')
             if key in shared_keys:
                 continue
@@ -2162,9 +2174,20 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
                 continue
             preview['errors'].append(issue)
     preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
-    shared_open_keys = {(w.get('details') or {}).get('personKey') for w in preview['warnings']
-                        if w.get('code') == 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'}
-    deferred_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'} - shared_open_keys
+    open_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'}
+    shared_open_keys = set()
+    for warning in preview['warnings']:
+        if warning['code'] not in {'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'IMPORT_SHARED_ACCOMMODATION_RESOLVED'}:
+            continue
+        key = (warning.get('details') or {}).get('personKey')
+        if key in open_keys:
+            shared_open_keys.add(key)
+            warning.update(code='IMPORT_SHARED_ACCOMMODATION_UNRESOLVED',
+                           message='Unterkunft bleibt offen. Zimmerzuweisung erst nach der Klärung möglich.')
+        else:
+            warning.update(code='IMPORT_SHARED_ACCOMMODATION_RESOLVED',
+                           message='Unterkunftsbedarf entschieden. Die abweichende FIS-Meldung bleibt erhalten.')
+    deferred_keys = open_keys - shared_open_keys
     preview['warnings'].extend(
         {'code': 'ACCOMMODATION_DEFERRED', 'message': 'Unterkunft im Athletendetail klären. Bis dahin ist keine Zuweisung möglich.',
          'details': {'personKey': key}} for key in sorted(deferred_keys))
@@ -2243,6 +2266,8 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
             athlete.room_type = person.get('roomType')
         if not person.get('sourceOnlyPartner') and (not preserve_missing_roomlist or person.get('sharedWithName')):
             athlete.shared_with_name = person.get('sharedWithName')
+    if not segmented and person.get('operativeStaySegments'):
+        athlete.operative_stay_segments = person['operativeStaySegments']
     athlete.late_checkout = person.get('lateCheckout', False)
     athlete.first_meal = person.get('firstMeal')
     athlete.last_meal = person.get('lastMeal')
