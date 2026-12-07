@@ -649,14 +649,16 @@ def test_joint_conflict_reports_actual_source_values_without_unsafe_merge(owner,
     assert details['nextAction'] and Athlete.query.count() == 0
 
 
-@pytest.mark.parametrize("combined", [False, True])
-def test_shared_official_function_and_stay_are_reviewed_separately(owner, combined):
+@pytest.mark.parametrize("combined,snowboard_role", [
+    (False, 'NSA Team Coach'), (True, 'NSA Team Coach'), (True, 'NSA Technician'),
+])
+def test_shared_official_function_and_stay_are_reviewed_separately(owner, combined, snowboard_role):
     from models import ImportSessionEvent
 
     sb, fs = rows('SB'), shared_fs()
     for row in sb + fs:
         row['Nationcode'] = 'NZL'
-    sb[0].update(Function='NSA Team Coach', Arrival_date='02.03.2027', Fiscode=None)
+    sb[0].update(Function=snowboard_role, Arrival_date='02.03.2027', Fiscode=None)
     fs[0].update(Function='NSA Professional', Arrival_date='06.03.2027', Fiscode=None)
     workbooks = {}
     sb_upload = upload(owner, 'SB', sb, workbooks=workbooks)
@@ -700,7 +702,7 @@ def test_shared_official_function_and_stay_are_reviewed_separately(owner, combin
     else:
         first = save(initial.json, 'function', 'Snowboard')
         assert first.status_code == 200, first.json
-        assert official(first.json)['function'] == 'NSA Team Coach'
+        assert official(first.json)['function'] == snowboard_role
         assert not first.json['preview']['isValid']
         assert official(first.json)['sharedOfficialReview']['fields']['stay']['decision'] is None
         assert save(initial.json, 'function', 'Freestyle').status_code == 409
@@ -711,13 +713,13 @@ def test_shared_official_function_and_stay_are_reviewed_separately(owner, combin
     assert not complete.json['preview']['errors'], complete.json['preview']['errors']
     p = official(complete.json)
     assert p['sharedOfficialReview']['fields']['stay']['decision']['value']['arrivalDate'] == '2027-03-06'
-    assert p['function'] == 'NSA Team Coach'
+    assert p['function'] == snowboard_role
     assert {int(i): db.session.get(ImportSessionVersion, int(i)).preview_json for i in src_ids} == originals
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_FIELD_REVIEW').count() == 2
     imported = run({'session': complete.json}, owner)
     assert imported['summary']['peopleCreated'] == len(complete.json['preview']['people'])
     saved = Athlete.query.filter_by(competitor_id=p['competitorId']).one()
-    assert saved.function == 'NSA Team Coach'
+    assert saved.function == snowboard_role
     assert saved.arrival_date.isoformat() == '2027-03-06'
     assert len(saved.competitions) == 2
     repeated = compose(fs_upload, owner)
@@ -728,7 +730,7 @@ def test_shared_official_function_and_stay_are_reviewed_separately(owner, combin
     changed = compose(upload(owner, 'FS', fs), owner)
     assert changed.status_code == 200 and not changed.json['preview']['isValid']
     fields = official(changed.json)['sharedOfficialReview']['fields']
-    assert fields['function']['decision']['value'] == 'NSA Team Coach'
+    assert fields['function']['decision']['value'] == snowboard_role
     assert fields['stay']['decision'] is None
     assert fields['stay']['previous']['value']['arrivalDate'] == '2027-03-06'
     assert review({'session': changed.json}, owner).status_code == 409

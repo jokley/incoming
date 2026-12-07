@@ -150,7 +150,7 @@ def confirm_links(session, data, username):
 
 
 REVIEW_EVENT = 'OFFICIAL_FIELD_REVIEW'
-REVIEW_ROLES = ('NSA Coach', 'NSA Professional', 'NSA Team Coach')
+REVIEW_ROLES = ('NSA Coach', 'NSA Professional', 'NSA Team Coach', 'NSA Technician')
 
 
 def field_reviews(session):
