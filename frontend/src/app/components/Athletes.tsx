@@ -134,6 +134,11 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const permissions = usePermissions();
   const navigate = useNavigate();
   const [stay, setStay] = useState({ arrivalDate: '', departureDate: '', note: '', exemptReason: '', rate: 'STANDARD' as AccommodationRateCategory, requirement: 'REQUIRED' as AccommodationRequirement, requirementTouched:false, releaseRequirement:false, roomType:'', partner:'' });
+  const [officialFunction, setOfficialFunction] = useState('');
+  const [operativeReason, setOperativeReason] = useState('');
+  const officialRoles = ['NSA Coach', 'NSA Professional', 'NSA Team Coach'];
+  const canEditOfficial = Boolean(athlete?.function && officialRoles.includes(athlete.function));
+  const functionChanged = canEditOfficial && officialFunction !== (athlete?.function || '');
   const [selectedSuggestion, setSelectedSuggestion] = useState<number>();
   const [segmentDraft, setSegmentDraft] = useState<NonNullable<Athlete['operativeStaySegments']> | null>(null);
   const [saving, setSaving] = useState(false);
@@ -149,6 +154,8 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
       exemptReason: athlete?.singleRoomQuotaExemptReason || '',
       roomType: athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '', partner: athlete?.sharedWithName || '',
     });
+    setOfficialFunction(athlete?.function || '');
+    setOperativeReason('');
     setSaveError(null);
     setSegmentDraft(null);
     setSelectedSuggestion(undefined);
@@ -232,7 +239,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
       return 'Das gespeicherte operative Datum bleibt erhalten.';
   };
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
-  const dirty = stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
+  const dirty = functionChanged || stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
     || stay.rate !== (athlete?.accommodationRateCategory || 'STANDARD');
   const startSplit = () => {
     const cut = new Date(stay.arrivalDate);
@@ -270,9 +277,15 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     setSaveError(null);
     setFieldError(undefined);
     try {
+      const audit = {
+        ...(functionChanged ? {officialFunction, expectedOfficialFunction: athlete.function || ''} : {}),
+        ...(operativeReason.trim() ? {operativeReason: operativeReason.trim()} : {}),
+      };
       const updated = await api.updateAthlete(athlete.id, segmentDraft !== null ? {
+        ...audit,
         operativeStaySegments: segmentDraft, expectedStaySegments: savedSegments,
       } : {
+        ...audit,
         ...(sourceSelected && datesChanged ? {expectedStayDates} : {}),
         ...(stay.arrivalDate !== (athlete.arrivalDate || '') ? {arrivalDate: stay.arrivalDate || null} : {}),
         ...(stay.departureDate !== (athlete.departureDate || '') ? {departureDate: stay.departureDate || null} : {}),
@@ -343,6 +356,15 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               });
             } : undefined} />
           <Typography variant="subtitle2">Operative Entscheidung</Typography>
+          {canEditOfficial && <TextField select size="small" fullWidth label="Operative Funktion"
+            value={officialFunction} disabled={!permissions.canEdit || saving}
+            error={fieldError?.field === 'officialFunction'} helperText={fieldError?.field === 'officialFunction' ? fieldError.message : undefined}
+            onChange={event => {setOfficialFunction(event.target.value); setFieldError(undefined);}}>
+            {officialRoles.map(role => <MenuItem key={role} value={role}>{role}</MenuItem>)}
+          </TextField>}
+          {(functionChanged || stay.requirementTouched || datesChanged || segmentDraft) && <TextField fullWidth size="small"
+            label="Bestätigung (optional)" value={operativeReason} disabled={saving}
+            slotProps={{htmlInput: {maxLength: 500}}} onChange={event => setOperativeReason(event.target.value)}/>}
           {!usesSegments && <>
           <FormControlLabel label="Nicht disponieren (No Dispo)" control={<Checkbox checked={stay.requirement === 'NO_DISPO'} disabled={!permissions.canEdit || saving || stay.requirement === 'UNRESOLVED'}
             onChange={event => setStay(current => ({...current, requirementTouched: true, releaseRequirement: false,

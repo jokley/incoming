@@ -8,6 +8,13 @@ CLARIFY = {'ACCOMMODATION_DEFERRED', 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', '
            'QUOTA_SINGLE_ROOMS_EXCEEDED','QUOTA_ATHLETE_EXCEEDED'}
 
 
+def _has_proven_segment_partner(segment):
+    source = segment.get('sourceFacts') or {}
+    return (bool(source.get('partnerKey')) and bool(segment.get('sharedWithName'))
+            and (source.get('sharedWithName') or '').casefold() == segment['sharedWithName'].casefold()
+            and all(source.get(field) == segment.get(field) for field in ('checkInDate', 'checkOutDate', 'roomType')))
+
+
 def build_import_control(preview, context):
     from stay_window import assess_stay, load_stay_schedule
     schedule = load_stay_schedule(context.event_id) if getattr(context, 'event_id', None) else []
@@ -79,7 +86,11 @@ def build_import_control(preview, context):
             for room in shared:
                 if not room.get('person2Key') and not any(i['code']=='ROOM_PARTNER_NOT_FOUND' and i['row']==room.get('rowNumber') for i in issues):
                     add('clarification','SHARED_PARTNER_NOT_LINKED','Double Shared: In dieser Room-List-Zeile ist kein eindeutiger Zimmerpartner zugeordnet.',[key],'Room List',room.get('rowNumber'))
-            if not relevant and str(p.get('roomType') or '').strip().casefold()=='double shared':
+            # Proven partner wishes are now attached to the individual periods.
+            shared_segments = [segment for segment in p.get('operativeStaySegments', ())
+                               if segment.get('roomType') == 'Double shared']
+            has_segment_partner_evidence = bool(shared_segments) and all(_has_proven_segment_partner(segment) for segment in shared_segments)
+            if not relevant and not has_segment_partner_evidence and str(p.get('roomType') or '').strip().casefold()=='double shared':
                 add('clarification','SHARED_PARTNER_NOT_EVIDENCED','Double Shared in der Entry List; eine Partnerzuordnung aus der Room List ist nicht belegt.',[key],'Entry List',p.get('rowNumber'))
         if p.get('singleRoomQuotaExemptReason')=='WORLD_CHAMPION':
             refs=p.get('worldChampionReferences') or []

@@ -198,7 +198,7 @@ def shared_field_review(person, incoming, prior, current, previous_source, curre
         or existing.single_room_decision_id or existing.single_room_status == 'APPROVED_EXTRA'
         or existing.accommodation_rate_approval_id or existing.accommodation_requirement_source == 'MANUAL'
         or existing.accommodation_rate_source == 'MANUAL' or existing.single_room_quota_exempt_reason
-        or existing.id in operative_accommodation
+        or any(key != 'officialFunction' for key in operative_accommodation.get(existing.id, ()))
     ))
     linked_rooms = any(
         p.get('sharedWithName') or any(p['matchKey'] in (r.get('person1Key'), r.get('person2Key'))
@@ -221,6 +221,10 @@ def shared_field_review(person, incoming, prior, current, previous_source, curre
             }
             if decision['value'] != actual:
                 decision = None
+        manual_role = operative_accommodation.get(existing.id, {}).get('officialFunction') if existing else None
+        if field == 'function' and manual_role and existing.function == manual_role['new'] and existing.function in REVIEW_ROLES:
+            decision = dict(field=field, origin='MANUAL', value=existing.function, fingerprint=fingerprint,
+                            reason=manual_role.get('reason'), sources=sources)
         fields[field] = dict(fingerprint=fingerprint, decision=decision, previous=previous,
                              blocked=protected or (field == 'stay' and linked_rooms))
         if field == 'stay' and linked_rooms:

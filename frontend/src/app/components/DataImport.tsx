@@ -452,6 +452,7 @@ export function DataImport() {
   },[preview,displayFamily,control,peopleInView,roomsInView,scopedFindings]);
   const accommodationCounts={REQUIRED:0,NO_ROOM:0,NO_DISPO:0,UNRESOLVED:0};
   for (const person of peopleInView) accommodationCounts[person.accommodationRequirement??'REQUIRED']++;
+  const importOpenAccommodationCount = preview?.people.filter(person => person.accommodationRequirement === 'UNRESOLVED').length ?? 0;
   const unresolvedPeople = useMemo(() => [...peopleInView].filter(person => person.accommodationRequirement === 'UNRESOLVED'), [peopleInView]);
   const roomDemandLabel=usePreviewRoomDemand(preview,selected?.nnPlanning);
 
@@ -595,6 +596,17 @@ export function DataImport() {
                 <div className="flex flex-wrap gap-x-5 gap-y-1">{selected.submissions?.map(part=><span key={part.versionId}>{sportAreaLabel(part.family)} · {part.people} Personen · {IMPORT_SESSION_STATUS[part.status]}</span>)}</div>
                 {selected.submissionTotal?.conflict&&<p className="mt-1 text-[var(--ops-warning)]">{selected.submissionTotal.conflict}</p>}
               </section>}
+              {preview?.isValid && preview.changePlan && !preview.planStale && selected.status !== 'IMPORTED' &&
+                <p className="text-sm"><strong>{preview.people.length} Personen importierbar</strong>
+                  {importOpenAccommodationCount > 0 && ` · ${importOpenAccommodationCount} mit Unterkunft zur späteren Klärung`}
+                </p>}
+              {Boolean(preview?.withheldPeople?.length) && <details className="text-sm">
+                <summary>{new Set(preview?.withheldPeople?.map(row => row.groupKey)).size} aus Sicherheitsgründen zurückgestellt</summary>
+                {preview?.withheldPeople?.map((row, index) => <p key={index}>
+                  {row.person ? `${row.person.firstname} ${row.person.lastname} · ` : ''}
+                  {row.family} · Zeile {row.row}{row.previousRow != null ? ` / ${row.previousRow}` : ''} · {row.reason}
+                </p>)}
+              </details>}
               <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2 max-w-lg"><UploadCard files={files} onChange={handleFiles}/></div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onApprove={approve} onImport={confirm} onOpenQuestions={()=>showQuestion()} reviewConfirmed={canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
                 <OpsButton onClick={abortSession} disabled={!importAllowed||confirming||loading} className="border-transparent bg-transparent px-2 text-[var(--ops-text-muted)] shadow-none hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface)]"><XCircle className="mr-2 inline h-4 w-4"/>Aktuelle Prüfung abbrechen</OpsButton>
               </div></details>} />
@@ -613,7 +625,10 @@ export function DataImport() {
               {selected.status==='IMPORTED'&&<Link className="text-sm font-semibold text-[var(--ops-primary)] underline"
                 to={`/athletes?nation=${encodeURIComponent(selected.nation)}`}>Operative Personen bearbeiten</Link>}
               {Boolean(selected.unresolvedAccommodationPeople?.length) && <section aria-label="Offene Unterkunft im Bestand" className="border-t border-[var(--ops-divider)] pt-2">
-                <h3 className="text-sm font-bold">Unterkunft im Bestand klären</h3>
+                <h3 className="text-sm font-bold"><Link className="ops-import-link"
+                  to={`/athletes?nation=${encodeURIComponent(selected.nation)}&status=accommodation-clarification`}>
+                  Unterkunft im Bestand klären
+                </Link></h3>
                 <ul className="mt-1 space-y-1">
                   {selected.unresolvedAccommodationPeople?.map(person => <li key={person.id}>
                     <Link className="ops-import-link text-sm" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&athleteId=${encodeURIComponent(person.id)}`}>{person.name} · Athletendetail</Link>
@@ -759,7 +774,7 @@ export function SessionPrimaryAction({canWrite=true,session,preview,files,loadin
   if(!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan) return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Prüfung fortsetzen</OpsButton>;
   if(preview.errors.length) return <OpsButton disabled={!canWrite||loading||confirming} onClick={()=>document.getElementById('fis-files-input')?.click()}>Dateien aktualisieren</OpsButton>;
   if(pending.length) return <OpsButton disabled={!canWrite||loading||confirming}  onClick={()=>onOpenTask(pending[0])}>Entscheidungen bearbeiten</OpsButton>;
-  if(session.status==='APPROVED') return <OpsButton onClick={onImport} disabled={!canWrite||loading||confirming || preview?.planStale} className="border-[var(--ops-tone-success-border)] bg-[var(--ops-tone-success-surface)]"><CheckCircle className="mr-2 inline h-4 w-4"/>Importieren</OpsButton>;
+  if(session.status==='APPROVED') return <OpsButton onClick={onImport} disabled={!canWrite||loading||confirming || preview?.planStale} className="border-[var(--ops-tone-success-border)] bg-[var(--ops-tone-success-surface)]"><CheckCircle className="mr-2 inline h-4 w-4"/>Sichere Personen importieren</OpsButton>;
   if(session.status==='IMPORTED') return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Erneut prüfen</OpsButton>;
   if(session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false)) return <OpsButton disabled={!canWrite||loading||confirming} onClick={onOpenQuestions ?? (()=>document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'}))}>Rückfrage klären</OpsButton>;
   if(needsFiles) return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming||Boolean(preview.errors.length)}>Prüfung fortsetzen</OpsButton>;

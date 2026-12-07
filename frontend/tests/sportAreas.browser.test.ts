@@ -279,7 +279,7 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  page.once('dialog',dlg=>dlg.accept());
  await italy.click();
  await page.getByRole('alert').filter({hasText:'Prüfstand veraltet'}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Importieren',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Sichere Personen importieren',exact:true}).count(),0);
  await area('Aufgaben').click();
  await page.getByRole('button',{name:'Rückfrage ansehen',exact:true}).click();
  await page.getByText('Synthetic accommodation question').waitFor();
@@ -749,7 +749,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  session.status='APPROVED';
  await page.reload();
  await page.getByRole('button',{name:'Gemeinsame Prüfung fortsetzen',exact:true}).waitFor();
- assert.equal(await page.getByRole('button',{name:'Importieren',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Sichere Personen importieren',exact:true}).count(),0);
  assert.equal(await page.getByText('Prüfumfang ändern',{exact:true}).count(),0);
  assert.equal(await page.getByRole('button',{name:'Snowboard separat prüfen',exact:true}).count(),0);
  await openPeople();

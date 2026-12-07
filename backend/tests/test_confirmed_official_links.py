@@ -177,6 +177,9 @@ def aut_upload(owner,files,*,reuse=False):
 
 @pytest.mark.parametrize('first,second',[('SB','FS'),('FS','SB')])
 def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_conflicts(owner,aut_files,first,second,monkeypatch):
+    # Keep exercising the legacy fallback for a draft without exact section proof.
+    from imports import shared_accommodation
+    monkeypatch.setattr(shared_accommodation, 'stay_section_proposal', lambda *args: None)
     initial=aut_upload(owner,aut_files[first]);assert initial.status_code==200
     proposal=aut_upload(owner,aut_files[second]);assert proposal.status_code==422
     assert proposal.json['error']=='OFFICIAL_IDENTITY_REVIEW_REQUIRED'
@@ -203,10 +206,7 @@ def test_aut_originals_have_six_candidates_and_95_people_but_explicit_housing_co
     assert andrea[0]['family'] == 'Snowboard' and 'FORSTENPOINTNER' in andrea[0]['partner'].upper()
     issues=preview['errors'];assert not preview['isValid']
     assert any(e['code']=='IMPORT_SHARED_STAY_SECTIONS' for e in issues)
-    person_conflicts=[e for e in issues if 'requirements' in (e.get('details') or {})]
-    assert any(set(issue['details']['requirements']) == {'NO_ROOM', 'REQUIRED'}
-               and people['WIESMAYER']['matchKey'] == issue['details']['personKey']
-               for issue in person_conflicts)
+    assert people['WIESMAYER']['accommodationRequirement'] == 'UNRESOLVED'
     assert review({'session':joint.json},owner).status_code==409
     assert Athlete.query.count()==0
     assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()==6
@@ -1437,13 +1437,21 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
     assert [s['sharedWithName'].lower() for s in sections] == ['stefan raffetseder', 'andrea londero']
     client = app.test_client()
     url = f"/api/import/sessions/{joint.json['id']}"
-    updated = client.post(f'{url}/recheck', json={
-        'sourceVersionIds': list(preview['submissionSources'].values()), 'versionId': joint.json['currentVersionId'],
-        'planDigest': preview['changePlan']['digest'], 'staySectionsPersonKey': key,
-        'staySections': [{**row, 'sharedWithName': row['sharedWithName'].title()} for row in sections],
-    })
-    assert updated.status_code == 200, updated.json
-    result = updated.json
+    assert all(row['source'] == 'IMPORT' for row in walter['operativeStaySegments'])
+    assert not any(issue['code'] == 'SHARED_PARTNER_NOT_EVIDENCED' and key in issue['personKeys']
+                   for issue in joint.json['importControl']['issues'])
+    assert not any(issue.get('details', {}).get('personKey') == key for issue in preview['errors'])
+    assert sum(person['accommodationRequirement'] == 'UNRESOLVED' for person in preview['people']) == 4
+    if first == 'FS':
+        result = joint.json
+    else:
+        updated = client.post(f'{url}/recheck', json={
+            'sourceVersionIds': list(preview['submissionSources'].values()), 'versionId': joint.json['currentVersionId'],
+            'planDigest': preview['changePlan']['digest'], 'staySectionsPersonKey': key,
+            'staySections': [{**row, 'sharedWithName': row['sharedWithName'].title()} for row in sections],
+        })
+        assert updated.status_code == 200, updated.json
+        result = updated.json
     assert not result['preview']['errors'], result['preview']['errors']
     def untouched(data):
         return {p['matchKey']: tuple(p.get(field) for field in
@@ -1461,7 +1469,7 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
     assert RoomBooking.query.count() == 0
     assert person.shared_with_name is None
     persisted = client.get(f'/api/athletes/{person.id}').json['operativeStaySegments']
-    assert [s['sharedWithName'] for s in persisted] == ['Stefan Raffetseder', 'Andrea Londero']
+    assert [s['sharedWithName'].lower() for s in persisted] == ['stefan raffetseder', 'andrea londero']
     assert coverage_for(person)['openIntervals'] == [
         dict(checkInDate='2027-03-09', checkOutDate='2027-03-15'),
         dict(checkInDate='2027-03-16', checkOutDate='2027-03-21'),
