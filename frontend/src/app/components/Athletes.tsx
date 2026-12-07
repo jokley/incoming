@@ -136,7 +136,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const [stay, setStay] = useState({ arrivalDate: '', departureDate: '', note: '', exemptReason: '', rate: 'STANDARD' as AccommodationRateCategory, requirement: 'REQUIRED' as AccommodationRequirement, requirementTouched:false, releaseRequirement:false, roomType:'', partner:'' });
   const [officialFunction, setOfficialFunction] = useState('');
   const [operativeReason, setOperativeReason] = useState('');
-  const officialRoles = ['NSA Coach', 'NSA Professional', 'NSA Team Coach'];
+  const officialRoles = ['NSA Coach', 'NSA Professional', 'NSA Team Coach', 'NSA Technician'];
   const canEditOfficial = Boolean(athlete?.function && officialRoles.includes(athlete.function));
   const functionChanged = canEditOfficial && officialFunction !== (athlete?.function || '');
   const [selectedSuggestion, setSelectedSuggestion] = useState<number>();
