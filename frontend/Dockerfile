@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM node:22-bookworm-slim AS build
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS build
 WORKDIR /app/frontend
 # Optional CA mount is used only by isolated build infrastructure, never copied.
 RUN --mount=type=secret,id=proxy_ca \
