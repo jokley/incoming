@@ -467,6 +467,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
 def validate_operative_stay_segments(rows, old, base_room_type, *, bounds=None, minimum=2, allow_reset=False):
     from datetime import date
     from uuid import uuid4
+    from accommodation_rates import validate_category
     from accommodation_coverage import booking_intervals_overlap
 
     if not isinstance(rows, list) or not (not rows and allow_reset or minimum <= len(rows) <= 30):
@@ -505,12 +506,20 @@ def validate_operative_stay_segments(rows, old, base_room_type, *, bounds=None, 
         if len(partner) > 200 or partner and room_type != 'Double shared':
             return invalid_segment(index, 'sharedWithName',
                                    'Partnerwunsch nur im gemeinsamen Doppelzimmer und mit maximal 200 Zeichen angeben.')
+        rate = row.get('accommodationRateCategory')
+        if 'accommodationRateCategory' in row:
+            try:
+                rate = validate_category(rate)
+            except ValueError:
+                return invalid_segment(index, 'accommodationRateCategory', 'Bitte einen gültigen Unterkunftstarif wählen.')
         identity = row.get('id')
         if identity is not None and (not isinstance(identity, str) or identity not in known_ids or identity in seen_ids):
             return None, (dict(message='Aufenthaltsabschnitt wurde geändert. Bitte den Dialog erneut öffnen.'), 409)
         identity = identity or str(uuid4())
+        if 'accommodationRateCategory' not in row:
+            rate = old_by_id.get(identity, {}).get('accommodationRateCategory')
         seen_ids.add(identity)
-        parsed.append((start, end, room_type, partner, identity, index))
+        parsed.append((start, end, room_type, partner, identity, rate, index))
     parsed.sort()
     for previous, current in zip(parsed, parsed[1:]):
         if booking_intervals_overlap(previous[0], previous[1], current[0], current[1]):
@@ -523,8 +532,9 @@ def validate_operative_stay_segments(rows, old, base_room_type, *, bounds=None, 
     provenance = ('family', 'sourceVersionId', 'entryRow', 'roomRow', 'partnerKey', 'sourceFacts', 'reviewedSourceFacts')
     value = [dict({key: old_by_id.get(identity, {})[key] for key in provenance if key in old_by_id.get(identity, {})},
                   id=identity, checkInDate=start.isoformat(), checkOutDate=end.isoformat(),
-                  roomType=room_type, sharedWithName=partner or None, source='MANUAL')
-             for start, end, room_type, partner, identity, _ in parsed]
+                  roomType=room_type, sharedWithName=partner or None, source='MANUAL',
+                  **({'accommodationRateCategory': rate} if rate else {}))
+             for start, end, room_type, partner, identity, rate, _ in parsed]
     return value, None
 
 
@@ -546,17 +556,33 @@ def save_operative_stay_segments(athlete, data, official_change=None):
     if athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA' or athlete.accommodation_rate_approval_id:
         return jsonify(message='Für diese Unterkunft besteht eine Genehmigung. Bitte zuerst die Genehmigung klären.'), 409
 
+    prior_bounds = (athlete.arrival_date, athlete.departure_date)
+    fields = ('arrivalDate', 'departureDate')
+    bounds = prior_bounds
+    if 'expectedStayDates' in data or any(field in data for field in fields):
+        expected = {field: day.isoformat() if day else None for field, day in zip(fields, prior_bounds)}
+        if data.get('expectedStayDates') != expected:
+            return jsonify(message='Aufenthalt wurde geändert. Bitte den Dialog erneut öffnen.'), 409
+        bounds = tuple(operative_value(field, data[field]) if field in data else day
+                       for field, day in zip(fields, prior_bounds))
+        if not all(bounds) or bounds[0] >= bounds[1] or not data['operativeStaySegments']:
+            return jsonify(message='Bitte einen gültigen Gesamtaufenthalt mit Abschnitten angeben.'), 400
+
     value, error = validate_operative_stay_segments(data['operativeStaySegments'], old, athlete.room_type,
-        bounds=(athlete.arrival_date, athlete.departure_date), allow_reset=bool(old))
+        bounds=bounds, allow_reset=bool(old))
     if error:
         return jsonify(error[0]), error[1]
     g.audit_snapshot = athlete.to_dict()
     sources = reported_accommodation_requests(athlete)
     revisions = sorted({row['reviewVersionId'] for row in sources if row.get('reviewVersionId')})
     changes = {}
-    if value != old:
+    if value != old or bounds != prior_bounds:
+        athlete.arrival_date, athlete.departure_date = bounds
         athlete.operative_stay_segments = value or None
         changes['staySegments'] = {'old': old, 'new': value, 'sourceRevisionIds': revisions}
+        if bounds != prior_bounds:
+            changes['staySegments'].update(oldStayDates=dict(zip(fields, prior_bounds)),
+                                           newStayDates=dict(zip(fields, bounds)))
     if official_change:
         athlete.function = official_change['new']
         changes['officialFunction'] = official_change

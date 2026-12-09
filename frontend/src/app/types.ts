@@ -162,6 +162,7 @@ export interface OperativeStaySegment {
   roomType: string;
   sharedWithName?: string | null;
   source?: 'MANUAL' | 'IMPORT';
+  accommodationRateCategory?: 'STANDARD' | 'SPECIAL';
   family?: string; sourceVersionId?: number; entryRow?: number; roomRow?: number;
 }
 

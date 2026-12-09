@@ -1033,13 +1033,21 @@ class RoomBookingOccupant(db.Model):
 
     def to_dict(self, *, accommodation_decisions=None):
         from accommodation_scope import validate_serialized_ownership
+        from accommodation_coverage import operative_stay_segment
         validate_serialized_ownership(self)
+        athlete = {**self.athlete.to_dict(), **((accommodation_decisions or {}).get(self.athlete_id, {}))}
+        booking = self.room_booking
+        if athlete['operativeStaySegments'] and booking.check_in_date and booking.check_out_date:
+            segment = operative_stay_segment(self.athlete, booking.check_in_date, booking.check_out_date)
+            if segment and segment.get('accommodationRateCategory'):
+                athlete.update(accommodationRateCategory=segment['accommodationRateCategory'], accommodationRateSource='MANUAL')
         return {
             'id': str(self.id),
             'roomBookingId': str(self.room_booking_id),
-            'athlete': {**self.athlete.to_dict(), **((accommodation_decisions or {}).get(self.athlete_id, {}))},
+            'athlete': athlete,
             'role': self.role
         }
+
 
 
 # Compatibility ownership assignment and same-event membership validation.
