@@ -3,14 +3,15 @@
 ## Build und Image-Versionen
 
 Der Workflow **Docker images** (`.github/workflows/docker-images.yml`) baut
-Frontend, Backend und Backup für `linux/amd64`. Vor dem ersten Rollout auf dem
-Server mit `docker info --format '{{.Architecture}}'` prüfen, dass die Engine
-`x86_64` meldet. Der Backup-Dienst wird mitgebaut, weil er die Migrationen für
-Restore-Vorgänge aus demselben Quellstand benötigt.
+Frontend, Backend und Backup für `linux/amd64` und `linux/arm64`. Docker wählt
+beim Pull die Variante für den Host. Auf ARM64 einen erfolgreichen Lauf mit
+dieser Multiarch-Version verwenden. Der Backup-Dienst benötigt die Migrationen
+für Restore-Vorgänge aus demselben Quellstand.
 
 PRs gegen `dev` oder `main` validieren die Builds mit lesendem Repository-Token.
-Nur Pushes auf `dev` und `main` in `jokley/incoming` veröffentlichen nach
-erfolgreichem Build aller drei Images. Der Workflow kann auf diesen beiden
+Pushes auf `dev` und `main` in `jokley/incoming` veröffentlichen jedes Image
+nach erfolgreichem Build beider Architekturen. Erst nach allen drei Publikationen
+erscheint die gemeinsame Release-Version in der Zusammenfassung. Der Workflow kann auf diesen beiden
 Branches auch manuell gestartet werden, sobald er auf dem Default-Branch
 verfügbar ist. Dokumentationsänderungen ohne Build-/Compose-Bezug überspringen
 die automatischen Builds. Für eine Veröffentlichung eines solchen Stands
@@ -29,7 +30,7 @@ wiederverwendet.
 Versuchsnummer. Den Wert für `INCOMING_IMAGE_VERSION` aus der Zusammenfassung
 eines **erfolgreichen** Publish-Laufs übernehmen. Automatische Läufe verwenden
 keine veränderlichen Branch- oder `latest`-Tags. Jeder erneute Versuch bekommt
-einen eigenen Tag. Falls einer der Registry-Pushes fehlschlägt, kann ein
+einen eigenen Tag. Falls ein Build oder Registry-Push fehlschlägt, kann ein
 unvollständiger Satz neuer Tags übrig bleiben. Nur einen erfolgreichen Lauf
 mit allen drei Images deployen. Für Rollbacks die vorherigen Tags und Digests
 in GHCR behalten.
