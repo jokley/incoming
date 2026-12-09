@@ -12,12 +12,10 @@ Alle Werte stehen in `incoming.env`. `BACKUP_ENABLED` aktiviert den UTC-Zeitplan
 `BACKUP_DIR` ist im Container `/backups`. Der Service verwendet unverändert `POSTGRES_DB`,
 `POSTGRES_USER` und `POSTGRES_PASSWORD`; Zugangsdaten werden nicht dupliziert.
 
-```bash
-cp incoming.env.example incoming.env
-docker compose up -d --build postgres backup backend frontend
-docker compose ps
-docker compose logs -f backup
-```
+Für die Image-Version und den Start des Stacks gilt die
+[Deployment-Anleitung](DEPLOYMENT.md). Den laufenden Backup-Dienst im
+bestehenden PROD-Projekt mit `docker compose ps backup` und
+`docker compose logs --tail=100 backup` prüfen.
 
 Logs sind zeilenweise JSON. Automatische, manuelle und vor einer Wiederherstellung
 erstellte Dumps liegen getrennt in `automatic/`, `manual/` und `pre-restore/`.
@@ -29,7 +27,7 @@ benannte Volume `postgres-backups` überlebt Container-Neustarts.
 Ein bewusst gestartetes Sofort-Backup läuft über dieselbe Implementierung:
 
 ```bash
-docker compose run --rm backup now
+docker compose exec -T backup python /opt/backup/backup_service.py now
 ```
 
 Die Admin-API bietet Status, Liste und Download unter

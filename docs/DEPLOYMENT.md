@@ -1,362 +1,188 @@
-# Deployment Guide - Freestyle WM
+# Incoming auf Hetzner mit GHCR betreiben
 
-## Zentraler Edge-Einstiegspunkt
+## Build und Image-Versionen
 
-Die aktuelle `docker-compose.yml` ist für den Netzwerkaufbau maßgeblich.
-Incoming-Nginx (`incoming-nginx`, Container `freestyle-wm-nginx`) ist der einzige
-Edge-Einstiegspunkt des Incoming-Stacks. Er bleibt im internen
-`freestyle-network` und hängt zusätzlich am externen Docker-Netz `edge-net`
-mit dem Alias `incoming-nginx`. Dieses Netz muss bereits bestehen und wird
-nicht vom Incoming-Stack erzeugt.
+Der Workflow **Docker images** (`.github/workflows/docker-images.yml`) baut
+Frontend, Backend und Backup für `linux/amd64`. Vor dem ersten Rollout auf dem
+Server mit `docker info --format '{{.Architecture}}'` prüfen, dass die Engine
+`x86_64` meldet. Der Backup-Dienst wird mitgebaut, weil er die Migrationen für
+Restore-Vorgänge aus demselben Quellstand benötigt.
 
-Der zukünftige zentrale Edge erreicht Incoming über
-`http://incoming-nginx:8080`; ein Host-Port wird dafür nicht veröffentlicht.
-Frontend, Backend, PostgreSQL und Backup bleiben ausschließlich im internen
-Netz und sind vom Edge isoliert. Die internen Upstreams und
-Authelia-Header bleiben unverändert. Ältere Beispiele mit direkten Host-Ports
-weiter unten beschreiben diesen Edge-Aufbau nicht.
+PRs gegen `dev` oder `main` validieren die Builds mit lesendem Repository-Token.
+Nur Pushes auf `dev` und `main` in `jokley/incoming` veröffentlichen nach
+erfolgreichem Build aller drei Images. Der Workflow kann auf diesen beiden
+Branches auch manuell gestartet werden, sobald er auf dem Default-Branch
+verfügbar ist. Dokumentationsänderungen ohne Build-/Compose-Bezug überspringen
+die automatischen Builds. Für eine Veröffentlichung eines solchen Stands
+den manuellen Lauf wählen. Buildx speichert die Layer getrennt je Dienst im
+GitHub-Actions-Cache. Beim Frontend liegt `pnpm install --frozen-lockfile` vor
+dem Kopieren der Quellen und wird bei unverändertem Manifest und Lockfile
+wiederverwendet.
 
-## 🌐 Environment-Konfiguration
+| Image | TEST-Tag | PROD-Tag |
+| --- | --- | --- |
+| `ghcr.io/jokley/incoming-frontend` | `dev-<VERSION>` | `main-<VERSION>` |
+| `ghcr.io/jokley/incoming-backend` | `dev-<VERSION>` | `main-<VERSION>` |
+| `ghcr.io/jokley/incoming-backup` | `dev-<VERSION>` | `main-<VERSION>` |
 
-Das System unterstützt verschiedene Umgebungen über `.env` Dateien.
+`VERSION` besteht aus vollständigem Git-Commit-SHA, Actions-Run-ID und
+Versuchsnummer. Den Wert für `INCOMING_IMAGE_VERSION` aus der Zusammenfassung
+eines **erfolgreichen** Publish-Laufs übernehmen. Automatische Läufe verwenden
+keine veränderlichen Branch- oder `latest`-Tags. Jeder erneute Versuch bekommt
+einen eigenen Tag. Falls einer der Registry-Pushes fehlschlägt, kann ein
+unvollständiger Satz neuer Tags übrig bleiben. Nur einen erfolgreichen Lauf
+mit allen drei Images deployen. Für Rollbacks die vorherigen Tags und Digests
+in GHCR behalten.
 
-### Environment Variables
+## GitHub und Registry-Anmeldung
 
-Die wichtigste Variable ist:
+- GitHub Actions für das Repository aktivieren und Checkout sowie die
+  verwendeten offiziellen Docker-Actions in der Actions-Richtlinie erlauben.
+  Der Publish-Job nutzt den eingebauten `GITHUB_TOKEN` mit `contents: read`
+  und `packages: write`. Die globale Token-Voreinstellung kann lesend bleiben.
+- Die drei GHCR-Packages privat halten. Falls ein Package bereits existiert,
+  in den Package-Einstellungen unter **Manage Actions access** dem Repository
+  `jokley/incoming` Schreibzugriff erteilen. Der Operator für den Server-Pull
+  benötigt Leserechte an den Packages.
+- Auf Hetzner einmalig unter demselben Betriebskonto anmelden, das Compose
+  ausführt. Einen PAT (classic) mit `read:packages` verwenden. Den Token
+  aus einem Passwortmanager abrufen und dessen Ausgabe an
+  `docker login ghcr.io --username "$GHCR_USER" --password-stdin` leiten.
+  Interaktiv in Bash geht es auch so:
+
 ```bash
-VITE_API_URL=https://incoming.jokley.at/api
+read -r -p 'GitHub-Benutzer: ' GHCR_USER
+read -rs -p 'GHCR-Lesetoken: ' GHCR_TOKEN
+printf '\n'
+printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+unset GHCR_TOKEN
 ```
 
-### Verfügbare .env Dateien
+Docker-Credential-Store verwenden oder die Docker-Konfiguration des
+Betriebskontos vor fremdem Zugriff schützen. Token und Runtime-Env-Dateien
+bleiben auf dem Server bzw. im Passwortmanager.
 
-1. **`.env`** - Standardwerte (Production)
-   ```bash
-   VITE_API_URL=https://incoming.jokley.at/api
-   ```
+## Vor dem Update
 
-2. **`.env.development`** - Lokale Entwicklung
-   ```bash
-   VITE_API_URL=http://localhost:5000/api
-   ```
+Maßgeblich für PROD ist die vorhandene `docker-compose.yml` aus dem
+Betriebscheckout. Das [bisherige VPS-Runbook](go-live-infrastructure-restore.md#rollout-auf-dem-bestehenden-vps--ausschließlich-durch-operator)
+nennt `/home/Projects/incoming` und einen möglichen lokalen Compose-Override.
+Die Konfiguration des laufenden Hosts lässt sich vor der Umstellung über die
+Compose-Labels des Containers feststellen:
 
-3. **`.env.production`** - Production Build
-   ```bash
-   VITE_API_URL=https://incoming.jokley.at/api
-   ```
+```bash
+docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}} {{index .Config.Labels "com.docker.compose.project.config_files"}}' freestyle-wm-backend
+docker inspect --format '{{range .Mounts}}{{println .Destination .Type .Name}}{{end}}' freestyle-wm-postgres freestyle-wm-backup
+```
 
-### Vite nutzt automatisch:
-- Im `dev` mode → `.env.development`
-- Im `build` mode → `.env.production`
-- Fallback → `.env`
+Alle Befehle im jeweiligen bestehenden Deployment-Verzeichnis mit seinem
+bisherigen Projektnamen und seinen vorhandenen Runtime-Dateien ausführen.
+Bei einem lokalen PROD-Override dessen Optionen prüfen und die benötigten
+Betriebseinstellungen in der unten definierten `prod`-Funktion mit der
+bisherigen Dateireihenfolge übernehmen. Alte `build:`-, `image:`- und
+Backend-Mount-Overrides unter `/app` entfernen. Den bisherigen Compose-Stand
+und die laufenden Images vor der ersten Umstellung sichern. Solange das alte
+Backend seinen Code per Bind-Mount lädt, vor einem Git-Checkout in dessen
+Deployment-Verzeichnis das Backend im Wartungsfenster stoppen.
 
----
+Compose ab 2.24.4 verwenden und die Compose-/Nginx-Dateien aus dem gewählten
+Release-Commit übernehmen. `incoming.env` und `incoming.test.env` getrennt
+beibehalten. PostgreSQL und Backup behalten ihre bestehenden Volumes. PROD
+nutzt `edge-net` über `incoming-nginx`. TEST nutzt seine vorhandenen
+`incoming-test-net`, `dev-net` und `edge-net` mit `incoming-test-nginx`.
+Beide Varianten behalten den relativen Frontend-API-Pfad `/api`.
 
-## 🚀 Deployment auf incoming.jokley.at
+## TEST
 
-### Vite Konfiguration
+Aus einem erfolgreichen `dev`-Lauf den Wert ohne `dev-` übernehmen.
+Die folgenden Bash-Befehle aktualisieren den bestehenden TEST-Stack.
+Während der Backend-Migration keine parallelen lokalen TEST-Schreiber laufen lassen.
 
-Die `frontend/vite.config.ts` ist bereits konfiguriert:
-
-```typescript
-server: {
-  host: '0.0.0.0',        // Alle Interfaces
-  port: 5173,              // Standard Port
-  allowedHosts: [
-    'incoming.jokley.at'   // Erlaubter Hostname
-  ]
+```bash
+export INCOMING_IMAGE_VERSION='<VERSION aus dev>'
+test_compose() {
+  docker compose -p incoming-test --env-file incoming.test.env \
+    -f docker-compose.yml -f docker-compose.test.yml "$@"
 }
+(
+  set -e
+  test_compose config --quiet
+  test_compose pull frontend backend backup
+  test_compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 backup
+  test_compose up -d --no-deps --no-build --pull never --wait --wait-timeout 180 backend frontend
+  test_compose up -d --no-deps --no-build --pull never --force-recreate incoming-test-nginx
+  test_compose ps
+  test_compose exec -T incoming-test-nginx wget -q --spider http://127.0.0.1:8080/health
+)
 ```
 
-### Docker Setup für Production
+Die gezielte Aktualisierung übernimmt PostgreSQL aus dem laufenden Stack.
+Die Neuerstellung von Nginx lädt die Release-Konfiguration und löst die
+internen Upstream-Adressen nach dem Containerwechsel neu auf. Abschließend
+im TEST-Webzugang Anmeldung und einen lesenden API-Aufruf prüfen.
 
-#### 1. Environment Variables setzen
+## PROD
 
-Erstellen Sie eine `.env` Datei:
-```bash
-VITE_API_URL=https://incoming.jokley.at/api
-```
-
-#### 2. Docker Compose anpassen
-
-Ihre `docker-compose.yml` sollte so aussehen:
-
-```yaml
-version: '3.8'
-
-services:
-  backend:
-    build: ./backend
-    container_name: freestyle-wm-backend
-    ports:
-      - "5000:5000"
-    volumes:
-      - backend-data:/app/data
-    environment:
-      - FLASK_ENV=production
-      - APP_DATA_DIR=/app/data
-      - DATABASE_PATH=/app/data/freestyle_wm_new.db
-    networks:
-      - freestyle-network
-    restart: unless-stopped
-
-  frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
-    container_name: freestyle-wm-frontend
-    ports:
-      - "5173:5173"
-    environment:
-      - VITE_API_URL=https://incoming.jokley.at/api
-    depends_on:
-      - backend
-    networks:
-      - freestyle-network
-    restart: unless-stopped
-
-networks:
-  freestyle-network:
-    driver: bridge
-
-volumes:
-  backend-data:
-```
-
-#### 3. Starten
+Nur ein freigegebenes `main`-Release im Wartungsfenster verwenden. Vorher
+den aktuellen Tag, Digests, Git-Stand, Alembic-Stand und die bisherigen
+Compose-Dateien für den Rollback festhalten. Laufende Imports oder Restores
+abschließen. In der Backup-Verwaltung ein frisches Backup erstellen und
+Erfolg, Zeitstempel und Größe prüfen. Das bestehende
+[Backup-Betriebshandbuch](DATABASE_BACKUP_OPERATIONS.md) beschreibt die
+isolierte Restore-Prüfung. Bei einem fehlgeschlagenen Backup oder offenen
+Restore-Status den Rollout anhalten.
 
 ```bash
-docker-compose up -d --build
-```
-
----
-
-## 🔐 Nginx Reverse Proxy (Empfohlen)
-
-Falls Sie Nginx als Reverse Proxy verwenden:
-
-```nginx
-# Frontend
-server {
-    listen 80;
-    server_name incoming.jokley.at;
-
-    location / {
-        proxy_pass http://localhost:5173;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /api {
-        proxy_pass http://localhost:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
+export PROD_PROJECT='<bisheriger PROD-Projektname aus docker inspect>'
+export INCOMING_IMAGE_VERSION='<freigegebene VERSION aus main>'
+prod() {
+  docker compose -p "$PROD_PROJECT" --env-file incoming.env -f docker-compose.yml "$@"
 }
+(
+  set -eo pipefail
+  prod config --format json | python3 scripts/check_production_compose.py
+  prod config --images
+)
 ```
 
-Mit SSL (empfohlen):
-
-```nginx
-server {
-    listen 443 ssl http2;
-    server_name incoming.jokley.at;
-
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-
-    location / {
-        proxy_pass http://localhost:5173;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection 'upgrade';
-        proxy_set_header Host $host;
-        proxy_cache_bypass $http_upgrade;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-
-    location /api {
-        proxy_pass http://localhost:5000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
-
-# HTTP to HTTPS redirect
-server {
-    listen 80;
-    server_name incoming.jokley.at;
-    return 301 https://$server_name$request_uri;
-}
-```
-
----
-
-## 📦 Production Build (Optional)
-
-Wenn Sie einen statischen Build bevorzugen:
-
-### 1. Frontend bauen
-```bash
-cd /workspaces/default/code
-VITE_API_URL=https://incoming.jokley.at/api pnpm --dir frontend run build
-```
-
-### 2. Dist-Ordner serven
-
-Mit Nginx:
-```nginx
-server {
-    listen 80;
-    server_name incoming.jokley.at;
-    root /path/to/code/dist;
-    index index.html;
-
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-
-    location /api {
-        proxy_pass http://localhost:5000;
-    }
-}
-```
-
-Oder mit einem einfachen Server:
-```bash
-npx serve -s dist -p 5173
-```
-
----
-
-## 🔧 Troubleshooting
-
-### Problem: CORS Errors
-
-Stellen Sie sicher, dass das Flask Backend CORS erlaubt:
-
-```python
-# backend/app_new.py
-from flask_cors import CORS
-
-app = Flask(__name__)
-CORS(app, origins=['https://incoming.jokley.at'])
-```
-
-### Problem: API Calls schlagen fehl
-
-1. Überprüfen Sie die Environment Variable:
-   ```bash
-   echo $VITE_API_URL
-   ```
-
-2. Im Browser Console:
-   ```javascript
-   console.log(import.meta.env.VITE_API_URL)
-   ```
-
-3. Testen Sie das Backend direkt:
-   ```bash
-   curl https://incoming.jokley.at/api/room-types
-   ```
-
-### Problem: Vite dev server ist nicht erreichbar
-
-Überprüfen Sie:
-1. `host: '0.0.0.0'` in frontend/vite.config.ts
-2. `allowedHosts` enthält Ihren Hostnamen
-3. Port 5173 ist geöffnet
-
----
-
-## 🎯 Deployment Checkliste
-
-- [ ] `.env` Datei mit Production API URL erstellt
-- [ ] `frontend/vite.config.ts` hat `allowedHosts` konfiguriert
-- [ ] Docker Container laufen (`docker-compose ps`)
-- [ ] Backend ist unter `/api` erreichbar
-- [ ] Frontend ist unter `/` erreichbar
-- [ ] SSL Zertifikat installiert (empfohlen)
-- [ ] CORS ist korrekt konfiguriert
-- [ ] Firewall-Regeln erlauben Port 80/443
-
----
-
-## 📊 Monitoring
-
-### Container Status
-```bash
-docker-compose ps
-docker-compose logs -f frontend
-docker-compose logs -f backend
-```
-
-### Ressourcen
-```bash
-docker stats
-```
-
-### Logs
-```bash
-# Frontend
-docker-compose logs -f --tail=100 frontend
-
-# Backend
-docker-compose logs -f --tail=100 backend
-```
-
----
-
-## 🔄 Updates deployen
+Die Bildliste vor dem Pull prüfen. Frontend, Backend und Backup müssen alle
+auf exakt `main-$INCOMING_IMAGE_VERSION` zeigen. Die vorhandenen Netzwerke,
+Volumes und der Name des Compose-Projekts bleiben bestehen. Erst danach starten:
 
 ```bash
-# Code pullen
-git pull
-
-# Container neu bauen und starten
-docker-compose down
-docker-compose up -d --build
-
-# Logs überprüfen
-docker-compose logs -f
+(
+  set -e
+  prod pull frontend backend backup
+  prod up -d --no-deps --no-build --pull never --wait --wait-timeout 180 backup
+  prod up -d --no-deps --no-build --pull never --wait --wait-timeout 180 backend
+  prod exec -T backend python -m alembic -c /app/alembic.ini current
+  prod up -d --no-deps --no-build --pull never --wait --wait-timeout 180 frontend
+  prod up -d --no-deps --no-build --pull never --force-recreate incoming-nginx
+  prod ps
+  prod exec -T incoming-nginx wget -q --spider http://127.0.0.1:8080/health
+)
 ```
 
----
+Der vorhandene Backend-Entrypoint führt `alembic upgrade head` unter dem
+Restore-Schutz vor Gunicorn aus. Bei einem fehlgeschlagenen Start den
+nächsten Schritt auslassen und `prod logs --tail=100 backend backup` prüfen.
+Den von `alembic current` gemeldeten Stand mit dem Release abgleichen.
+Danach Backup-Status, Anmeldung und einen lesenden API-Aufruf am externen
+PROD-Endpunkt prüfen.
 
-## 🗄️ Backup
+## Rollback
 
-### Datenbank sichern
-```bash
-## 📞 Support
+Den letzten funktionierenden `main`-Build bzw. in TEST den letzten
+funktionierenden `dev`-Build auswählen. Die dazugehörigen Compose-/Nginx-Dateien
+beibehalten bzw. wiederherstellen und `INCOMING_IMAGE_VERSION` auf dessen
+konkrete Version setzen. Mit derselben Compose-Funktion und demselben Projekt
+erneut den Pull-, Start- und Healthcheck-Ablauf ausführen. Für den allerersten
+GHCR-Rollout dienen die zuvor gesicherten lokalen Images und die damalige
+Betriebskonfiguration als Rückfallstand.
 
-Bei Problemen:
-1. Logs prüfen (`docker-compose logs`)
-2. Environment Variables überprüfen
-3. Netzwerk-Konnektivität testen
-4. CORS-Konfiguration validieren
-
-## Frontend directory ownership
-
-Frontend builds use repository-root context and `frontend/Dockerfile`, with
-working directory `/app/frontend`. Only frontend files are copied; root `.env*`
-and production secrets are never included in the image. Supply frontend settings
-through explicit `VITE_*` container variables (Compose currently supplies
-`VITE_API_URL`). Local Vite retains root environment discovery through envDir.
-Build artifacts now live in `frontend/dist/`.
-
-Compose mounts `frontend/src` into `/app/frontend/src`. The optional existing
-root `public/` mount is retained at `/app/public` for external deployment
-assets; this checkout has no such content. No empty frontend/public is added.
+Vor dem Start älterer Images prüfen, dass Backend und Backup mit dem
+aktuellen Datenbankschema kompatibel sind. Ein Image-Wechsel setzt keine
+Migration zurück. Bei inkompatiblem Schema Backend gestoppt lassen und
+den freigegebenen Restore-Ablauf im
+[Backup-Betriebshandbuch](DATABASE_BACKUP_OPERATIONS.md#wiederherstellung-niemals-automatisch)
+verwenden. Daten- und Backupvolumes bleiben beim Image-Wechsel erhalten.

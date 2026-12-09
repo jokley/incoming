@@ -1,6 +1,6 @@
 # Incoming: PROD und gemeinsames TEST / LOCAL/DEV
 
-## Dateien und unveränderte PROD-Basis
+## Dateien und gemeinsame Compose-Basis
 
 | Zweck | Compose | Environment | Vorlage |
 | --- | --- | --- | --- |
@@ -11,7 +11,7 @@
 LOCAL und DEV sind dieselbe Umgebung. Keine `.env.local`, keine separate lokale
 Runtime-Datenbank und kein lokaler Backup-Service. **Änderungen aus CodeServer
 verändern bewusst die TEST-Daten**, auch wenn der TEST-Webstack gleichzeitig läuft.
-PROD-Datei, Container, Daten, Volumes, Auth und Routing werden nicht verändert.
+PROD und TEST verwenden getrennte Image-Tags, Container, Daten, Volumes, Auth und Routing.
 Die echten Environment-Dateien sind gitignored und nicht Bestandteil der Images.
 
 Voraussetzung: Compose >= 2.24.4; statisch geprüft mit 2.40.3. Die Plattform besitzt
@@ -52,11 +52,9 @@ sauberen Terminal arbeiten und vor dem Start mit `config --quiet` prüfen.
 
 ## Dienste, DNS und Speicher
 
-Normale TEST-Service-Keys: `backend`, `frontend`, `incoming-test-postgres`,
-`incoming-test-backup`, `incoming-test-nginx`. Das bestehende ETL-Werkzeug bleibt
-opt-in (`etl`-Profil), ohne Snapshot-/Host-Mounts. Die geerbten PROD-Service-Keys
-`postgres`, `backup`, `incoming-nginx` werden mit `!reset null` entfernt.
-Das verhindert ihre automatischen generischen Compose-DNS-Aliase auf dev-net.
+Die TEST-Service-Keys sind `backend`, `frontend`, `postgres`, `backup` und
+`incoming-test-nginx`. Die Datenservices behalten ihre qualifizierten
+Containernamen. ETL bleibt opt-in (`etl`-Profil), ohne Snapshot-/Host-Mounts.
 
 PostgreSQL und Backup haben auf **incoming-test-net und dev-net** explizit die
 Namen `incoming-test-postgres` und `incoming-test-backup`. Alle Verbraucher nutzen
@@ -74,31 +72,11 @@ Kein Source-Bindmount des Backends, keine PROD-Mounts. Einziger Host-Mount im
 Webstack: `./nginx/nginx.conf` read-only. `!override` für Env-Dateien, Abhängigkeiten,
 Mounts und Netze und `!reset` für alte Services/Ports bleiben nötig: normale
 Compose-Merges würden PROD-Einträge ergänzen, statt sie sicher zu entfernen.
-Die zwei qualifizierten Datenservice-Definitionen behalten Image/Build und
-Healthchecks der Basis bei; der übrige Webstack bleibt ein Override der Basis.
+## TEST-Deployment
 
-## Spätere Befehle – hier nicht ausgeführt
-
-PROD bleibt unverändert:
-
-```sh
-docker compose --env-file incoming.env -f docker-compose.yml up -d
-```
-
-TEST, immer mit explizitem Projekt und beiden Dateien:
-
-```sh
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml config --quiet
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml up -d
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml ps
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml logs --tail=100
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml down
-```
-
-Normales `down` behält die Volumes und löscht die externen Netze nicht.
-**Kein `down -v`: Das würde die TEST-Daten und Backups löschen.** Spätere Updates:
-sauberes `dev` aktualisieren, obigen `up`-Aufruf mit `--build` verwenden, dann
-Status, Logs und HTTP/API prüfen. Kein Build oder Deployment wurde hier ausgeführt.
+Die [Deployment-Anleitung](DEPLOYMENT.md#test) beschreibt Laden, Start und
+Healthchecks für die GHCR-Images. TEST immer mit Projekt `incoming-test`, beiden
+Compose-Dateien und seiner eigenen Env-Datei starten.
 
 ## CodeServer LOCAL/DEV
 
@@ -133,34 +111,6 @@ backend/.venv/bin/python scripts/dev-start.py frontend
 Details zu Zielschutz, Hot Reload, getrenntem ausgehendem Backup-Control-Secret,
 Browserpfaden und Uploadgrenze: [LOCAL_DEV_RUNTIME.md](LOCAL_DEV_RUNTIME.md).
 Keine Docker-Steuerung, automatische Migration oder Restore durch diese Helfer.
-
-## Einmalige Umstellung eines bestehenden Stacks nach PR-Merge
-
-1. Wartungsfenster planen; auch CodeServer-Schreiber stoppen. Vor dem lokalen
-   `git pull`, solange die bisherigen Dateien noch vorhanden sind, den bisherigen
-   **TEST**-Stack mit dem alten expliziten Projekt-/Dateiaufruf herunterfahren
-   (`down`, niemals `-v`). Das gibt auch die Container-Namen für die neuen
-   PostgreSQL-/Backup-Service-Keys frei. PROD nicht anfassen.
-2. `.env.test` nach `incoming.test.env` umbenennen. Schlüssel umbenennen, **Werte
-   beibehalten**: `TEST_POSTGRES_PASSWORD` → `POSTGRES_PASSWORD`,
-   `TEST_AUTH_PROXY_SECRET` → `AUTH_PROXY_SECRET`, optional
-   `TEST_SUPERADMIN_USERNAME` → `SUPERADMIN_USERNAME`.
-3. Fehlende Werte aus der neuen Vorlage ergänzen: DB/User des bestehenden Volumes,
-   beide qualifizierten Hosts/Ports/URLs, `/backups`, Scheduler, Logging, Auth-
-   und Betriebsmodus. Bestehende bewusste Event-/CORS-Einstellungen übernehmen.
-   Alte `.env.local` nach bewusster Übernahme benötigter Werte entfernen: Vite
-   würde eine liegengebliebene Standard-Env-Datei weiterhin laden. Keine neue
-   `.env.local` erzeugen.
-4. `dev` mit `git pull --ff-only origin dev` aktualisieren. Git ersetzt
-   `compose.test.yml` durch `docker-compose.test.yml` und entfernt den Symlink
-   `compose.yml`. Kein manuelles Kopieren des Compose-Modells.
-5. Neue TEST-Konfiguration statisch prüfen; dann erst bewusst mit dem neuen
-   Aufruf starten (für den Service-Key-Wechsel mit `up -d --build`). Der Backup-
-   Build behält Kontext/Dockerfile; sein impliziter Compose-Image-Tag hängt am
-   neuen Service-Key. Die unveränderten Volumenamen verwenden den vorhandenen
-   Daten-/Backupbestand; kein Restore, Reset oder neue Datenbank erforderlich.
-   Healthchecks, HTTP/API und DNS prüfen. Der CodeServer-Mount/Auth sind gesonderte
-   Voraussetzungen, keine automatisch durch dieses Repository erledigten Schritte.
 
 ## Automatisierte Tests sind keine LOCAL/DEV-Runtime
 
