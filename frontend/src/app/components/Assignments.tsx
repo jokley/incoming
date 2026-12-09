@@ -1,3 +1,6 @@
+import type { AccommodationCoverage } from '../types';
+import { matchesCompetitionSelection } from '../services/athleteCompetitionFilters';
+import { SelectFilter } from './operations-list/OperationsListChrome';
 import {PersonDispositionContext,PersonStatusIcons,PersonWorkSummary,PersonStatusDetails} from './assignment/PersonDispositionStatus';
 import {EzQuotaControl} from './assignment/EzQuotaControl';
 import {ezQuotaReason} from '../services/ezQuotaPresentation';
@@ -53,7 +56,7 @@ import type { OperationsLocationState } from '../operationsContext';
 import { usePermissions } from '../auth/AuthProvider';
 import { api } from '../services/api';
 import { assignmentPerformanceEnabled, markAssignmentDrop, recordAssignmentRender } from '../services/assignmentPerformance';
-import { dispositionCompetitionGroup, dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, matchesDisciplineAndGender } from '../services/competitionPresentation';
+import { dispositionCompetitionSearchText, competitionDisplayName, disciplineDisplayName, listDisciplines, listGender, listGenderOptions, listSportAreas, type CompetitionMembership } from '../services/competitionPresentation';
 import type { OfficialQuotaUsage, OfficialQuotaOverview, UnallocatedSingleRoom } from '../services/fisRules';
 import { exceedsOfficialsLimit, evaluateAllQuotaGroups, evaluateCurrentQuotaUsage, evaluateQuotaUsageRow, matchesQuotaAllowanceContext, quotaAssignmentsFromPlanning, quotaRequiresAction, quotaUsageKey, quotaStatusLabel, uniqueQuotaContext, type PersonQuotaEvaluation } from '../services/quotaEvaluation';
 import type {
@@ -74,9 +77,11 @@ type FilterMode = 'synchronized' | 'queue';
 type RoomCategoryFilter = '' | 'ez' | 'dz';
 type AssignmentFilterCriteria = {
   search: string;
-  nation: string;
-  competition: string;
-  gender: string;
+  nation: string[];
+  competition: string[];
+  gender: string[];
+  sportArea: string[];
+  hotel: string[];
   roomCategory: RoomCategoryFilter;
   importReview: boolean;
 };
@@ -161,8 +166,13 @@ export function Assignments() {
   const [hotelSearch, setHotelSearch] = useState('');
   const [filterNation, setFilterNation] = useState('');
   const [filterDiscipline, setFilterDiscipline] = useState('');
-  const [filterCompetition, setFilterCompetition] = useState('');
+  const [filterCompetition, setFilterCompetition] = useState<string[]>([]);
+  const [dispatchNations, setDispatchNations] = useState<string[]>([]);
+  const [dispatchGenders, setDispatchGenders] = useState<string[]>([]);
+  const [dispatchSports, setDispatchSports] = useState<string[]>([]);
+  const [dispatchHotels, setDispatchHotels] = useState<string[]>([]);
   const [filterGender, setFilterGender] = useState('');
+  const quotaNation = view === 'quotas' ? filterNation : dispatchNations.length === 1 ? dispatchNations[0] : '';
   const quotaGender = view === 'quotas' ? filterGender : '';
   const quotaDiscipline = view === 'quotas' ? filterDiscipline : '';
   const [filterPersonType, setFilterPersonType] = useState<QueuePersonType>('');
@@ -236,7 +246,7 @@ export function Assignments() {
     let second = 0;
     const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => void loadQuotaUsage()); });
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
-  }, [planningLoaded, filterNation, quotaDiscipline, quotaGender, filterPersonType]);
+  }, [planningLoaded, quotaNation, quotaDiscipline, quotaGender, filterPersonType]);
   useEffect(()=>()=>{quotaRequest.current+=1;},[]);
 
   useEffect(() => {
@@ -368,7 +378,7 @@ export function Assignments() {
       const overview = await api.getOfficialQuotaOverview({
         includePeople:true,
         personType:filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':undefined,
-        nationCode: filterNation || undefined,
+        nationCode: quotaNation || undefined,
         discipline: quotaDiscipline || undefined,
         gender: quotaGender || undefined,
       });
@@ -457,16 +467,6 @@ export function Assignments() {
     [allUnitsCombined,planning?.athletePlanning]
   );
 
-  const competitionOptions = useMemo(() => {
-    const groups = new Set<string>();
-    for (const person of [...allUnitsCombined.flatMap(unit => unit.occupants), ...(quotaOverview.personStatuses ?? [])]) {
-      for (const membership of person.competitions ?? []) {
-        const label = dispositionCompetitionGroup(membership);
-        if (label) groups.add(label);
-      }
-    }
-    return [...groups].sort((a,b) => a.localeCompare(b,'de'));
-  }, [allUnitsCombined, quotaOverview.personStatuses]);
   const disciplineOptions = useMemo(() => {
     const values = new Set<string>();
     for (const unit of allUnitsCombined) {
@@ -504,12 +504,14 @@ export function Assignments() {
   // projection and is never passed to quota requests or quota calculations.
   const assignmentFilters = useMemo<AssignmentFilterCriteria>(() => ({
     search: queueSearch,
-    nation: filterNation,
+    nation: dispatchNations,
     competition: filterCompetition,
-    gender: filterGender,
+    gender: dispatchGenders,
+    sportArea: dispatchSports,
+    hotel: dispatchHotels,
     roomCategory: filterRoomCategory,
     importReview: filterImportReview,
-  }), [filterCompetition, filterGender, filterImportReview, filterNation, filterRoomCategory, queueSearch]);
+  }), [dispatchNations, dispatchGenders, dispatchSports, dispatchHotels, filterCompetition, filterImportReview, filterRoomCategory, queueSearch]);
 
   const filteredOpenItems = useMemo(() => openItems.flatMap(unit => {
     if (assignmentFilters.roomCategory && getUnitRoomCategory(unit) !== assignmentFilters.roomCategory) return [];
@@ -593,17 +595,17 @@ export function Assignments() {
 
   const activeHotel = filteredHotels.find((hotel) => hotel.hotelId === activeHotelId) ?? null;
 
-  const scopeParts = [filterNation, filterCompetition, filterGender, filterPersonType === 'athletes' ? 'Athleten' : filterPersonType && 'Officials',
+  const scopeParts = [...dispatchNations, ...filterCompetition, ...dispatchGenders, ...dispatchSports.map(value => listSportAreas.find(option => option.value === value)?.label), ...dispatchHotels, filterPersonType === 'athletes' ? 'Athleten' : filterPersonType && 'Officials',
     queueSearch.trim(), quotaDiscipline];
   const statusScope = scopeParts.some(Boolean) ? `Gefilterte Personen · ${scopeParts.filter(Boolean).join(' · ')}` : 'Eventgesamt · Personen';
   const filters=quotaOverview.personFilters;
   const personStatusReady=Boolean(quotaOverview.personSummary&&quotaOverview.personStatuses&&!quotaRefreshing&&!saving&&!bookingSync&&!personStatusError
-    &&filters?.nationCode===(filterNation||null)&&filters.discipline===(quotaDiscipline||null)&&filters.gender===(quotaGender||null)
+    &&filters?.nationCode===(quotaNation||null)&&filters.discipline===(quotaDiscipline||null)&&filters.gender===(quotaGender||null)
     &&filters.sportFamily===null&&filters.personType===(filterPersonType==='athletes'?'ATHLETE':filterPersonType==='officials'?'OFFICIAL':null));
   const personStatusMap=useMemo(()=>new Map((quotaOverview.personStatuses??[]).map(person=>[person.personId,person])),[quotaOverview.personStatuses]);
   const filteredPeople = useMemo(() => [...personStatusMap.values()].filter(person =>
     matchesPersonSelection(person, person.personalGender, assignmentFilters)), [personStatusMap, assignmentFilters]);
-  const hasLocalPersonFilter = Boolean(filterCompetition || filterGender || queueSearch.trim());
+  const hasLocalPersonFilter = Boolean(dispatchNations.length || filterCompetition.length || dispatchGenders.length || dispatchSports.length || dispatchHotels.length || queueSearch.trim());
   const summary = useMemo(() => hasLocalPersonFilter ? summarizeFilteredPeople(filteredPeople) : quotaOverview.personSummary,
     [hasLocalPersonFilter, filteredPeople, quotaOverview.personSummary]);
   const queueProgress = {
@@ -660,7 +662,7 @@ export function Assignments() {
   const selectedAssignedUnit = selectedBookingContext ? findAssignedUnitForBooking(selectedBookingContext.booking.bookingId, assignedUnits) : null;
 
   const showDisposition=(ids:string[],interval?:import('../types').AccommodationInterval)=>{
-    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterCompetition('');setFilterGender('');setFilterPersonType('');
+    setSelected(null);setView('dispatch');setQueueSearch('');setFilterNation('');setFilterDiscipline('');setFilterCompetition([]);setDispatchNations([]);setDispatchGenders([]);setDispatchSports([]);setDispatchHotels([]);setFilterGender('');setFilterPersonType('');
     setFilterStatus('pending');setFilterRoomCategory('');setFilterImportReview(false);setReveal({ids,interval});
   };
   useEffect(()=>{
@@ -969,14 +971,19 @@ export function Assignments() {
               regularUnits={regularQueueUnits}
               demandUnits={filteredOpenItems}
               shareRequests={shareRequests}
-              filterNation={filterNation}
-              onFilterNation={setFilterNation}
+              filterNation={dispatchNations}
+              onFilterNation={setDispatchNations}
+              filterSportArea={dispatchSports}
+              onFilterSportArea={setDispatchSports}
+              filterHotel={dispatchHotels}
+              onFilterHotel={setDispatchHotels}
+              hotelOptions={[...new Set(allHotels.map(hotel => hotel.hotelName))].sort((a,b) => a.localeCompare(b,'de'))}
               filterCompetition={filterCompetition}
               onFilterCompetition={setFilterCompetition}
               filterPersonType={filterPersonType}
               onFilterPersonType={setFilterPersonType}
-              filterGender={filterGender}
-              onFilterGender={setFilterGender}
+              filterGender={dispatchGenders}
+              onFilterGender={setDispatchGenders}
               filterStatus={filterStatus}
               onFilterStatus={setFilterStatus}
               filterRoomCategory={filterRoomCategory}
@@ -987,8 +994,6 @@ export function Assignments() {
               search={queueSearch}
               onSearch={setQueueSearch}
               nationOptions={nationOptions}
-              competitionOptions={competitionOptions}
-              genderOptions={genderOptions}
               draggingUnitId={focusedNeed?.unitId || null}
               draggingAthleteIds={dragging?.athleteIds || []}
               canEditAssignments={permissions.canManageAssignments}
@@ -1390,6 +1395,7 @@ function QueueSidebar({
   shareRequests,
   filterNation,
   onFilterNation,
+  filterSportArea, onFilterSportArea, filterHotel, onFilterHotel, hotelOptions,
   filterCompetition,
   onFilterCompetition,
   filterPersonType,
@@ -1406,8 +1412,6 @@ function QueueSidebar({
   search,
   onSearch,
   nationOptions,
-  competitionOptions,
-  genderOptions,
   draggingUnitId,
   draggingAthleteIds,
   canEditAssignments,
@@ -1429,14 +1433,19 @@ function QueueSidebar({
   regularUnits: DispositionItem[];
   demandUnits: DispositionItem[];
   shareRequests: Array<{ unit: DispositionItem; compatible: boolean; mixed: boolean }>;
-  filterNation: string;
-  onFilterNation: (value: string) => void;
-  filterCompetition: string;
-  onFilterCompetition: (value: string) => void;
+  filterNation: string[];
+  onFilterNation: (value: string[]) => void;
+  filterCompetition: string[];
+  onFilterCompetition: (value: string[]) => void;
+  filterSportArea: string[];
+  onFilterSportArea: (value: string[]) => void;
+  filterHotel: string[];
+  onFilterHotel: (value: string[]) => void;
+  hotelOptions: string[];
   filterPersonType: QueuePersonType;
   onFilterPersonType: (value: QueuePersonType) => void;
-  filterGender: string;
-  onFilterGender: (value: string) => void;
+  filterGender: string[];
+  onFilterGender: (value: string[]) => void;
   filterStatus: QueueStatus;
   onFilterStatus: (value: QueueStatus) => void;
   filterRoomCategory: RoomCategoryFilter;
@@ -1447,8 +1456,6 @@ function QueueSidebar({
   search: string;
   onSearch: (value: string) => void;
   nationOptions: string[];
-  competitionOptions: string[];
-  genderOptions: string[];
   draggingUnitId: string | null;
   draggingAthleteIds: string[];
   canEditAssignments: boolean;
@@ -1462,7 +1469,7 @@ function QueueSidebar({
   const pageSize = 50;
   const scrollArea = useRef<HTMLDivElement>(null);
   const more = useRef<HTMLButtonElement>(null);
-  const filterKey = JSON.stringify([search, filterNation, filterCompetition, filterGender,
+  const filterKey = JSON.stringify([search, filterNation, filterCompetition, filterGender, filterSportArea, filterHotel,
     filterPersonType, filterStatus, filterRoomCategory, filterImportReview]);
   const [renderedCards, setRenderedCards] = useState({key: filterKey, count: pageSize});
   const cards = useMemo(() => [...shareRequests.map(({unit}) => unit), ...regularUnits],
@@ -1505,13 +1512,15 @@ function QueueSidebar({
           </div>
         </div>
 
-        {filterMode==='synchronized' && <QueueDemandSummary units={demandUnits} context={[filterNation,filterCompetition,filterGender,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
+        {filterMode==='synchronized' && <QueueDemandSummary units={demandUnits} context={[...filterNation,...filterCompetition,...filterGender,...filterSportArea.map(value=>listSportAreas.find(option=>option.value===value)?.label ?? value),...filterHotel,filterPersonType==='athletes' ? 'Athleten' : filterPersonType==='officials' ? 'Officials' : '',search].filter(Boolean).join(' · ')}/>}
         <SearchInput value={search} onChange={onSearch} placeholder="Athleten suchen..." />
 
-        <div className="mt-3 grid grid-cols-3 gap-1.5">
-          <DarkSelect value={filterNation} onChange={onFilterNation} options={nationOptions} placeholder="Alle Nationen" />
-          <DarkSelect value={filterCompetition} onChange={onFilterCompetition} options={competitionOptions} placeholder="Alle Bewerbe" label="Bewerb" />
-          <DarkSelect value={filterGender} onChange={onFilterGender} options={genderOptions} placeholder="Alle Gender" labelMap={{ M: 'Männlich', F: 'Weiblich' }} />
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <SelectFilter label="Nation" value={filterNation} onChange={onFilterNation} values={nationOptions}/>
+          <SelectFilter label="Disziplin" value={filterCompetition} onChange={onFilterCompetition} values={listDisciplines}/>
+          <SelectFilter label="Geschlecht" value={filterGender} onChange={onFilterGender} values={listGenderOptions}/>
+          <SelectFilter label="Sportbereich" resetLabel="Alle Sportbereiche" value={filterSportArea} onChange={onFilterSportArea} values={listSportAreas}/>
+          <SelectFilter label="Hotel" value={filterHotel} onChange={onFilterHotel} values={hotelOptions}/>
         </div>
 
         <div className="mt-3">
@@ -2367,7 +2376,7 @@ function AthletesPanel({
                 <td className="px-3 py-2.5 text-xs font-semibold text-[var(--ops-assignment-text-body)]">{athlete.firstname} {athlete.lastname}</td>
                 <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{athlete.nationCode}</td>
                 <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{competitionDisplayName(athlete.discipline) || '—'}</td>
-                <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{normalizeGender(athlete.gender) || '—'}</td>
+                <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{listGender(athlete.gender)}</td>
                 <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{athlete.arrivalDate || '—'}</td>
                 <td className="px-3 py-2.5 text-xs text-[var(--ops-assignment-text-muted)]">{athlete.departureDate || '—'}</td>
                 <td className="px-3 py-2.5 text-xs">
@@ -3255,11 +3264,14 @@ function getUnitRoomCategory(unit: RoomBookingUnit): RoomCategoryFilter {
 }
 
 function matchesPersonSelection(person: {
-  nationCode: string; name: string; competitions?: Array<{id: string; name: string; displayName?: string}>;
+  nationCode: string; name: string; competitions?: CompetitionMembership[];
+  accommodationCoverage?: AccommodationCoverage; accommodation?: AccommodationCoverage;
 }, gender: string | null | undefined, filters: AssignmentFilterCriteria) {
-  if (filters.nation && person.nationCode !== filters.nation) return false;
-  if (!matchesDisciplineAndGender({gender}, '', filters.gender)) return false;
-  if (filters.competition && !person.competitions?.some(item => dispositionCompetitionGroup(item) === filters.competition)) return false;
+  if (filters.nation.length && !filters.nation.includes(person.nationCode)) return false;
+  if (filters.gender.length && !filters.gender.includes(listGender(gender))) return false;
+  if (filters.hotel.length && !(person.accommodationCoverage ?? person.accommodation)?.segments
+    .some(segment => segment.hotelName && filters.hotel.includes(segment.hotelName))) return false;
+  if (!matchesCompetitionSelection(person, filters.competition, filters.sportArea)) return false;
   const query = filters.search.trim().toLowerCase();
   return !query || `${person.name} ${person.nationCode} ${dispositionCompetitionSearchText(person.competitions)}`
     .toLowerCase().includes(query);

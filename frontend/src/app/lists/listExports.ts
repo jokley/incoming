@@ -1,8 +1,9 @@
+import { listGenderOptions } from '../services/competitionPresentation.ts';
 import { formatListDates, segmentListRows, type ContingentRow, type HotelContactRow, type ListKind, type ListRow } from './listEngine.ts';
 
 export const personExportColumns: Array<[keyof ListRow, string]> = [
   ['hotel', 'Hotel'], ['room', 'Zimmer'], ['roomType', 'Zimmerart'], ['name', 'Name'],
-  ['nation', 'Nation'], ['discipline', 'Disziplin / Event'], ['role', 'Funktion'],
+  ['nation', 'Nation'], ['gender', 'Geschlecht'], ['sportArea', 'Sportbereich'], ['discipline', 'Disziplin / Event'], ['competitionNames', 'FIS-Originaldisziplinen'], ['role', 'Funktion'],
   ['stayWindow','Zusatznächte'], ['hotelStayNote','Hotelhinweis Zusatznächte'], ['eventPeriod','Eventzeitraum'], ['allowedStay','Zulässiger Aufenthalt'], ['assessedStay','Bewerteter Aufenthalt'], ['arrival', 'Anreise'], ['departure', 'Abreise'], ['firstMeal', 'First Meal'],
   ['lastMeal', 'Last Meal'], ['specialMeal', 'Special Meal'], ['lateCheckout', 'Late Checkout'],
   ['accommodationStatus', 'Unterkunftsstatus'], ['singleRoomSpecialStatus', 'EZ-Sonderstatus'], ['fisAccommodationDeviation', 'Abweichung FIS'], ['surcharge', 'Mehrpreis'],
@@ -71,7 +72,7 @@ export const contingentExportColumns: Array<[keyof ContingentRow, string]> = [
   ];
 
 export const defaultPersonExportKeys: Array<keyof ListRow> = [
-  'hotel', 'room', 'roomType', 'name', 'nation', 'discipline', 'role', 'arrival',
+  'hotel', 'room', 'roomType', 'name', 'nation', 'gender', 'sportArea', 'discipline', 'role', 'arrival',
   'departure', 'roommate', 'hotelStayNote', 'accommodationStatus',
 ];
 
@@ -98,6 +99,8 @@ function exportWorkbook<Row extends object>(
 export function exportExcel(rows: ListRow[], kind: ListKind, selected?: readonly string[]) {
   const columns = personExportColumns.filter(([key]) => !selected || selected.includes(key));
   exportWorkbook(segmentListRows(rows), columns, 'Aufenthalte', `listen-${kind}.xlsx`, (row, key) => {
+    if (key === 'gender') return listGenderOptions.find(option => option.value === row.gender && row.gender !== '–')?.label ?? '–';
+    if (key === 'discipline') return row.compactDiscipline || row.discipline;
     if (key === 'quotaEvaluation') return row.quotaEvaluation === '—' ? '—' : row.quotaEvaluation === 'EZ' ? 'Ja' : 'Nein';
     if (key === 'arrival' || key === 'departure' || key === 'eventPeriod' || key === 'allowedStay' || key === 'assessedStay') {
       return formatListDates(String(row[key] ?? ''));
