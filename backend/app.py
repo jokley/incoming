@@ -1813,14 +1813,23 @@ def _validate_booking_payload(data, existing_booking=None, person_booking_exclus
             if selected is None:
                 return None, None, _booking_error('APARTMENT_SLOT_REQUIRED', 'Bitte ein konkretes Apartmentkontingent und einen Schlafraum wählen.')
             from apartment_occupancy import evaluate, exception_evidence
+            unequal_join = (join_period is not None
+                            and (existing_booking.check_in_date, existing_booking.check_out_date)
+                            != (check_in_date, check_out_date))
+            slot_bookings = [*other_bookings, existing_booking] if unequal_join else other_bookings
             slots = (legacy_apartment_slots if legacy_apartment_slots is not None else
-                     _build_virtual_slots(hotel, room_type, inventories, other_bookings))
+                     _build_virtual_slots(hotel, room_type, inventories, slot_bookings))
             same_apartment = next(([row for row in slot['bookings']
                                     if not existing_booking or row.id != existing_booking.id]
                 for slot in slots if slot['roomNumber'] == data.get('roomNumber')
                 and slot['inventoryId'] == str(selected.id)), [])
-            hard_failure, rules = evaluate(layout, room_type.max_persons, bedroom, len(unique_athlete_ids),
-                                           same_apartment, check_in_date, check_out_date)
+            occupant_count = len(unique_athlete_ids)
+            if unequal_join:
+                # The existing occupants have their own stay. Count them for the
+                # shared bedroom without validating them against the newcomer's dates.
+                occupant_count += len(existing_booking.occupants)
+            hard_failure, rules = evaluate(layout, room_type.max_persons, bedroom, occupant_count,
+                                           same_apartment, room_start, room_end)
             if hard_failure:
                 return None, None, _booking_error('APARTMENT_PHYSICAL_LIMIT', hard_failure)
             reason = data.get('apartmentExceptionReason')
