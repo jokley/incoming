@@ -27,3 +27,9 @@ def test_mismatched_volume_and_control_secret_fail_without_showing_values():
     errors=validate(value)
     assert len(errors)==2
     assert 'do-not-print' not in str(errors)
+
+
+def test_backend_source_mount_cannot_shadow_the_image():
+    value = config()
+    value['services']['backend']['volumes'].append({'type': 'bind', 'source': './backend', 'target': '/app'})
+    assert validate(value) == ['Backend-Volume unter /app entfernen. Der Anwendungscode muss aus dem Image kommen.']
