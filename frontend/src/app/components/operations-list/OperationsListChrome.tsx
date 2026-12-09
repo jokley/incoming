@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { FileSpreadsheet, Search } from 'lucide-react';
 import { ContentCard, OpsButton, Toolbar } from '../../design-system';
 
-import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog';
 
 export type SummaryMetric = { id: string; label: string; value: string | number | null | undefined; emphasis?: boolean };
 
@@ -46,14 +46,14 @@ export function OverviewToolbar({
       </select>
     </label>
     {filters}
-    <Popover open={exportOpen} onOpenChange={setExportOpen}>
-      <PopoverTrigger asChild>
+    <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+      <DialogTrigger asChild>
         <OpsButton type="button" className="ml-auto h-8 px-3 text-[10px]" disabled={exportDisabled}>
           <FileSpreadsheet className="mr-1.5 inline" size={13}/>Excel
         </OpsButton>
-      </PopoverTrigger>
-      <PopoverContent align="end" aria-label="Excel-Export" className="w-80 space-y-3">
-        <h3 className="text-sm font-bold">Exportspalten auswählen</h3>
+      </DialogTrigger>
+      <DialogContent aria-describedby={undefined} className="sm:max-w-sm">
+        <DialogTitle>Exportspalten auswählen</DialogTitle>
         <div className="flex gap-2">
           <OpsButton type="button" onClick={() => setSelected(exportColumns.map(([key]) => key))}>Alle</OpsButton>
           <OpsButton type="button" onClick={() => setSelected([])}>Keine</OpsButton>
@@ -68,8 +68,8 @@ export function OverviewToolbar({
         </div>
         <OpsButton type="button" disabled={!selected.length || exportDisabled}
           onClick={() => { onExport(selected); setExportOpen(false); }}>Excel herunterladen</OpsButton>
-      </PopoverContent>
-    </Popover>
+      </DialogContent>
+    </Dialog>
   </Toolbar></ContentCard>;
 }
 
