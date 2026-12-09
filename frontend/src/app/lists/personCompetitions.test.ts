@@ -43,10 +43,10 @@ test('segment order is independent of API order, including date and hotel ties',
  assert.deepEqual(createListRows([guest],[...input].reverse())[0].segments,createListRows([guest],input)[0].segments);
 });
 
-test('hotel and text filters find later segments and retain the complete person timeline',()=>{
+test('hotel filters scope stays while general text searches retain the person timeline',()=>{
  const rows=createListRows([guest],[booking('a','Hotel A','2027-03-10',false),booking('b','Hotel B','2027-03-15',true)]);
  const filters:ListFilters={search:'',athleteRemark:'',internalNote:'',selection:'',discipline:'',nation:'',role:'',hotel:'Hotel B',status:'',hint:'',movement:'',period:'',assignedOnly:false};
- assert.equal(filterListRows(rows,'none',filters)[0].segments.length,2);
+ assert.equal(filterListRows(rows,'none',filters)[0].segments.length,1);
  assert.deepEqual(filterListRows(rows,'hotels',filters).map(row=>row.bookingId),['b']);
  assert.equal(filterListRows(rows,'none',{...filters,hotel:'',search:'Hotel B'})[0].segments.length,2);
  assert.equal(filterListRows(rows,'none',{...filters,hotel:'',hint:'single-room'}).length,1);
@@ -56,7 +56,7 @@ test('hotel and text filters find later segments and retain the complete person 
  assert.deepEqual(filterListRows(current,'hotels',{...filters,hotel:'',movement:'arrival',period:'today'}).map(row=>row.bookingId),['b']);
 });
 
-test('Excel retains all segment values in one person row or separate hotel rows',async()=>{
+test('Excel keeps hotel, room and dates together in one row per stay',async()=>{
  const rows=createListRows([{...guest,hasFisAccommodationDeviation:true,fisAccommodationDeviationReasons:['Zimmertyp','Zimmerpartner']}],[booking('b','Hotel B','2027-03-15',false),booking('a','Hotel A','2027-03-10',true)]);
  const originalDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
  const originalCreate=URL.createObjectURL;
@@ -70,11 +70,15 @@ test('Excel retains all segment values in one person row or separate hotel rows'
   const personXml=await blob!.text();
   const deviation = 'Zimmertyp, Zimmerpartner';
   assert.match(personXml,/Abweichung FIS/);
-  assert.equal(personXml.split(deviation).length-1, 1);
-  assert.match(personXml,/Hotel A\nHotel B/);assert.match(personXml,/2027-03-10\n2027-03-15/);
-  assert.match(personXml,/DZ a\nDZ b/);assert.match(personXml,/DZ\nDZ/);
-  assert.match(personXml,/2027-03-20\n2027-03-20/);assert.match(personXml,/Ja\nNein/);
-  assert.equal((personXml.match(/<row r=/g)||[]).length,2);
+  assert.equal(personXml.split(deviation).length-1, 2);
+  assert.doesNotMatch(personXml,/Hotel A\nHotel B/);
+  const stays = [...personXml.matchAll(/<row r="[23]">.*?<\/row>/gs)].map(match=>match[0]);
+  assert.match(stays[0], /Hotel A.*DZ01.*10\.03\.2027.*20\.03\.2027.*>Ja</);
+  assert.match(stays[1], /Hotel B.*DZ01.*15\.03\.2027.*20\.03\.2027.*>Nein</);
+  exportExcel(rows, 'nations', ['hotel', 'arrival']);
+  const selected = await blob!.text();
+  assert.match(selected, />Hotel<.*>Anreise</);
+  assert.doesNotMatch(selected, />Zimmer<|>Abreise<|>Abweichung FIS</);
   exportExcel(rows,'hotels');
   const hotelXml=await blob!.text();
   assert.equal((hotelXml.match(/<row r=/g)||[]).length,3);
@@ -95,7 +99,26 @@ test('Excel contains separate special-rate and approved-extra surcharge columns 
  try{
   Object.defineProperty(globalThis,'document',{configurable:true,value:{createElement:()=>({click(){}})}});URL.createObjectURL=(value)=>{blob=value as Blob;return 'blob:test';};globalThis.setTimeout=(()=>0) as unknown as typeof setTimeout;
   exportExcel(rows,'nations');const xml=await blob!.text();
-  assert.match(xml,/Sondertarif/);assert.match(xml,/Genehmigtes zusätzliches EZ/);assert.match(xml,/Nein\nJa/);assert.match(xml,/<c r="AA1"/);
+  assert.match(xml,/Sondertarif/);assert.match(xml,/Genehmigtes zusätzliches EZ/);assert.match(xml,/>Nein<.*>Ja</s);assert.match(xml,/<c r="AA1"/);
   exportExcel(rows,'hotels');const hotelXml=await blob!.text();assert.match(hotelXml,/Genehmigtes zusätzliches EZ/);assert.match(hotelXml,/Hotel A/);assert.match(hotelXml,/Hotel B/);
  }finally{if(originalDocument)Object.defineProperty(globalThis,'document',originalDocument);else Reflect.deleteProperty(globalThis,'document');URL.createObjectURL=originalCreate;globalThis.setTimeout=originalTimeout;}
+});
+
+
+test('room labels stay equal across adjacent bookings and unique across inventory slots', () => {
+ const bookings = [
+  {...booking('a','Hotel A','2027-03-04',false),roomNumber:'Kcf-7',checkOutDate:'2027-03-06'},
+  {...booking('b','Hotel A','2027-03-06',false),roomNumber:'Kcf-7'},
+  {...booking('c','Hotel A','2027-03-09',false),roomNumber:'Kcf-9'},
+ ];
+ assert.deepEqual(createListRows([guest], bookings)[0].segments.map(row=>row.room), ['DZ01','DZ01','DZ02']);
+});
+
+test('multiple choices match within each filter and combine across filters', () => {
+ const rows = createListRows([guest], [booking('a','Hotel A','2027-03-10',false), booking('b','Hotel B','2027-03-15',true)]);
+ const filters: ListFilters = {search:'',athleteRemark:'',internalNote:'',selection:'',discipline:'',
+  nation:['AUT','GER'],role:'',hotel:['Hotel A','Hotel B'],status:'',hint:'',movement:'',period:'',assignedOnly:false};
+ assert.deepEqual(filterListRows(rows,'nations',filters).map(row=>row.bookingId), ['a','b']);
+ assert.deepEqual(filterListRows(rows,'nations',{...filters,hint:['single-room','import']}).map(row=>row.bookingId), ['b']);
+ assert.deepEqual(filterListRows(rows,'nations',{...filters,nation:['GER','FRA']}), []);
 });

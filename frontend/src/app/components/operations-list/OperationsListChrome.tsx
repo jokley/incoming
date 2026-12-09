@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { FileSpreadsheet, Search } from 'lucide-react';
 import { ContentCard, OpsButton, Toolbar } from '../../design-system';
+
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog';
 
 export type SummaryMetric = { id: string; label: string; value: string | number | null | undefined; emphasis?: boolean };
 
@@ -17,7 +19,7 @@ export function OverviewSummaryHeader({ metrics, hidden = false }: { metrics: Su
 
 export function OverviewToolbar({
   search, onSearchChange, searchPlaceholder, grouping, onGroupingChange, groupingOptions,
-  filters, onExport, exportDisabled = false,
+  filters, onExport, exportColumns, defaultExportKeys, exportDisabled = false,
 }: {
   search: string;
   onSearchChange: (value: string) => void;
@@ -26,9 +28,13 @@ export function OverviewToolbar({
   onGroupingChange: (value: string) => void;
   groupingOptions: Array<{ value: string; label: string }>;
   filters?: ReactNode;
-  onExport: () => void;
+  onExport: (columns: string[]) => void;
+  exportColumns: Array<[string, string]>;
+  defaultExportKeys?: string[];
   exportDisabled?: boolean;
 }) {
+  const [exportOpen, setExportOpen] = useState(false);
+  const [selected, setSelected] = useState(() => defaultExportKeys ?? exportColumns.map(([key]) => key));
   return <ContentCard className="p-2.5" elevation="none"><Toolbar className="min-h-9 border-0 bg-transparent p-0 shadow-none">
     <label className="flex h-8 min-w-0 basis-full items-center gap-2 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-2.5 sm:min-w-[18rem] sm:flex-1 sm:basis-72">
       <Search aria-hidden="true" size={15}/><input aria-label="Liste durchsuchen" className="w-full bg-transparent text-xs outline-none" placeholder={searchPlaceholder} value={search} onChange={event => onSearchChange(event.target.value)}/>
@@ -40,7 +46,30 @@ export function OverviewToolbar({
       </select>
     </label>
     {filters}
-    <OpsButton className="ml-auto h-8 px-3 text-[10px]" onClick={onExport} disabled={exportDisabled}><FileSpreadsheet className="mr-1.5 inline" size={13}/>Excel</OpsButton>
+    <Dialog open={exportOpen} onOpenChange={setExportOpen}>
+      <DialogTrigger asChild>
+        <OpsButton type="button" className="ml-auto h-8 px-3 text-[10px]" disabled={exportDisabled}>
+          <FileSpreadsheet className="mr-1.5 inline" size={13}/>Excel
+        </OpsButton>
+      </DialogTrigger>
+      <DialogContent aria-describedby={undefined} className="sm:max-w-sm">
+        <DialogTitle>Exportspalten auswählen</DialogTitle>
+        <div className="flex gap-2">
+          <OpsButton type="button" onClick={() => setSelected(exportColumns.map(([key]) => key))}>Alle</OpsButton>
+          <OpsButton type="button" onClick={() => setSelected([])}>Keine</OpsButton>
+        </div>
+        <div className="max-h-64 space-y-1 overflow-y-auto">
+          {exportColumns.map(([key, label]) => <label key={key} className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={selected.includes(key)} onChange={event => {
+              const checked = event.target.checked;
+              setSelected(current => checked ? [...current, key] : current.filter(value => value !== key));
+            }}/>{label}
+          </label>)}
+        </div>
+        <OpsButton type="button" disabled={!selected.length || exportDisabled}
+          onClick={() => { onExport(selected); setExportOpen(false); }}>Excel herunterladen</OpsButton>
+      </DialogContent>
+    </Dialog>
   </Toolbar></ContentCard>;
 }
 
