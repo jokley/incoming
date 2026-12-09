@@ -70,17 +70,10 @@ frontend/                React-/TypeScript-Frontend und Node/pnpm-Konfiguration
 
 ### PROD und TEST
 
-PROD verwendet unverändert `incoming.env` und `docker-compose.yml`:
-
-```sh
-docker compose --env-file incoming.env -f docker-compose.yml up -d
-```
-
-TEST verwendet die gemeinsame Basis plus strukturelles Override:
-
-```sh
-docker compose -p incoming-test --env-file incoming.test.env -f docker-compose.yml -f docker-compose.test.yml up -d
-```
+PROD nutzt `incoming.env` und `docker-compose.yml`. TEST nutzt
+`incoming.test.env` und zusätzlich `docker-compose.test.yml`. Die fertigen Images
+und der manuelle Start sind in der [Deployment-Anleitung](docs/DEPLOYMENT.md)
+beschrieben.
 
 Vorlage: `incoming.test.env.example`. Echte Env-Dateien nicht einchecken.
 LOCAL/DEV im CodeServer verwendet dieselbe `incoming.test.env`, TEST-Datenbank

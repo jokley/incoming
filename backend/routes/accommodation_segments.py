@@ -142,7 +142,7 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
             return jsonify(result)
         # A shared edit creates a separate room booking. Its old room still
         # consumes capacity for the other occupants, but is excluded for this person.
-        if target and target.bedroom_index is not None:
+        if target and target.bedroom_index is not None and not unequal_join:
             payload_data['athleteIds'].extend(str(o.athlete_id) for o in target.occupants)
         room_type = target.room_type if target else db.session.get(RoomType, int(payload_data['roomTypeId'])) if payload_data['roomTypeId'] else None
         if room_type and not existing and is_standard_multibed_room(room_type.max_persons, room_type.name, room_type.apartment_layout):
@@ -185,6 +185,8 @@ def _mutate_segment(person_id, booking_id=None, *, data_override=None, commit=Tr
                     if left < right:
                         segment = RoomBooking(event_id=target.event_id, hotel_id=target.hotel_id,
                             room_type_id=target.room_type_id, room_number=target.room_number,
+                            bedroom_index=target.bedroom_index,
+                            apartment_exception=target.apartment_exception if members is original_members else None,
                             check_in_date=left, check_out_date=right, counts_as_single=False,
                             created_by=target.created_by if members is original_members else None)
                         segment.occupants = [RoomBookingOccupant(athlete_id=identity, role=role) for identity, role in members]

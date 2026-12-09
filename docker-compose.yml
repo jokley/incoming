@@ -1,11 +1,10 @@
 services:
   backend:
-    build: ./backend
+    image: ghcr.io/jokley/incoming-backend:main-${INCOMING_IMAGE_VERSION:-unset}
     container_name: freestyle-wm-backend
     expose:
       - "5000"
     volumes:
-      - ./backend:/app
       - postgres-backups:/backups:ro
     env_file:
       - incoming.env
@@ -41,9 +40,7 @@ services:
       retries: 5
 
   backup:
-    build:
-      context: .
-      dockerfile: backup/Dockerfile
+    image: ghcr.io/jokley/incoming-backup:main-${INCOMING_IMAGE_VERSION:-unset}
     container_name: freestyle-wm-backup
     env_file:
       - incoming.env
@@ -65,11 +62,10 @@ services:
   # Manually invoked one-shot tool; never starts with the normal application.
   etl:
     profiles: ["etl"]
-    build: ./backend
+    image: ghcr.io/jokley/incoming-backend:main-${INCOMING_IMAGE_VERSION:-unset}
     env_file:
       - incoming.env
     volumes:
-      - ./backend:/app:ro
       # Override SQLITE_SNAPSHOT_PATH with the reviewed snapshot's absolute
       # host path. The fallback is a staging location, never the runtime DB.
       - ${SQLITE_SNAPSHOT_PATH:-./migration-snapshots/source.db}:/snapshot/source.db:ro
@@ -84,9 +80,7 @@ services:
     command: ["--help"]
 
   frontend:
-    build:
-      context: .
-      dockerfile: frontend/Dockerfile
+    image: ghcr.io/jokley/incoming-frontend:main-${INCOMING_IMAGE_VERSION:-unset}
     container_name: freestyle-wm-frontend
     expose:
       - "5173"

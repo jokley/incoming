@@ -21,7 +21,7 @@ test('NO_ROOM remains a person but is not open or assigned accommodation',()=>{
 test('NO_ROOM + SPECIAL retains metadata but surcharge is not applicable',()=>{
  const before=structuredClone(person),surcharge=accommodationSurcharge(person);
  assert.equal(surcharge.applicable,false);assert.deepEqual(surcharge.surchargeReasons,['SPECIAL_RATE']);
- const rows=createListRows([person],[]);assert.equal(rows.length,1);assert.equal(rows[0].room,'No room');assert.equal(rows[0].surcharge,'—');assert.equal(rows[0].singleRoomPending,false);
+ const rows=createListRows([person],[]);assert.equal(rows.length,1);assert.equal(rows[0].room,'Kein Zimmer benötigt');assert.equal(rows[0].surcharge,'—');assert.equal(rows[0].singleRoomPending,false);
  assert.deepEqual(person,before);assert.equal(person.single_room_status,'APPROVED_EXTRA');
 });
 test('overview and export distinguish NO_ROOM from open demand',()=>{

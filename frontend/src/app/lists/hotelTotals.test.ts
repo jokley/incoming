@@ -119,7 +119,7 @@ test('hotel and contingent XLSX exports retain period semantics without residual
         assert.equal(fields['Spitze belegte Zimmer'],'1');assert.equal(fields['Spitze Personen'],'1');
         assert.equal(fields['Spitze zusätzlich blockierte Betten'],'1');
       }else{
-        assert.equal(fields['Vereinbarte Zimmer'],'1');assert.equal(fields.Von,'2027-03-11');assert.equal(fields.Bis,'2027-03-23');
+        assert.equal(fields['Vereinbarte Zimmer'],'1');assert.equal(fields.Von,'11.03.2027');assert.equal(fields.Bis,'23.03.2027');
       }
     }
   } finally { globalThis.document=originalDocument; URL.createObjectURL=originalCreate; URL.revokeObjectURL=originalRevoke; }

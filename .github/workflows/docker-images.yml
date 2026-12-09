@@ -1,0 +1,102 @@
+name: Docker images
+
+on:
+  push:
+    branches: [dev, main]
+    paths: &build_paths
+      - '.github/workflows/docker-images.yml'
+      - '.dockerignore'
+      - 'backend/**'
+      - 'frontend/**'
+      - 'backup/**'
+      - 'public/**'
+      - 'nginx/**'
+      - 'docker-compose*.yml'
+  pull_request:
+    branches: [dev, main]
+    paths: *build_paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY_PATH: ghcr.io/jokley/incoming
+  IMAGE_VERSION: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+  IMAGE_TAG: ${{ github.event_name == 'pull_request' && 'pr-check' || format('{0}-{1}-{2}-{3}', github.ref_name, github.sha, github.run_id, github.run_attempt) }}
+
+jobs:
+  validate:
+    name: Validate Docker builds
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps: &build_steps
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Sign in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.REGISTRY_PATH }}-frontend:${{ env.IMAGE_TAG }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,scope=frontend,mode=max
+
+      - name: Build backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.REGISTRY_PATH }}-backend:${{ env.IMAGE_TAG }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,scope=backend,mode=max
+
+      - name: Build backup
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backup/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ env.REGISTRY_PATH }}-backup:${{ env.IMAGE_TAG }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=backup
+          cache-to: type=gha,scope=backup,mode=max
+
+      - name: Summarize the published release
+        if: github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          printf 'Compose version: `INCOMING_IMAGE_VERSION=%s`\n\n' "$IMAGE_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          printf -- '- `%s-{frontend,backend,backup}:%s`\n' "$REGISTRY_PATH" "$IMAGE_TAG" >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Build and publish Docker images
+    if: >-
+      github.repository == 'jokley/incoming' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps: *build_steps

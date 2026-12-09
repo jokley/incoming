@@ -20,6 +20,9 @@ def validate(config, structural_only=False):
     if len(b)!=1 or len(c)!=1 or b[0].get('source')!=c[0].get('source') or not b[0].get('read_only'):
         errors.append('Backend und Backup benötigen dasselbe lokale /backups-Volume, Backend read-only.')
     if (backend.get('depends_on') or {}).get('backup',{}).get('condition')!='service_healthy':errors.append('Backend muss auf den gesunden Backup-Koordinator warten.')
+    if any(v.get('target', '').rstrip('/') in ('', '/app') or v.get('target', '').startswith('/app/')
+           for v in backend.get('volumes', [])):
+        errors.append('Backend-Volume unter /app entfernen. Der Anwendungscode muss aus dem Image kommen.')
     if backend.get('entrypoint'):errors.append('Backend-Entrypoint-Override gegen den Restore-Startup-Guard prüfen und entfernen.')
     if not frontend.get('healthcheck'):errors.append('Frontend-Healthcheck fehlt.')
     return errors
