@@ -7,6 +7,22 @@ import type {AddressInfo} from 'node:net';
 import {chromium} from 'playwright';
 import {createServer} from 'vite';
 
+function operationalFilter(page: import('playwright').Page, label: string) {
+  const button = page.getByRole('button',{name:`${label} filtern`,exact:true});
+  const dialog = page.getByRole('dialog',{name:`${label} filtern`,exact:true});
+  return {waitFor: (options?: {timeout?: number}) => button.waitFor(options), async selectOption(value: string) {
+    await button.click();
+    await dialog.getByRole('button',{name:'Auswahl zurücksetzen'}).click();
+    if (value) await dialog.getByRole('checkbox',{name:value,exact:true}).check();
+    await page.keyboard.press('Escape');
+  }, async options() {
+    await button.click();
+    const options = await dialog.locator('label').allTextContents();
+    await page.keyboard.press('Escape');
+    return options;
+  }};
+}
+
 test('person overview drills into assigned people, refreshes after persistence, and rejects stale or failed evaluations', t => checkDisposition(t));
 test('confirmed booking updates before quota refresh and survives read failure', t => checkDisposition(t, true));
 
@@ -151,7 +167,7 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  await summary.getByRole('button',{name:'Vollständig 3 / 6',exact:true}).waitFor({timeout:30000});
  // Race: an older filtered response must not overwrite a newer evaluation.
  assert.equal(await summary.locator('select, input').count(),0);
- const nationFilter=page.locator('aside select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ const nationFilter=operationalFilter(page,'Nation');
  delayNation=true;nationGate=new Promise<void>(resolve=>{releaseNation=resolve;});
  const oldFilterRequest=page.waitForRequest(r=>r.url().includes('nationCode=AUT'));
  await nationFilter.selectOption('AUT');
@@ -213,7 +229,7 @@ async function checkDisposition(t: import('node:test').TestContext, bookingSyncO
  assert.equal(await cards.count(),3);
  assert.ok((await cards.all()).length>0);
  for(const card of await cards.all())assert.equal(await card.getAttribute('draggable'),'false');
- const nation=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Nationen'})}).first();
+ const nation=operationalFilter(page,'Nation');
  await nation.selectOption('AUT');
  assert.equal(await cards.count(),2);
  await statusFilters.getByRole('button',{name:'Alle',exact:true}).click();
@@ -513,12 +529,12 @@ test('provisional real people remain draggable and blocked selections preserve r
  Object.assign(people.at(-2), {competitions:[moguls]});
  Object.assign(people.at(-3), {competitions:[halfpipe,bigAir,slopestyle]});
  await page.reload();
- const competitionFilter=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Bewerbe'})});
+ const competitionFilter=operationalFilter(page,'Disziplin');
  await competitionFilter.waitFor({timeout:20000});
  assert.equal(await cards.count(),50);
  const lateCard=page.getByRole('group',{name:/^Extra 54 ·/});
  assert.equal(await lateCard.count(),0);
- assert.deepEqual(await competitionFilter.locator('option').allTextContents(),['Alle Bewerbe','Aerials','Big Air','Halfpipe','Moguls','Slopestyle']);
+ assert.deepEqual(await competitionFilter.options(),['Aerials','Big Air','Halfpipe','Moguls','Parallel','Ski Cross','Slopestyle','Snowboard Cross']);
  await competitionFilter.selectOption('Aerials');
  await lateCard.getByText(/Aerials$/).waitFor();
  const official=page.getByRole('group',{name:/^Real7 Athlete ·/});
@@ -549,10 +565,10 @@ test('provisional real people remain draggable and blocked selections preserve r
  await search.fill('');
  await competitionFilter.selectOption('Moguls');
  await work.getByText('2 Personen',{exact:true}).waitFor();
- const gender=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Gender'})});
- const nation=page.locator('select').filter({has:page.locator('option',{hasText:'Alle Nationen'})});
+ const gender=operationalFilter(page,'Geschlecht');
+ const nation=operationalFilter(page,'Nation');
  await nation.selectOption('FIN');
- await gender.selectOption('M');
+ await gender.selectOption('Männlich');
  await work.getByText('1 Person',{exact:true}).waitFor();
  await official.waitFor();
  await page.getByLabel('Synchron',{exact:true}).check();
@@ -569,7 +585,7 @@ test('provisional real people remain draggable and blocked selections preserve r
  const older=page.waitForRequest(req=>req.url().endsWith('/assignments/availability') && req.postDataJSON().needs[0]?.athleteIds.includes('8'));
  await search.fill('');
  await older;
- await gender.selectOption('F');
+ await gender.selectOption('Weiblich');
  await page.getByText('Kein Hotel nimmt nachweislich den gesamten Bedarf auf.',{exact:true}).waitFor();
  assert.deepEqual(availabilityRequests.at(-1),['153']);
  const oldResponse=page.waitForResponse(resp=>resp.url().endsWith('/assignments/availability') && resp.request().postDataJSON().needs[0]?.athleteIds.includes('8'));

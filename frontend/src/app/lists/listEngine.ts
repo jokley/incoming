@@ -1,3 +1,4 @@
+import { matchesCompetitionSelection } from '../services/athleteCompetitionFilters.ts';
 import { requiresAccommodation } from '../services/accommodationRequirement.ts';
 import { bookingInventoryId, buildHotelRiskRows, inventoryRoomCategory } from '../services/planningCalculations.ts';
 import {stayWindowDeviationText,stayWindowHotelNote} from '../services/stayWindow.ts';
@@ -7,7 +8,7 @@ import type { Athlete, Hotel, RoomBooking } from '../types';
 import type { OfficialQuotaUsage } from '../services/fisRules';
 import { isEvaluatedAsSingle, singleRoomSpecialStatusLabel } from '../services/quotaEvaluation.ts';
 import { athleteWorkCategory, type WorkCategory } from '../services/workflowStatus.ts';
-import { competitionBaseNames, competitionDisplayList, competitionSummary, competitionMembershipList, previewEventGroupLabel } from '../services/competitionPresentation.ts';
+import { competitionBaseNames, dispositionCompetitionGroup, listGender, listSportAreas, membershipSportArea, competitionDisplayList, competitionMembershipList, previewEventGroupLabel } from '../services/competitionPresentation.ts';
 
 export type ListKind = 'none' | 'hotels' | 'nations' | 'disciplines' | 'roles' | 'contingents';
 
@@ -25,6 +26,10 @@ export interface ListRow {
   roomNote?: string;
   name: string;
   nation: string;
+  gender: string;
+  sportArea: string;
+  competitions?: Athlete['competitions'];
+  compactDiscipline?: string;
   discipline: string;
   eventGroups?: string;
   competitionNames?: string;
@@ -71,6 +76,8 @@ export interface ListFilters {
   internalNote: string;
   selection: string;
   discipline: FilterSelection;
+  gender?: FilterSelection;
+  sportArea?: FilterSelection;
   nation: FilterSelection;
   role: FilterSelection;
   hotel: FilterSelection;
@@ -252,6 +259,7 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       };
     });
     const firstSegment = segments[0];
+    const compactDisciplines = [...new Set(athlete.competitions?.map(dispositionCompetitionGroup).filter(Boolean))];
     const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') =>
       accommodationSurchargeLabel(athlete, surchargeEvidence.get(athlete.id), reason);
     const assessment=segments.length===1?personAssignments[0].booking.occupants.find(o=>o.athlete.id===athlete.id)?.athlete.stayWindow??athlete.stayWindow:athlete.stayWindow;
@@ -268,10 +276,15 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       roomType: firstSegment?.roomType || value(athlete.roomType),
       name: `${athlete.lastname}, ${athlete.firstname}`,
       nation: value(athlete.nationCode),
+      gender: listGender(athlete.gender),
+      competitions: athlete.competitions,
+      sportArea: listSportAreas.filter(option => athlete.competitions?.some(item =>
+        membershipSportArea(item) === option.value)).map(option => option.label).join(' · ') || '–',
+      compactDiscipline: compactDisciplines.join(' · '),
       discipline: value(competitionDisplayList(athlete.disciplines, athlete.discipline)),
       eventGroups: previewEventGroupLabel(athlete.quotaDisciplines),
       competitionNames: competitionMembershipList(athlete.competitions),
-      competitionLabel: competitionSummary(athlete.competitions),
+      competitionLabel: compactDisciplines.length > 1 ? 'Multi' : compactDisciplines[0] ?? '',
       competitionBases: competitionBaseNames(athlete.competitions),
       role: value(athlete.function),
       stayWindow: stayWindowDeviationText(assessment),
@@ -320,7 +333,8 @@ export function filterListRows(rows: ListRow[], kind: ListKind, filters: ListFil
     if (filters.assignedOnly && !row.assigned) return false;
     const selection = kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? (row.competitionLabel || '—') : kind === 'roles' ? row.role : row.contingent;
     if (filters.selection && selection !== filters.selection) return false;
-    if (!matchesFilter(filters.discipline, ...(row.competitionBases ?? []))
+    if (!matchesCompetitionSelection(row, selectedValues(filters.discipline), selectedValues(filters.sportArea ?? ''))
+      || !matchesFilter(filters.gender ?? '', row.gender)
       || !matchesFilter(filters.nation, row.nation) || !matchesFilter(filters.role, row.role)
       || !matchesFilter(filters.hotel, row.hotel) || !matchesFilter(filters.status, row.workCategory)) return false;
     if (hints.length) {

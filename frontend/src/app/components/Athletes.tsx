@@ -1,3 +1,4 @@
+import { dispositionCompetitionSummary, listDisciplines, listGender, listGenderOptions } from '../services/competitionPresentation';
 import {FisAccommodationRequests} from './FisAccommodationRequests';
 import { FisDeviationBadge, fisDeviationLabel } from './AccommodationRequirementField';
 import { isOperativeRoomType, operativeRoomTypeOptions, requirementLabel, requiresAccommodation } from '../services/accommodationRequirement.ts';
@@ -34,7 +35,7 @@ import { semanticToneClasses } from '../design-system/components/primitives';
 import { api } from '../services/api';
 import { assignmentWorkspaceHref } from '../services/auditActivity';
 import { competitionFilterGroups, competitionGroupSelected, toggleCompetitionGroup, matchesCompetitionSelection, sportAreaOptions, type CompetitionFilterGroup } from '../services/athleteCompetitionFilters';
-import { competitionSearchText, competitionSummary, competitionMembershipList, previewEventGroupLabel, competitionDisplayName, sportAreaValue } from '../services/competitionPresentation';
+import { competitionSearchText, competitionMembershipList, previewEventGroupLabel, competitionDisplayName } from '../services/competitionPresentation';
 import { accommodationSurchargeEvidence, accommodationSurchargeLabel } from '../services/accommodationSurcharge';
 import { athleteWorkCategory, WORK_CATEGORY_LABELS } from '../services/workflowStatus';
 import { ImportConflictNotice } from './ImportConflictNotice';
@@ -46,11 +47,11 @@ import type { OperationsLocationState } from '../operationsContext';
 import type { Athlete } from '../types';
 import { personFunctionOptions, matchesPersonFunction } from '../services/personFunctions';
 
-type FilterKey = 'nation' | 'sport' | 'gender' | 'function' | 'status' | 'notes' | 'rate';
-type Filters = Record<FilterKey, string> & { competitions: string[] };
+type FilterKey = 'nation' | 'sport' | 'gender' | 'function' | 'status' | 'notes' | 'rate' | 'hotel';
+type Filters = Record<FilterKey, string[]> & { competitions: string[] };
 type CountItem = { value: string; label: string; count: number };
 
-const emptyFilters: Filters = { nation: '', sport: '', competitions: [], gender: '', function: '', status: '', notes: '', rate: '' };
+const emptyFilters: Filters = { nation: [], sport: [], competitions: [], gender: [], function: [], status: [], notes: [], rate: [], hotel: [] };
 const date = (value?: string | null) => value ? new Date(value).toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '—';
 const genderLabel = (value?: string) => {
   const normalized = value?.trim().toUpperCase();
@@ -98,17 +99,17 @@ function CompetitionFilter({ items, selected, onToggle }: { items: CompetitionFi
   })}</div></section>;
 }
 
-function FilterGroup({ title, filterKey, items, selected, onSelect }: { title: string; filterKey: FilterKey; items: CountItem[]; selected: string; onSelect: (key: FilterKey, value: string) => void }) {
+function FilterGroup({ title, filterKey, items, selected, onSelect }: { title: string; filterKey: FilterKey; items: CountItem[]; selected: string[]; onSelect: (key: FilterKey, value: string[]) => void }) {
   return <section>
     <h3 className="mb-2 px-2 text-[10px] font-extrabold uppercase tracking-[0.16em] text-[var(--ops-text-subtle)]">{title}</h3>
     <div className="space-y-1">
       {items.map(item => {
-        const active = selected === item.value;
+        const active = item.value ? selected.includes(item.value) : selected.length === 0;
         return <button
           key={item.value || 'all'}
           type="button"
           aria-pressed={active}
-          onClick={() => onSelect(filterKey, active ? '' : item.value)}
+          onClick={() => onSelect(filterKey, !item.value ? [] : active ? selected.filter(value => value !== item.value) : [...selected, item.value])}
           className={clsx('group flex w-full items-center gap-2 rounded-lg border px-2.5 py-2 text-left text-sm transition', active ? 'border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)] text-[var(--ops-tone-primary-text)]' : 'border-transparent text-[var(--ops-text-muted)] hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface-elevated)] hover:text-[var(--ops-text)]')}
         >
           <span className="min-w-0 flex-1 truncate font-semibold">{item.label}</span>
@@ -614,7 +615,7 @@ export function Athletes() {
   const requestedDate = query.get('date') || '';
   const [surcharges, setSurcharges] = useState<ReturnType<typeof accommodationSurchargeEvidence> | null>(null);
   const [athletes, setAthletes] = useState<Athlete[]>([]);
-  const [filters, setFilters] = useState<Filters>({ ...emptyFilters, nation: requestedNation, competitions: requestedDiscipline ? [requestedDiscipline] : [], status: requestedStatus });
+  const [filters, setFilters] = useState<Filters>({ ...emptyFilters, nation: requestedNation ? [requestedNation] : [], competitions: requestedDiscipline ? [requestedDiscipline] : [], status: requestedStatus ? [requestedStatus] : [] });
   const [search, setSearch] = useState('');
   const [selectedAthlete, setSelectedAthlete] = useState<Athlete | null>(null);
   const [guidedDone, setGuidedDone] = useState(0);
@@ -647,10 +648,17 @@ export function Athletes() {
     void load();
   }, []);
 
-  const groups = useMemo(() => ({
+  const groups = useMemo(() => {
+    const hotels = new Map<string, number>();
+    for (const athlete of athletes) for (const hotel of new Set(athlete.accommodationCoverage?.segments.map(row => row.hotelName)
+      ?? [athlete.assignment?.hotelName])) {
+      if (hotel) hotels.set(hotel, (hotels.get(hotel) ?? 0) + 1);
+    }
+    return {
     nation: countValues(athletes, athlete => athlete.nationCode),
     competitions: competitionFilterGroups(athletes),
-    gender: countValues(athletes, athlete => genderLabel(athlete.gender)),
+    gender: listGenderOptions.map(option => ({...option, count: athletes.filter(athlete => listGender(athlete.gender) === option.value).length})),
+    hotel: [...hotels].map(([value,count]) => ({value, label:value, count})).sort((a,b) => a.label.localeCompare(b.label,'de')),
     function: personFunctionOptions(athletes),
     status: [
       { value: '', label: 'Alle', count: athletes.length },
@@ -662,7 +670,8 @@ export function Athletes() {
       { value: 'conflict', label: 'Stammdaten prüfen', count: athletes.filter(athlete => athleteWorkCategory(athlete) === 'conflict').length },
     ],
     notes: [{ value: 'present', label: 'Mit Hinweisen', count: athletes.filter(athlete => Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim())).length }],
-  }), [athletes]);
+    };
+  }, [athletes]);
 
   const areaCandidates = useMemo(() => athletes.filter(athlete => {
     const term = search.trim().toLocaleLowerCase('de');
@@ -672,22 +681,29 @@ export function Athletes() {
     const movementMatches = !requestedMovement || !requestedDate
       || (requestedMovement === 'arrival' ? athlete.arrivalDate === requestedDate : athlete.departureDate === requestedDate);
     return (!term || searchable.includes(term))
-      && (!filters.nation || athlete.nationCode === filters.nation)
-      && matchesCompetitionSelection(athlete, filters.competitions)
-      && (!filters.gender || genderLabel(athlete.gender) === filters.gender)
-      && (!filters.rate || (athlete.accommodationRateCategory || 'STANDARD')===filters.rate)
-      && matchesPersonFunction(athlete, filters.function)
-      && (!filters.notes || Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim()))
+      && (!filters.nation.length || filters.nation.includes(athlete.nationCode))
+        && (!filters.gender.length || filters.gender.includes(listGender(athlete.gender)))
+      && (!filters.hotel.length || (athlete.accommodationCoverage
+        ? athlete.accommodationCoverage.segments.some(segment => segment.hotelName && filters.hotel.includes(segment.hotelName))
+        : filters.hotel.includes(athlete.assignment?.hotelName ?? '')))
+      && (!filters.rate.length || filters.rate.includes(athlete.accommodationRateCategory || 'STANDARD'))
+      && (!filters.function.length || filters.function.some(value => matchesPersonFunction(athlete, value)))
+      && (!filters.notes.length || Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim()))
       && singleRoomMatches
       && reviewMatches
       && movementMatches;
   }), [athletes, filters, requestedDate, requestedMovement, requestedReview, requestedSingleRoomStatus, search]);
 
-  const statusCandidates = areaCandidates.filter(athlete => !filters.status ||
-    (filters.status === 'open' ? requiresAccommodation(athlete) && personAccommodation(athlete).status !== 'FULLY_ASSIGNED'
-      : filters.status === 'fis-deviation' ? athlete.hasFisAccommodationDeviation
-      : filters.status === athleteWorkCategory(athlete)));
-  const areaOptions = sportAreaOptions(statusCandidates, filters.competitions);
+  const statusCandidates = areaCandidates.filter(athlete => !filters.status.length || filters.status.some(status =>
+    (status === 'open' ? requiresAccommodation(athlete) && personAccommodation(athlete).status !== 'FULLY_ASSIGNED'
+      : status === 'fis-deviation' ? athlete.hasFisAccommodationDeviation
+      : status === 'no-room' ? athlete.accommodationRequirement === 'NO_ROOM'
+      : status === 'accommodation-clarification' ? athlete.accommodationRequirement === 'UNRESOLVED'
+      : status === athleteWorkCategory(athlete))));
+  const areaOptions = [
+    { value: '', label: 'Alle Sportbereiche', count: new Set(statusCandidates.filter(athlete => matchesCompetitionSelection(athlete, filters.competitions)).map(athlete => athlete.id)).size },
+    ...sportAreaOptions(statusCandidates, filters.competitions),
+  ];
   const matchesSport = (athlete: Athlete) => matchesCompetitionSelection(athlete, filters.competitions, filters.sport);
   const filtered = statusCandidates.filter(matchesSport);
   const fisDeviationCount = areaCandidates.filter(athlete => athlete.hasFisAccommodationDeviation && matchesSport(athlete)).length;
@@ -701,7 +717,7 @@ export function Athletes() {
 
 
   const activeFilterCount = Object.entries(filters).filter(([, value]) => Array.isArray(value) ? value.length : Boolean(value)).length;
-  const setFilter = (key: FilterKey, value: string) => setFilters(current => ({ ...current, [key]: value }));
+  const setFilter = (key: FilterKey, value: string[]) => setFilters(current => ({ ...current, [key]: value }));
 
   if (loading) return <div className="flex h-64 items-center justify-center"><CircularProgress /></div>;
 
@@ -717,9 +733,10 @@ export function Athletes() {
         </div>
         <nav aria-label="Athletenfilter" className="space-y-5 p-3 xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
           <FilterGroup title="Nationen" filterKey="nation" items={groups.nation} selected={filters.nation} onSelect={setFilter} />
-          <FilterGroup title="Bereich" filterKey="sport" items={areaOptions} selected={filters.sport} onSelect={setFilter} />
-          <CompetitionFilter items={groups.competitions.filter(item => !filters.sport || item.sports.some(sport => sportAreaValue(sport) === filters.sport))} selected={filters.competitions} onToggle={group => setFilters(current => ({ ...current, competitions: toggleCompetitionGroup(group, current.competitions) }))} />
-          <FilterGroup title="Gender" filterKey="gender" items={groups.gender} selected={filters.gender} onSelect={setFilter} />
+          <FilterGroup title="Sportbereich" filterKey="sport" items={areaOptions} selected={filters.sport} onSelect={setFilter} />
+          <CompetitionFilter items={listDisciplines.map(label => groups.competitions.find(item => item.label === label) ?? {value:label,label,count:0,competitionIds:[],competitionNames:[],sports:[]})} selected={filters.competitions} onToggle={group => setFilters(current => ({ ...current, competitions: toggleCompetitionGroup(group, current.competitions) }))} />
+          <FilterGroup title="Geschlecht" filterKey="gender" items={groups.gender} selected={filters.gender} onSelect={setFilter} />
+          <FilterGroup title="Hotel" filterKey="hotel" items={groups.hotel} selected={filters.hotel} onSelect={setFilter} />
           <FilterGroup title="Unterkunftstarif" filterKey="rate" items={[{value:"STANDARD",label:"Standard",count:athletes.filter(p=>p.accommodationRateCategory!=="SPECIAL").length},{value:"SPECIAL",label:"Sondertarif",count:athletes.filter(p=>p.accommodationRateCategory==="SPECIAL").length}]} selected={filters.rate} onSelect={setFilter}/>
           <FilterGroup title="Funktion" filterKey="function" items={groups.function} selected={filters.function} onSelect={setFilter} />
           <FilterGroup title="Status" filterKey="status" items={[...groups.status, {value:'fis-deviation', label:'Abweichung FIS', count:fisDeviationCount}]} selected={filters.status} onSelect={setFilter} />
@@ -742,13 +759,13 @@ export function Athletes() {
           <table className="w-full min-w-[1150px] table-fixed border-separate border-spacing-0 text-left text-sm">
             <colgroup>{[16,5,6,13,8,8,12,7,9,9,7].map((width,index)=><col key={index} style={{width:`${width}%`}}/>)}</colgroup>
             <thead className="sticky top-0 z-10 bg-[var(--ops-surface-elevated)] text-[10px] font-extrabold uppercase tracking-[0.12em] text-[var(--ops-text-subtle)]">
-              <tr>{['Name', 'Nation', 'Gender', 'Wettbewerbe', 'Anreise', 'Abreise', 'Hotel', 'Zimmer', 'Hinweise', 'Status', 'Import'].map(label => <th key={label} className="whitespace-nowrap border-b border-[var(--ops-border)] px-2 py-3">{label}</th>)}</tr>
+              <tr>{['Name', 'Nation', 'Geschlecht', 'Wettbewerbe', 'Anreise', 'Abreise', 'Hotel', 'Zimmer', 'Hinweise', 'Status', 'Import'].map(label => <th key={label} className="whitespace-nowrap border-b border-[var(--ops-border)] px-2 py-3">{label}</th>)}</tr>
             </thead>
             <tbody>
               {filtered.map(athlete => <tr key={athlete.id} tabIndex={0} onClick={() => openPerson(athlete)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') openPerson(athlete); }} className={`group cursor-pointer outline-none transition hover:bg-[var(--ops-surface-elevated)] focus:bg-[var(--ops-tone-primary-surface)] ${athlete.accommodationRequirement === 'NO_DISPO' ? 'bg-[var(--ops-surface-overlay)]' : ''}`}>
                 <Cell><div><b className={`block whitespace-nowrap text-[15px] font-extrabold leading-5 ${athlete.accommodationRequirement === 'NO_DISPO' ? 'text-[var(--ops-text-muted)]' : 'text-[var(--ops-text)]'}`}>{athlete.firstname} {athlete.lastname}</b><div className="mt-1.5 flex flex-wrap gap-1"><AccommodationRateChip category={athlete.accommodationRateCategory} decision={athlete}/><SingleRoomAssignmentBadges status={athlete.single_room_status} countsAsSingle={athlete.assignment?.countsAsSingle} exemptReason={athlete.singleRoomQuotaExemptReason} /></div></div></Cell>
-                <Cell><b>{athlete.nationCode}</b></Cell><Cell>{genderLabel(athlete.gender)}</Cell>
-                <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span title={competitionMembershipList(athlete.competitions) || undefined} className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{competitionSummary(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
+                <Cell><b>{athlete.nationCode}</b></Cell><Cell>{listGender(athlete.gender)}</Cell>
+                <Cell><div className="min-w-0"><b className="ops-table-wrap block font-bold text-[var(--ops-text)]" title={previewEventGroupLabel(athlete.quotaDisciplines)}>{previewEventGroupLabel(athlete.quotaDisciplines)}</b><span title={competitionMembershipList(athlete.competitions) || undefined} className="ops-table-wrap block text-xs text-[var(--ops-text-muted)]">{dispositionCompetitionSummary(athlete.competitions)}</span><span className="mt-0.5 block truncate text-[11px] font-medium text-[var(--ops-text-subtle)]" title={athlete.function || 'Athlet'}>{athlete.function || 'Athlet'}</span></div></Cell>
                 <Cell>{date(athlete.arrivalDate)}</Cell><Cell>{date(athlete.departureDate)}</Cell>
                 <Cell><span className="block truncate" title={personAccommodation(athlete).details || personAccommodation(athlete).hotelLabel}>{personAccommodation(athlete).hotelLabel==='—' ? '—' : <InlineActionLink onClick={event=>{event.stopPropagation();navigate(personAccommodation(athlete).segments.length>1 ? assignmentWorkspaceHref({personId:athlete.id}) : `/hotels?hotelId=${personAccommodation(athlete).segments[0]?.hotelId || athlete.assignment?.hotelId || ''}`);}}>{personAccommodation(athlete).hotelLabel}</InlineActionLink>}</span></Cell>
                 <Cell><span title={personAccommodation(athlete).details}><InlineActionLink className="ops-table-wrap text-xs" onClick={event=>{event.stopPropagation();navigate(assignmentWorkspaceHref({personId:athlete.id}));}}>{roomTypeLabel(athlete)}</InlineActionLink></span></Cell>

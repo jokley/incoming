@@ -1,8 +1,11 @@
 import { useState, type ReactNode } from 'react';
-import { FileSpreadsheet, Search } from 'lucide-react';
+import { ChevronDown, FileSpreadsheet, Search } from 'lucide-react';
 import { ContentCard, OpsButton, Toolbar } from '../../design-system';
 
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from '../ui/dialog';
+
+import { selectedValues, type FilterSelection } from '../../lists/listEngine';
+import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover';
 
 export type SummaryMetric = { id: string; label: string; value: string | number | null | undefined; emphasis?: boolean };
 
@@ -74,3 +77,33 @@ export function OverviewToolbar({
 }
 
 export const listControlClass = 'h-8 w-32 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-2.5 text-xs text-[var(--ops-text)]';
+
+export function SelectFilter({ label, value, values, onChange, resetLabel = 'Auswahl zurücksetzen' }: {
+  label: string;
+  resetLabel?: string;
+  value: FilterSelection;
+  values: Array<string | { value: string; label: string }>;
+  onChange: (value: string[]) => void;
+}) {
+  const selected = selectedValues(value);
+  return <Popover>
+    <PopoverTrigger asChild>
+      <button type="button" className={`${listControlClass} flex items-center justify-between gap-1`} aria-label={`${label} filtern`}>
+        <span className="truncate">{label}{selected.length ? ` (${selected.length})` : ''}</span><ChevronDown size={12}/>
+      </button>
+    </PopoverTrigger>
+    <PopoverContent align="start" aria-label={`${label} filtern`} className="w-64 space-y-2 p-3">
+      <button type="button" className="text-xs text-[var(--ops-primary)] hover:underline" onClick={() => onChange([])}>{resetLabel}</button>
+      <div className="max-h-64 space-y-1 overflow-y-auto">
+        {values.map(entry => {
+          const option = typeof entry === 'string' ? { value: entry, label: entry } : entry;
+          return <label key={option.value} className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={selected.includes(option.value)} onChange={event =>
+              onChange(event.target.checked ? [...selected, option.value] : selected.filter(item => item !== option.value))}/>
+            {option.label}
+          </label>;
+        })}
+      </div>
+    </PopoverContent>
+  </Popover>;
+}

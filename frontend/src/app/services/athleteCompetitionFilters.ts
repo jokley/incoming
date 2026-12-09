@@ -1,5 +1,5 @@
 import type { Athlete } from '../types.ts';
-import { competitionBaseName, sportAreaLabel, sportAreaValue } from './competitionPresentation.ts';
+import { dispositionCompetitionGroup, listDisciplines, listSportAreas, membershipSportArea, type CompetitionMembership } from './competitionPresentation.ts';
 
 export type CompetitionFilterGroup = {
   value: string; label: string; count: number;
@@ -9,11 +9,13 @@ export type CompetitionFilterGroup = {
 export function competitionFilterGroups(athletes: Pick<Athlete,'id'|'competitions'>[]): CompetitionFilterGroup[] {
   const groups = new Map<string,{ids:Set<string>;names:Set<string>;sports:Set<string>;people:Set<string>}>();
   for (const athlete of athletes) for (const competition of athlete.competitions ?? []) {
-    const label = competitionBaseName(competition);
-    if (!label) continue;
+    const label = dispositionCompetitionGroup(competition);
+    if (!listDisciplines.includes(label)) continue;
     const group = groups.get(label) ?? {ids:new Set<string>(),names:new Set<string>(),sports:new Set<string>(),people:new Set<string>()};
     group.ids.add(competition.id); group.names.add(competition.name);
-    group.sports.add(competition.sport); group.people.add(athlete.id);
+    const area = membershipSportArea(competition);
+    if (area) group.sports.add(area);
+    group.people.add(athlete.id);
     groups.set(label,group);
   }
   return [...groups].map(([label,group])=>({value:label,label,count:group.people.size,
@@ -22,23 +24,28 @@ export function competitionFilterGroups(athletes: Pick<Athlete,'id'|'competition
 }
 
 export function competitionGroupSelected(group: CompetitionFilterGroup, selected: string[]): boolean {
-  return [...group.competitionIds,...group.competitionNames].some(value=>selected.includes(value));
+  return [group.value,...group.competitionIds,...group.competitionNames].some(value=>selected.includes(value));
 }
 
 export function toggleCompetitionGroup(group: CompetitionFilterGroup, selected: string[]): string[] {
-  const others = selected.filter(value=>!group.competitionIds.includes(value) && !group.competitionNames.includes(value));
-  return competitionGroupSelected(group,selected) ? others : [...others,...group.competitionIds];
+  const others = selected.filter(value=>value !== group.value && !group.competitionIds.includes(value) && !group.competitionNames.includes(value));
+  return competitionGroupSelected(group,selected) ? others : [...others,group.value];
 }
 
-export function matchesCompetitionSelection(athlete: Pick<Athlete,'competitions'>, selected: string[], area = ''): boolean {
-  if (!selected.length && !area) return true;
+export function matchesCompetitionSelection(
+  athlete: {competitions?: readonly (CompetitionMembership & {id?: string})[]},
+  selected: readonly string[], area: string | readonly string[] = '',
+): boolean {
+  const areas = typeof area === 'string' ? (area ? [area] : []) : area;
+  if (!selected.length && !areas.length) return true;
   return Boolean(athlete.competitions?.some(c =>
-    (!area || sportAreaValue(c.sport) === area)
-    && (!selected.length || selected.includes(c.id) || selected.includes(c.name))));
+    (!areas.length || areas.some(value => membershipSportArea(c) === value))
+    && (!selected.length || selected.some(value =>
+      value === c.id || value === c.name || value === dispositionCompetitionGroup(c)))));
 }
 
 /** Existing family keys; every concrete membership participates, each person once. */
 export function sportAreaOptions(athletes: Pick<Athlete,'id'|'competitions'>[], selected: string[] = []) {
-  return ['Snowboard', 'Freestyle'].map(value => ({ value, label: sportAreaLabel(value),
-    count: new Set(athletes.filter(person => matchesCompetitionSelection(person, selected, value)).map(person => person.id)).size }));
+  return listSportAreas.map(option => ({ ...option,
+    count: new Set(athletes.filter(person => matchesCompetitionSelection(person, selected, option.value)).map(person => person.id)).size }));
 }
