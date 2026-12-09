@@ -23,12 +23,12 @@ test('list accommodation cells show every segment and navigate to its own bookin
  const props={rows:createListRows([person],bookings),showHotel:true,navigate:(href:string)=>destinations.push(href)};
  const html=renderToStaticMarkup(createElement(DataRows,props));
  assert.equal((html.match(/<tr /g)||[]).length,1);
- for(const text of ['Hotel A','Hotel B','DZ 1','DZ 2','14.03.27','17.03.27','20.03.27','>Ja<','>Nein<'])assert.ok(html.includes(text),text);
+ for(const text of ['Hotel A','Hotel B','DZ01','14.03.2027','17.03.2027','20.03.2027','>Ja<','>Nein<'])assert.ok(html.includes(text),text);
  const visit=(node:unknown):void=>{
   if(Array.isArray(node)){node.forEach(visit);return;}
   if(!node||typeof node!=='object')return;
   const element=node as {type?:string;props?:{children?:unknown;onClick?:()=>void}};
-  if(element.type==='button'&&String(element.props?.children).startsWith('DZ '))element.props?.onClick?.();
+  if(element.type==='button'&&String(element.props?.children).startsWith('DZ0'))element.props?.onClick?.();
   visit(element.props?.children);
  };
  visit(DataRows(props));

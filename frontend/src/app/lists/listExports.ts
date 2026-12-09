@@ -1,4 +1,4 @@
-import { segmentListRows, type ContingentRow, type HotelContactRow, type ListKind, type ListRow } from './listEngine.ts';
+import { formatListDates, segmentListRows, type ContingentRow, type HotelContactRow, type ListKind, type ListRow } from './listEngine.ts';
 
 export const personExportColumns: Array<[keyof ListRow, string]> = [
   ['hotel', 'Hotel'], ['room', 'Zimmer'], ['roomType', 'Zimmerart'], ['name', 'Name'],
@@ -8,7 +8,7 @@ export const personExportColumns: Array<[keyof ListRow, string]> = [
   ['accommodationStatus', 'Unterkunftsstatus'], ['singleRoomSpecialStatus', 'EZ-Sonderstatus'], ['fisAccommodationDeviation', 'Abweichung FIS'], ['surcharge', 'Mehrpreis'],
   ['specialRateSurcharge', 'Sondertarif'], ['approvedExtraSingleSurcharge', 'Genehmigtes zusätzliches EZ'], ['roommate', 'Zimmerpartner'],
   ['athleteRemark', 'Bemerkung Athlet'], ['internalNote', 'Bemerkung Intern'],
-  ['quotaEvaluation', 'EZ-Nutzung (countsAsSingle)'],
+  ['quotaEvaluation', 'Einzelnutzung (EZ-Wertung)'], ['roomNote', 'Apartmentausnahme'],
 ];
 
 const download = (blob: Blob, filename: string) => {
@@ -62,57 +62,62 @@ function zip(files: Array<[string, string]>) {
   return result;
 }
 
-export function exportExcel(rows: ListRow[], kind: ListKind) {
-  rows = kind==='hotels'||kind==='contingents' ? segmentListRows(rows) : rows;
-  const cells = (values: string[], rowNumber: number) => values.map((value, index) => `<c r="${columnName(index)}${rowNumber}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`).join('');
-  const display=(row:ListRow,key:keyof ListRow)=>['stayWindow','hotelStayNote','assessedStay'].includes(key) ? String(row[key] ?? '') : row.segments.length && key in row.segments[0]
-    ? row.segments.map(segment=>key==='quotaEvaluation'?(segment.countsAsSingle?'Ja':'Nein'):String(segment[key as keyof typeof segment] ?? '')).join('\n')
-    : String(row[key] ?? '');
-  const worksheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${cells(personExportColumns.map(([, label]) => label), 1)}</row>${rows.map((row, index) => `<row r="${index + 2}">${cells(personExportColumns.map(([key]) => display(row,key)), index + 2)}</row>`).join('')}</sheetData></worksheet>`;
-  const files: Array<[string, string]> = [
-    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
-    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-    ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Liste" sheetId="1" r:id="rId1"/></sheets></workbook>'],
-    ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
-    ['xl/worksheets/sheet1.xml', worksheet],
-  ];
-  download(new Blob([zip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `listen-${kind}.xlsx`);
-}
+export const hotelExportColumns: Array<[keyof HotelContactRow, string]> = [['hotel','Hotel'],['region','Region'],['location','Ort'],['contactPerson','Ansprechpartner'],['phone','Telefon'],['email','E-Mail'],['hasHalfBoard','HP'],['hasSR','SR'],['contingents','Kontingente'],['inventoryPeriods','Kontingentintervalle'],['totalRooms','Vereinbarte Zimmer (Kontingentsumme)'],['totalBeds','Vereinbarte Betten (Kontingentsumme)'],['assignedBookings','Buchungen (gesamt)'],['assignedPersons','Personen (eindeutig im Hotel)'],['peakRooms','Spitze belegte Zimmer'],['peakPersons','Spitze Personen'],['peakBlockedBeds','Spitze zusätzlich blockierte Betten'],['comment','Kommentar'],['peakBedrooms','Spitze belegte Apartment-Schlafräume'],['apartmentExceptionDays','Tage mit Apartmentausnahmen']];
 
-/** Exports the complete hotel directory, including master-data contacts and notes. */
-export function exportHotelOverviewExcel(rows: HotelContactRow[]) {
-  const fields: Array<[keyof HotelContactRow, string]> = [['hotel','Hotel'],['region','Region'],['location','Ort'],['contactPerson','Ansprechpartner'],['phone','Telefon'],['email','E-Mail'],['hasHalfBoard','HP'],['hasSR','SR'],['contingents','Kontingente'],['inventoryPeriods','Kontingentintervalle'],['totalRooms','Vereinbarte Zimmer (Kontingentsumme)'],['totalBeds','Vereinbarte Betten (Kontingentsumme)'],['assignedBookings','Buchungen (gesamt)'],['assignedPersons','Personen (eindeutig im Hotel)'],['peakRooms','Spitze belegte Zimmer'],['peakPersons','Spitze Personen'],['peakBlockedBeds','Spitze zusätzlich blockierte Betten'],['comment','Kommentar']];
-  const cells = (values: string[], rowNumber: number) => values.map((value, index) => `<c r="${columnName(index)}${rowNumber}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`).join('');
-  if (rows.some(row=>row.peakBedrooms || row.apartmentExceptionDays)) {
-    fields.push(['peakBedrooms','Spitze belegte Apartment-Schlafräume'],['apartmentExceptionDays','Tage mit Apartmentausnahmen']);
-  }
-  const display = (row: HotelContactRow, key: keyof HotelContactRow) => key === 'hasHalfBoard' || key === 'hasSR' ? (row[key] ? 'Ja' : 'Nein') : String(row[key] ?? '—');
-  const worksheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${cells(fields.map(([, label]) => label), 1)}</row>${rows.map((row, index) => `<row r="${index + 2}">${cells(fields.map(([key]) => display(row, key)), index + 2)}</row>`).join('')}</sheetData></worksheet>`;
-  const files: Array<[string, string]> = [
-    ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
-    ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-    ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Hotelübersicht" sheetId="1" r:id="rId1"/></sheets></workbook>'],
-    ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
-    ['xl/worksheets/sheet1.xml', worksheet],
-  ];
-  download(new Blob([zip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'hoteluebersicht.xlsx');
-}
-
-export function exportContingentsExcel(rows: ContingentRow[]) {
-  const contingentColumns: Array<[keyof ContingentRow, string]> = [
+export const contingentExportColumns: Array<[keyof ContingentRow, string]> = [
     ['hotel','Hotel'],['roomType','Zimmerart'],['region','Region'],['availableFrom','Von'],['availableUntil','Bis'],
     ['totalRooms','Vereinbarte Zimmer'],['totalBeds','Vereinbarte Betten'],['hasHalfBoard','HP'],['hasSR','SR'],
     ['contactPerson','Ansprechpartner'],['phone','Telefon'],['email','E-Mail'],['comment','Kontingent-Kommentar'],
   ];
+
+export const defaultPersonExportKeys: Array<keyof ListRow> = [
+  'hotel', 'room', 'roomType', 'name', 'nation', 'discipline', 'role', 'arrival',
+  'departure', 'roommate', 'hotelStayNote', 'accommodationStatus',
+];
+
+function exportWorkbook<Row extends object>(
+  rows: Row[], columns: Array<[keyof Row, string]>, sheetName: string, filename: string,
+  display: (row: Row, key: keyof Row) => string,
+) {
+  if (!columns.length) return;
   const cells = (values: string[], rowNumber: number) => values.map((value, index) => `<c r="${columnName(index)}${rowNumber}" t="inlineStr"><is><t xml:space="preserve">${xml(value)}</t></is></c>`).join('');
-  const display = (row: ContingentRow, key: keyof ContingentRow) => key === 'hasHalfBoard' || key === 'hasSR' ? (row[key] ? 'Ja' : 'Nein') : String(row[key] ?? '—');
-  const worksheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${cells(contingentColumns.map(([, label]) => label), 1)}</row>${rows.map((row, index) => `<row r="${index + 2}">${cells(contingentColumns.map(([key]) => display(row, key)), index + 2)}</row>`).join('')}</sheetData></worksheet>`;
+  const header = cells(columns.map(([, label]) => label), 1);
+  const body = rows.map((row, index) =>
+    `<row r="${index + 2}">${cells(columns.map(([key]) => display(row, key)), index + 2)}</row>`).join('');
+  const worksheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">${header}</row>${body}</sheetData></worksheet>`;
   const files: Array<[string, string]> = [
     ['[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>'],
     ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'],
-    ['xl/workbook.xml', '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Kontingente" sheetId="1" r:id="rId1"/></sheets></workbook>'],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="${sheetName}" sheetId="1" r:id="rId1"/></sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'],
     ['xl/worksheets/sheet1.xml', worksheet],
   ];
-  download(new Blob([zip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), 'kontingente.xlsx');
+  download(new Blob([zip(files)], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), filename);
 }
+
+export function exportExcel(rows: ListRow[], kind: ListKind, selected?: readonly string[]) {
+  const columns = personExportColumns.filter(([key]) => !selected || selected.includes(key));
+  exportWorkbook(segmentListRows(rows), columns, 'Aufenthalte', `listen-${kind}.xlsx`, (row, key) => {
+    if (key === 'quotaEvaluation') return row.quotaEvaluation === '—' ? '—' : row.quotaEvaluation === 'EZ' ? 'Ja' : 'Nein';
+    if (key === 'arrival' || key === 'departure' || key === 'eventPeriod' || key === 'allowedStay' || key === 'assessedStay') {
+      return formatListDates(String(row[key] ?? ''));
+    }
+    return String(row[key] ?? '');
+  });
+}
+
+export function exportHotelOverviewExcel(rows: HotelContactRow[], selected?: readonly string[]) {
+  const columns = hotelExportColumns.filter(([key]) => selected ? selected.includes(key) :
+    (key !== 'peakBedrooms' && key !== 'apartmentExceptionDays') || rows.some(row => row.peakBedrooms || row.apartmentExceptionDays));
+  exportWorkbook(rows, columns, 'Hotelübersicht', 'hoteluebersicht.xlsx', (row, key) =>
+    key === 'inventoryPeriods' ? formatListDates(row.inventoryPeriods) : displayValue(row[key]));
+}
+
+export function exportContingentsExcel(rows: ContingentRow[], selected?: readonly string[]) {
+  const columns = contingentExportColumns.filter(([key]) => !selected || selected.includes(key));
+  exportWorkbook(rows, columns, 'Kontingente', 'kontingente.xlsx', (row, key) =>
+    key === 'availableFrom' || key === 'availableUntil' ? formatListDates(row[key]) : displayValue(row[key]));
+}
+
+const displayValue = (value: unknown) =>
+  typeof value === 'boolean' ? value ? 'Ja' : 'Nein' : String(value ?? '—');

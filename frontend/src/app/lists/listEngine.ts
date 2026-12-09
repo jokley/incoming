@@ -1,5 +1,5 @@
 import { requiresAccommodation } from '../services/accommodationRequirement.ts';
-import { bookingInventoryId, buildHotelRiskRows } from '../services/planningCalculations.ts';
+import { bookingInventoryId, buildHotelRiskRows, inventoryRoomCategory } from '../services/planningCalculations.ts';
 import {stayWindowDeviationText,stayWindowHotelNote} from '../services/stayWindow.ts';
 import { personAccommodation } from '../services/personAccommodation.ts';
 import { accommodationSurchargeEvidence, accommodationSurchargeLabel } from '../services/accommodationSurcharge.ts';
@@ -11,7 +11,7 @@ import { competitionBaseNames, competitionDisplayList, competitionSummary, compe
 
 export type ListKind = 'none' | 'hotels' | 'nations' | 'disciplines' | 'roles' | 'contingents';
 
-export type ListSegment = Pick<ListRow, 'bookingId' | 'hotelId' | 'hotel' | 'contingent' | 'room' | 'roomType' | 'arrival' | 'departure' | 'roommate' | 'quotaEvaluation' | 'stayWindow' | 'hotelStayNote' | 'eventPeriod' | 'allowedStay' | 'assessedStay' | 'surcharge' | 'specialRateSurcharge' | 'approvedExtraSingleSurcharge'> & { countsAsSingle: boolean };
+export type ListSegment = Pick<ListRow, 'bookingId' | 'hotelId' | 'hotel' | 'contingent' | 'room' | 'roomType' | 'arrival' | 'departure' | 'roommate' | 'roomNote' | 'quotaEvaluation' | 'stayWindow' | 'hotelStayNote' | 'eventPeriod' | 'allowedStay' | 'assessedStay' | 'surcharge' | 'specialRateSurcharge' | 'approvedExtraSingleSurcharge'> & { countsAsSingle: boolean };
 
 export interface ListRow {
   id: string;
@@ -22,6 +22,7 @@ export interface ListRow {
   contingent: string;
   room: string;
   roomType: string;
+  roomNote?: string;
   name: string;
   nation: string;
   discipline: string;
@@ -59,19 +60,24 @@ export interface ListRow {
   singleRoomPending: boolean;
 }
 
+export type FilterSelection = string | readonly string[];
+export const selectedValues = (value: FilterSelection): readonly string[] => typeof value === 'string' ? (value ? [value] : []) : value;
+const matchesFilter = (value: FilterSelection, ...options: string[]) => !value.length || options.some(option => selectedValues(value).includes(option));
+export const formatListDates = (value: string) => value.replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, '$3.$2.$1');
+
 export interface ListFilters {
   search: string;
   athleteRemark: string;
   internalNote: string;
   selection: string;
-  discipline: string;
-  nation: string;
-  role: string;
-  hotel: string;
-  status: '' | WorkCategory;
-  hint: '' | 'internal' | 'athlete' | 'import' | 'room-change' | 'single-room' | 'surcharge' | 'without-room' | 'no-room' | 'fis-deviation';
-  movement: '' | 'arrival' | 'departure';
-  period: '' | 'today' | 'tomorrow' | 'week';
+  discipline: FilterSelection;
+  nation: FilterSelection;
+  role: FilterSelection;
+  hotel: FilterSelection;
+  status: FilterSelection;
+  hint: FilterSelection;
+  movement: FilterSelection;
+  period: FilterSelection;
   assignedOnly: boolean;
 }
 
@@ -95,9 +101,9 @@ export interface ContingentRow {
 
 export interface ContingentFilters {
   search: string;
-  hotel: string;
-  roomType: string;
-  region: string;
+  hotel: FilterSelection;
+  roomType: FilterSelection;
+  region: FilterSelection;
   halfBoard: boolean;
   skiRoom: boolean;
 }
@@ -134,8 +140,42 @@ export function summarizeHotelContactRows(rows: ReadonlyArray<Pick<HotelContactR
 
 const value = (entry?: string | null) => entry?.trim() || '—';
 const iso = (entry?: string | null) => entry?.slice(0, 10) || '';
-const roomLabel = (entry?: string | null) => value(entry).replace(/^Slot\s+(\d+)$/i, 'Zimmer $1');
-const roomTypeCode = (name?: string | null) => name?.toUpperCase().match(/(?:^|\s|\/)(EZ|DZ|APP)(?=\s|\/|:|$)/)?.[1] || 'ZI';
+const roomTypeCode = (type: RoomBooking['roomType']) =>
+  type?.apartmentLayout || /^APP\b/i.test(type?.name ?? '') ? 'APP'
+    : type?.name.match(/\b(?:EZ|DZ|[34]BZ)\b/i)?.[0].toUpperCase() || inventoryRoomCategory(type) || 'ZI';
+
+function displayRooms(bookings: RoomBooking[]) {
+  const names = new Map<string, string>();
+  const counters = new Map<string, number>();
+  const numbers = new Map<string, number>();
+  const roomNumber = (booking: RoomBooking) => {
+    const raw = booking.roomNumber?.trim();
+    const planned = raw?.match(/^(?:Zimmer|Slot)\s+(\d+)$/i);
+    return planned ? String(Number(planned[1])) : raw;
+  };
+  const ordered = [...bookings].sort((a, b) => (roomNumber(a) ?? '').localeCompare(roomNumber(b) ?? '', 'de', {numeric: true})
+    || a.id.localeCompare(b.id));
+  for (const booking of ordered) {
+    if (booking.hotel.accommodationType === 'EXTERNAL') {
+      names.set(booking.id, 'Extern');
+      continue;
+    }
+    const code = roomTypeCode(booking.roomType);
+    const group = JSON.stringify([booking.hotel.id, code]);
+    const raw = roomNumber(booking);
+    const identity = JSON.stringify([group, booking.roomType?.id, raw ?? null, raw ? null : booking.id]);
+    let number = numbers.get(identity);
+    if (number === undefined) {
+      number = (counters.get(group) ?? 0) + 1;
+      counters.set(group, number);
+      numbers.set(identity, number);
+    }
+    const bedroom = booking.bedroomIndex ? ` · Schlafraum ${booking.bedroomIndex}`
+      : booking.roomType?.apartmentLayout ? ' · Schlafraum ungeklärt' : '';
+    names.set(booking.id, `${code}${String(number).padStart(2, '0')}${bedroom}`);
+  }
+  return names;
+}
 
 /** Read-only hotel master-data projection for the event contact directory. */
 export function createHotelContactRows(hotels: Hotel[], bookings: RoomBooking[] = []): HotelContactRow[] {
@@ -170,22 +210,9 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
     inventoriesByHotelAndRoomType.set(key, entries);
   }));
   const assignments = new Map<string, Array<{ booking: RoomBooking; roommate: string }>>();
-  const counters = new Map<string, number>();
-  const displayRoomByBooking = new Map<string, string>();
+  const displayRoomByBooking = displayRooms(bookings);
   const sortedBookings = [...bookings].sort((a,b) => iso(a.checkInDate).localeCompare(iso(b.checkInDate))
     || iso(a.checkOutDate).localeCompare(iso(b.checkOutDate)) || a.hotel.name.localeCompare(b.hotel.name,'de') || a.id.localeCompare(b.id));
-  sortedBookings.forEach(booking => {
-    if(booking.hotel.accommodationType==='EXTERNAL'){displayRoomByBooking.set(booking.id,'Extern');return;}
-    const code = roomTypeCode(booking.roomType?.name);
-    const key = `${booking.hotel.id}/${code}`;
-    const next = (counters.get(key) || 0) + 1;
-    counters.set(key, next);
-    const supplied = booking.roomNumber?.replace(/^(?:Zimmer|Slot)\s*/i, '').trim();
-    const bedroom = booking.bedroomIndex ? ` · Schlafraum ${booking.bedroomIndex}`
-      : booking.roomType?.apartmentLayout ? ' · Schlafraum ungeklärt' : '';
-    const exception = booking.apartmentException ? ` · Bestätigte Ausnahme (${booking.apartmentException.rules.join(', ')})` : '';
-    displayRoomByBooking.set(booking.id, `${code} ${supplied || String(next).padStart(2, '0')}${bedroom}${exception}`);
-  });
   sortedBookings.forEach((booking) => booking.occupants.forEach((occupant) => {
     const roommate = booking.occupants
       .filter((candidate) => candidate.athlete.id !== occupant.athlete.id)
@@ -210,9 +237,10 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
 
       return {bookingId:booking.id,hotelId:booking.hotel.id,hotel:value(booking.hotel.name),
         contingent:`${booking.hotel.name} → ${inventory?.roomType.name || (booking.hotel.accommodationType==='EXTERNAL'?'Extern':booking.roomType?.name)}${inventory ? ` · ${iso(inventory.availableFrom)}–${iso(inventory.availableUntil)}` : ''}`,
-        room:displayRoomByBooking.get(booking.id) || roomLabel(booking.roomNumber),
+        room:displayRoomByBooking.get(booking.id) || '—',
+        roomNote:booking.apartmentException ? `Bestätigte Apartmentausnahme (${booking.apartmentException.rules.join(', ')})` : undefined,
         roomType:value(booking.hotel.accommodationType==='EXTERNAL'?'Extern':booking.roomType?.name || athlete.roomType),
-        arrival:iso(booking.checkInDate || athlete.arrivalDate),departure:iso(booking.checkOutDate || athlete.departureDate),
+        arrival:iso(booking.checkInDate),departure:iso(booking.checkOutDate),
         countsAsSingle:Boolean(booking.countsAsSingle),quotaEvaluation:isEvaluatedAsSingle(booking)?'EZ':'DZ',roommate:value(roommate || athlete.sharedWithName),
         surcharge:surchargeLabel(),specialRateSurcharge:surchargeLabel('SPECIAL_RATE'),approvedExtraSingleSurcharge:surchargeLabel('APPROVED_EXTRA_SINGLE'),
         stayWindow:assessment?stayWindowDeviationText(assessment):'Bewertung nicht verfügbar',hotelStayNote:stayWindowHotelNote(assessment),
@@ -234,7 +262,7 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       contingent: firstSegment?.contingent || '—',
       accommodationRequirement: athlete.accommodationRequirement || 'REQUIRED',
       accommodationStatus: personAccommodation(athlete).label,
-      room: firstSegment?.room || (athlete.accommodationRequirement==='UNRESOLVED'?'Unterkunftsbedarf offen':athlete.accommodationRequirement==='NO_DISPO'?'Nicht einplanen':athlete.accommodationRequirement==='NO_ROOM'?'No room':'—'),
+      room: firstSegment?.room || (athlete.accommodationRequirement==='UNRESOLVED'?'Unterkunftsbedarf offen':athlete.accommodationRequirement==='NO_DISPO'?'Nicht einplanen':athlete.accommodationRequirement==='NO_ROOM'?'Kein Zimmer benötigt':'—'),
       roomType: firstSegment?.roomType || value(athlete.roomType),
       name: `${athlete.lastname}, ${athlete.firstname}`,
       nation: value(athlete.nationCode),
@@ -249,8 +277,8 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       eventPeriod: assessment?.eventStart?`${assessment.eventStart} – ${assessment.eventEnd}`:'',
       allowedStay: assessment?.allowedStart?`${assessment.allowedStart} – ${assessment.allowedEnd} (Abreise)`:'',
       assessedStay: assessment?.intervals?.map(i=>`${i.checkInDate} – ${i.checkOutDate}`).join(' · ') || (assessment?.arrivalDate?`${assessment.arrivalDate} – ${assessment.departureDate}`:''),
-      arrival: firstSegment?.arrival || iso(athlete.arrivalDate),
-      departure: firstSegment?.departure || iso(athlete.departureDate),
+      arrival: firstSegment?.arrival ?? iso(athlete.arrivalDate),
+      departure: firstSegment?.departure ?? iso(athlete.departureDate),
       firstMeal: value(athlete.firstMeal),
       lastMeal: value(athlete.lastMeal),
       specialMeal: value(athlete.specialMeal),
@@ -277,38 +305,41 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
 
 export function filterListRows(rows: ListRow[], kind: ListKind, filters: ListFilters) {
   const query = filters.search.trim().toLocaleLowerCase('de');
-  return (kind==='hotels'||kind==='contingents'?segmentListRows(rows):rows).filter((row) => {
+  const bySegment = kind === 'hotels' || kind === 'contingents' || Boolean(filters.hotel.length);
+  const hints = selectedValues(filters.hint);
+  const movements = selectedValues(filters.movement);
+  const periods = selectedValues(filters.period);
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const tomorrow = new Date(today); tomorrow.setUTCDate(today.getUTCDate() + 1);
+  const week = new Date(today); week.setUTCDate(today.getUTCDate() + 7);
+  const candidates = bySegment ? segmentListRows(rows) : rows;
+  return candidates.filter((row) => {
     if (filters.assignedOnly && !row.assigned) return false;
     const selection = kind === 'hotels' ? row.hotel : kind === 'nations' ? row.nation : kind === 'disciplines' ? (row.competitionLabel || '—') : kind === 'roles' ? row.role : row.contingent;
     if (filters.selection && selection !== filters.selection) return false;
-    if (filters.discipline && !row.competitionBases?.includes(filters.discipline)) return false;
-    if (filters.nation && row.nation !== filters.nation) return false;
-    if (filters.role && row.role !== filters.role) return false;
-    if (filters.hotel && row.hotel !== filters.hotel && !row.segments.some(segment=>segment.hotel===filters.hotel)) return false;
-    if (filters.status && row.workCategory !== filters.status) return false;
-    if (filters.hint === 'internal' && row.internalNote === '—') return false;
-    if (filters.hint === 'athlete' && row.athleteRemark === '—') return false;
-    if (filters.hint === 'import' && !row.importChanged) return false;
-    if (filters.hint === 'room-change' && !row.roomChanged) return false;
-    if (filters.hint === 'fis-deviation' && !row.fisAccommodationDeviation) return false;
-    if (filters.hint === 'single-room' && row.quotaEvaluation !== 'EZ' && !row.segments.some(segment=>segment.countsAsSingle) && !row.singleRoomPending) return false;
-    if (filters.hint === 'surcharge' && !row.surcharge.startsWith('Mehrpreis vorhanden')) return false;
-    if (filters.hint === 'without-room' && (row.assigned || !requiresAccommodation(row))) return false;
-    if (filters.hint === 'no-room' && row.accommodationRequirement!=='NO_ROOM') return false;
-    if (filters.movement) {
-      const base = new Date(); base.setUTCHours(0, 0, 0, 0);
-      const tomorrow = new Date(base); tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-      const week = new Date(base); week.setUTCDate(week.getUTCDate() + 7);
-      const dates=(row.segments.length?row.segments:[row]).map(segment=>filters.movement==='arrival'?segment.arrival:segment.departure);
-      if (!dates.some(date=>{
-        if (!date) return false;
-        const day=new Date(`${date}T00:00:00Z`);
-        if (filters.period==='today') return day.getTime()===base.getTime();
-        if (filters.period==='tomorrow') return day.getTime()===tomorrow.getTime();
-        if (filters.period==='week') return day>=base && day<week;
-        return true;
-      })) return false;
+    if (!matchesFilter(filters.discipline, ...(row.competitionBases ?? []))
+      || !matchesFilter(filters.nation, row.nation) || !matchesFilter(filters.role, row.role)
+      || !matchesFilter(filters.hotel, row.hotel) || !matchesFilter(filters.status, row.workCategory)) return false;
+    if (hints.length) {
+      const flags: Record<string, boolean> = {
+        internal: row.internalNote !== '—', athlete: row.athleteRemark !== '—',
+        import: row.importChanged, 'room-change': row.roomChanged,
+        'fis-deviation': Boolean(row.fisAccommodationDeviation),
+        'single-room': row.quotaEvaluation === 'EZ' || row.segments.some(segment => segment.countsAsSingle) || row.singleRoomPending,
+        surcharge: row.surcharge.startsWith('Mehrpreis vorhanden'),
+        'without-room': !row.assigned && requiresAccommodation(row), 'no-room': row.accommodationRequirement === 'NO_ROOM',
+      };
+      if (!hints.some(hint => flags[hint])) return false;
     }
+    if (movements.length && !(row.segments.length ? row.segments : [row]).some(segment =>
+      movements.some(movement => {
+        const date = movement === 'arrival' ? segment.arrival : segment.departure;
+        if (!date) return false;
+        const day = new Date(`${date}T00:00:00Z`);
+        return !periods.length || periods.some(period =>
+          period === 'today' ? +day === +today : period === 'tomorrow' ? +day === +tomorrow : day >= today && day < week);
+      }))) return false;
     if (filters.athleteRemark && !row.athleteRemark.toLocaleLowerCase('de').includes(filters.athleteRemark.trim().toLocaleLowerCase('de'))) return false;
     if (filters.internalNote && !row.internalNote.toLocaleLowerCase('de').includes(filters.internalNote.trim().toLocaleLowerCase('de'))) return false;
     return !query || [...Object.values(row),...row.segments.flatMap(segment=>Object.values(segment))].some((item) => String(item).toLocaleLowerCase('de').includes(query));
@@ -364,9 +395,9 @@ export function createContingentRows(hotels: Hotel[]): ContingentRow[] {
 export function filterContingentRows(rows: ContingentRow[], filters: ContingentFilters) {
   const query = filters.search.trim().toLocaleLowerCase('de');
   return rows.filter(row => {
-    if (filters.hotel && row.hotel !== filters.hotel) return false;
-    if (filters.roomType && row.roomType !== filters.roomType) return false;
-    if (filters.region && row.region !== filters.region) return false;
+    if (!matchesFilter(filters.hotel, row.hotel)) return false;
+    if (!matchesFilter(filters.roomType, row.roomType)) return false;
+    if (!matchesFilter(filters.region, row.region)) return false;
     if (filters.halfBoard && !row.hasHalfBoard) return false;
     if (filters.skiRoom && !row.hasSR) return false;
     return !query || [row.hotel, row.roomType, row.region, row.comment].some(value => value.toLocaleLowerCase('de').includes(query));
