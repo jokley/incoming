@@ -19,6 +19,7 @@ export function dispositionItems(units:RoomBookingUnit[],hotels:AssignmentGridHo
       const section=person.operativeStaySegments?.find(row=>period.checkInDate && period.checkOutDate
         && row.checkInDate<=period.checkInDate && period.checkOutDate<=row.checkOutDate);
       return section ? {...person,roomType:section.roomType,sharedWithName:section.sharedWithName,
+        ...(section.accommodationRateCategory ? {accommodationRateCategory:section.accommodationRateCategory, accommodationRateSource:'MANUAL' as const} : {}),
         arrivalDate:period.checkInDate,departureDate:period.checkOutDate} : person;
     });
     const base=records[0].unit;

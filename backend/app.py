@@ -4015,7 +4015,8 @@ def _update_athlete_operations(athlete, data):
             official_change = dict(old=athlete.function, new=requested_role, source='MANUAL', reason=reason.strip())
     restore_source = data.get('returnToFis') is True
     if 'operativeStaySegments' in data:
-        if set(data) - {'operativeStaySegments', 'expectedStaySegments', 'operativeReason', 'officialFunction', 'expectedOfficialFunction'}:
+        if set(data) - {'operativeStaySegments', 'expectedStaySegments', 'expectedStayDates', 'arrivalDate', 'departureDate',
+                        'operativeReason', 'officialFunction', 'expectedOfficialFunction'}:
             return jsonify(message='Aufenthaltsabschnitte bitte separat speichern.'), 400
         from accommodation_requirements import save_operative_stay_segments
         return save_operative_stay_segments(athlete, data, official_change)
@@ -4127,9 +4128,9 @@ def _update_athlete_operations(athlete, data):
         if requirement == 'REQUIRED' and (not arrival or not departure):
             return jsonify(field='arrivalDate' if not arrival else 'departureDate',
                            message='Für Unterkunft werden Anreise und Abreise benötigt.'), 400
-        if athlete.shared_with_name and requirement == 'REQUIRED':
+        if athlete.single_room_decision_id or athlete.single_room_status == 'APPROVED_EXTRA' or athlete.accommodation_rate_approval_id:
             return jsonify(field=next(key for key, attribute in date_fields.items() if attribute in date_changes),
-                           message='Der Aufenthalt ist mit einem Zimmerpartner verknüpft. Bitte gemeinsam klären.'), 409
+                           message='Für diese Unterkunft besteht eine Genehmigung. Bitte zuerst die Genehmigung klären.'), 409
 
     if 'internalNote' in data:
         note = data['internalNote']

@@ -185,19 +185,17 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const visibleSegments = segmentDraft ?? savedSegments;
   const usesSegments = segmentDraft !== null || savedSegments.length > 0;
   const orderedSegments = [...visibleSegments].sort((a,b) => a.checkInDate.localeCompare(b.checkInDate));
-  const segmentError = (index: number, field: 'checkInDate' | 'checkOutDate' | 'roomType' | 'sharedWithName') => {
+  const segmentError = (index: number, field: 'checkInDate' | 'checkOutDate' | 'roomType' | 'sharedWithName' | 'accommodationRateCategory') => {
     const row = visibleSegments[index];
     if (fieldError?.field === `operativeStaySegments.${index}.${field}`) return fieldError.message;
     if (!segmentDraft || !row) return undefined;
     if (field === 'checkInDate') {
       if (!row.checkInDate) return 'Bitte eine Anreise angeben.';
-      if (row.checkInDate < stay.arrivalDate) return 'Der Abschnitt beginnt vor der operativen Anreise.';
       if (orderedSegments.some(other => other !== row && other.checkInDate <= row.checkInDate
           && other.checkOutDate > row.checkInDate)) return 'Der Abschnitt überschneidet sich mit einem anderen Abschnitt.';
     }
     if (field === 'checkOutDate') {
       if (!row.checkOutDate || row.checkOutDate <= row.checkInDate) return 'Abreise muss nach der Anreise liegen.';
-      if (row.checkOutDate > stay.departureDate) return 'Der Abschnitt endet nach der operativen Abreise.';
     }
     if (field === 'roomType' && !row.roomType) return 'Bitte einen Zimmertyp wählen.';
     if (field === 'sharedWithName' && row.sharedWithName?.trim() && row.roomType !== 'Double shared')
@@ -211,7 +209,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   if (orderedSegments.length) segmentGaps.push({from: orderedSegments.at(-1)!.checkOutDate, until: stay.departureDate});
   const canEditSegments = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED'
     && !athlete?.single_room_decision_id && athlete?.single_room_status !== 'APPROVED_EXTRA'
-    && !athlete?.accommodationRateApprovalId;
+    && !athlete?.accommodationRateApprovalId && !stay.releaseRequirement;
   const roomTypeValue = stay.requirement === 'REQUIRED' ? stay.roomType : '';
   const editableWish = permissions.canEdit && !saving && !booked && stay.requirement === 'REQUIRED' && !stay.releaseRequirement;
   const shared = /shared/i.test(stay.roomType);
@@ -241,15 +239,28 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   const roomChanged = stay.roomType !== (athlete?.roomType?.toLowerCase() === 'no room' ? '' : athlete?.roomType || '') || stay.partner !== (athlete?.sharedWithName || '');
   const dirty = functionChanged || stay.requirementTouched || roomChanged || datesChanged || stay.note !== (athlete?.internalNote || '')
     || stay.rate !== (athlete?.accommodationRateCategory || 'STANDARD');
+  const reportedStays = (reportedRequests ?? []).flatMap(request => {
+    const start = request.arrivalDate?.slice(0, 10);
+    const end = request.departureDate?.slice(0, 10);
+    return start && end && start < end && request.roomType === 'Double shared'
+      ? [{checkInDate: start, checkOutDate: end, roomType: request.roomType, sharedWithName: request.partner || null}] : [];
+  }).sort((a, b) => a.checkInDate.localeCompare(b.checkInDate));
+  const hasSeparateWishes = reportedStays.length === 2 && reportedStays[0].checkOutDate <= reportedStays[1].checkInDate;
   const startSplit = () => {
-    const cut = new Date(stay.arrivalDate);
+    setSaveError(null);
+    setFieldError(undefined);
+    if (hasSeparateWishes) {
+      setSegmentDraft(reportedStays.map(row => ({...row, accommodationRateCategory: stay.rate})));
+      return;
+    }
+    const cut = new Date(`${stay.arrivalDate}T00:00:00Z`);
     cut.setUTCDate(cut.getUTCDate() + 1);
-    const split = cut.toISOString().slice(0, 10);
-    if (split >= stay.departureDate) {
+    if (!Number.isFinite(cut.getTime()) || !stay.departureDate || cut.toISOString().slice(0, 10) >= stay.departureDate) {
       setSaveError('Der Aufenthalt muss mindestens zwei Nächte umfassen.');
       return;
     }
-    const wish = {roomType: stay.roomType, sharedWithName: stay.partner || null};
+    const split = cut.toISOString().slice(0, 10);
+    const wish = {roomType: stay.roomType, sharedWithName: stay.partner || null, accommodationRateCategory: stay.rate};
     setSegmentDraft([{...wish, checkInDate: stay.arrivalDate, checkOutDate: split},
       {...wish, checkInDate: split, checkOutDate: stay.departureDate}]);
   };
@@ -272,7 +283,7 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     && hasReportedPartner && Boolean(stay.partner.trim());
   const partnerError = fieldError?.field === 'sharedWithName' ? fieldError.message : undefined;
   const save = async (advance = false) => {
-    if (!athlete || invalidSegments || invalidStay || partnerNeedsResolution || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
+    if (!athlete || invalidSegments || (segmentDraft === null && (invalidStay || partnerNeedsResolution)) || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)) return;
     setSaving(true);
     setSaveError(null);
     setFieldError(undefined);
@@ -281,8 +292,13 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
         ...(functionChanged ? {officialFunction, expectedOfficialFunction: athlete.function || ''} : {}),
         ...(operativeReason.trim() ? {operativeReason: operativeReason.trim()} : {}),
       };
+      const segmentDates = segmentDraft?.length ? {
+        arrivalDate: [stay.arrivalDate, ...segmentDraft.map(row => row.checkInDate)].filter(Boolean).sort()[0],
+        departureDate: [stay.departureDate, ...segmentDraft.map(row => row.checkOutDate)].sort().at(-1),
+      } : {};
       const updated = await api.updateAthlete(athlete.id, segmentDraft !== null ? {
         ...audit,
+        ...(segmentDraft.length ? {...segmentDates, expectedStayDates} : {}),
         operativeStaySegments: segmentDraft, expectedStaySegments: savedSegments,
       } : {
         ...audit,
@@ -432,8 +448,10 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
               onClick={() => setStay(current => ({...current, requirementTouched: true, releaseRequirement: true}))}>Zur FIS-Meldung zurückkehren</Button>}
           {stay.releaseRequirement && <Typography variant="body2" sx={{ mt: 1 }}>Die eindeutige FIS-Meldung wird beim Speichern übernommen.</Typography>}
           </>}
-          {!usesSegments && canEditSegments && stay.arrivalDate && stay.departureDate &&
-            <Button size="small" disabled={dirty} onClick={startSplit}>Aufenthalt teilen</Button>}
+          {!usesSegments && canEditSegments && athlete?.accommodationRequirement === 'REQUIRED'
+            && (hasSeparateWishes || (stay.arrivalDate && stay.departureDate)) &&
+            <Button size="small" disabled={stay.note !== (athlete.internalNote || '') || (!hasSeparateWishes && invalidStay)}
+              onClick={startSplit}>Aufenthalt teilen</Button>}
           {usesSegments && <>
             <Typography variant="subtitle2">Aufenthaltsabschnitte</Typography>
             {visibleSegments.map((row, index) => <Box key={row.id ?? index} sx={{mt: 2}}>
@@ -461,6 +479,14 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
                   disabled={segmentDraft === null || saving || (row.roomType !== 'Double shared' && !row.sharedWithName)}
                   error={Boolean(segmentError(index, "sharedWithName"))} helperText={segmentError(index, "sharedWithName")}
                   onChange={event => changeSegment(index, {sharedWithName: event.target.value})}/>
+                <TextField select size="small" label={`Unterkunftstarif Abschnitt ${index + 1}`}
+                  value={row.accommodationRateCategory ?? stay.rate} disabled={segmentDraft === null || saving}
+                  error={Boolean(segmentError(index, 'accommodationRateCategory'))}
+                  helperText={segmentError(index, 'accommodationRateCategory')}
+                  onChange={event => changeSegment(index, {accommodationRateCategory: event.target.value as AccommodationRateCategory})}>
+                  <MenuItem value="STANDARD">Standard</MenuItem>
+                  <MenuItem value="SPECIAL">Sondertarif</MenuItem>
+                </TextField>
               </FieldGrid>
               {segmentDraft && segmentDraft.length > 2 && <Button size="small" disabled={saving}
                 onClick={() => {setFieldError(undefined); setSegmentDraft(segmentDraft.filter((_, i) => i !== index));}}>Abschnitt {index + 1} entfernen</Button>}
@@ -477,7 +503,6 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
             {segmentDraft?.length === 0 && <Typography variant="body2">Beim Speichern gilt wieder der ursprüngliche operative Zeitraum.</Typography>}
             {segmentDraft !== null && <Button size="small" disabled={saving} onClick={() => setSegmentDraft(null)}>Abschnittsänderungen verwerfen</Button>}
             {booked && <Typography variant="body2">Gebuchte Aufenthalte in der Disposition teilen oder bearbeiten.</Typography>}
-            {rateField}
           </>}
           <Divider sx={{ my: 2 }} />
           <Typography variant="subtitle2" sx={{ mb: 1 }}>Tatsächliche Buchung</Typography>
@@ -545,9 +570,9 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
     <DialogActions sx={{ px: { xs: 2, sm: 3 }, py: 2, flexWrap: 'wrap' }}>
       <Button onClick={close} disabled={saving}>Abbrechen</Button>
       {permissions.canEdit && <Button variant={position ? 'outlined' : 'contained'} onClick={() => void save()}
-        disabled={saving || invalidSegments || invalidStay || partnerNeedsResolution || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
+        disabled={saving || invalidSegments || (segmentDraft === null && (invalidStay || partnerNeedsResolution)) || (stay.requirementTouched && stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>{saving ? 'Speichern…' : 'Speichern'}</Button>}
       {permissions.canEdit && position && <Button variant="contained" onClick={() => void save(true)}
-        disabled={saving || invalidSegments || invalidStay || partnerNeedsResolution || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
+        disabled={saving || invalidSegments || (segmentDraft === null && (invalidStay || partnerNeedsResolution)) || (stay.requirement === 'UNRESOLVED' && !stay.releaseRequirement)}>Speichern &amp; weiter</Button>}
     </DialogActions>
   </Dialog>;
 }

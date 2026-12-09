@@ -1,5 +1,5 @@
 import {Box, Button, Typography} from '@mui/material';
-import type {FisAccommodationRequest} from '../types';
+import type {FisAccommodationRequest, OperativeStaySegment} from '../types';
 
 export function fisAccommodationRequirement(request: FisAccommodationRequest) {
   const type = request.roomType?.trim().toLowerCase();
@@ -15,11 +15,13 @@ type OperativeWish = {
   sharedWithName?: string | null;
   arrivalDate?: string | null;
   departureDate?: string | null;
+  operativeStaySegments?: OperativeStaySegment[];
 };
 
 export function matchesOperativeWish(request: FisAccommodationRequest, operative?: OperativeWish | null) {
   const normalize = (value?: string | null) => (value ?? '').trim().toLocaleLowerCase('de');
   const need = fisAccommodationRequirement(request);
+  if (operative?.operativeStaySegments?.length) return request.matchesDecision === true;
   return Boolean(operative && need && need === (operative.accommodationRequirement ?? 'REQUIRED')
     && request.matchesDecision !== false
     && (need === 'NO_ROOM' || (normalize(request.roomType) === normalize(operative.roomType)

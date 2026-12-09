@@ -226,9 +226,11 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
   return athletes.map((athlete) => {
     const personAssignments = assignments.get(athlete.id) || [];
     const segments: ListSegment[] = personAssignments.map(({booking,roommate}) => {
+      const occupant = booking.occupants.find(o=>o.athlete.id===athlete.id)?.athlete;
       const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') =>
-        accommodationSurchargeLabel(athlete, booking.countsAsSingle ? surchargeEvidence.get(athlete.id) : undefined, reason);
-      const assessment=booking.occupants.find(o=>o.athlete.id===athlete.id)?.athlete.stayWindow;
+        accommodationSurchargeLabel({...athlete, accommodationRateCategory: occupant?.accommodationRateCategory ?? athlete.accommodationRateCategory},
+          booking.countsAsSingle ? surchargeEvidence.get(athlete.id) : undefined, reason);
+      const assessment=occupant?.stayWindow;
       const explicit = bookingInventoryId(booking);
       const inventory=inventoriesByHotelAndRoomType.get(`${booking.hotel.id}/${booking.roomType?.id}`)?.find(item =>
         explicit ? item.id === explicit :
