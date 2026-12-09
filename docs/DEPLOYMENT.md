@@ -63,7 +63,55 @@ Docker-Credential-Store verwenden oder die Docker-Konfiguration des
 Betriebskontos vor fremdem Zugriff schützen. Token und Runtime-Env-Dateien
 bleiben auf dem Server bzw. im Passwortmanager.
 
-## Vor dem Update
+## Deployment per Skript
+
+Das Skript wird im bestehenden Deployment-Checkout des jeweiligen Stacks
+ausgeführt. Es braucht Bash, Git, Python 3, `flock`, Docker Compose ab 2.24.4
+und Zugriff auf GitHub Actions sowie GHCR. Die einmalige GHCR-Anmeldung steht oben.
+Für die öffentliche Actions-API genügt normalerweise der anonyme Zugriff.
+Bei einem API-Limit kann optional ein GitHub-Token mit lesendem Actions-Zugriff
+über `GITHUB_TOKEN` bereitgestellt werden. Die GHCR-Anmeldung bleibt davon getrennt.
+
+```bash
+./deploy.sh test
+./deploy.sh prod
+./deploy.sh test "$PREVIOUS_TEST_VERSION"
+./deploy.sh prod "$PREVIOUS_PROD_VERSION"
+```
+
+Der jeweilige Checkout muss das Skript und die passende Compose-Konfiguration
+bereits enthalten. Der Aufruf wählt ohne Versionsangabe die neueste erfolgreiche
+Veröffentlichung auf `dev` für TEST oder `main` für PROD. Er lädt alle drei
+Images genau dieses Builds, bevor er Container ändert. Eine explizite Version
+muss ebenfalls zu einem erfolgreichen Lauf des passenden Branches gehören.
+Für Rollbacks den Wert im Format `SHA-RUN_ID-RUN_ATTEMPT` ohne Präfix übergeben.
+
+PROD leitet Projektname und Reihenfolge der Compose-Dateien aus den
+Container-Labels des bestehenden Stacks ab. Bei einem fehlenden Backend dienen
+die Labels von PostgreSQL als Quelle. Vorhandene Overrides müssen an den
+hinterlegten Pfaden lesbar sein. Abweichende Images, Datenbankziele oder
+Volume-Zuordnungen führen zum Abbruch. TEST bleibt an das Projekt
+`incoming-test` und die beiden TEST-/Basisdateien gebunden.
+
+Vor PROD muss ein erfolgreiches Backup der letzten 48 Stunden vorliegen.
+Das Skript prüft den Restore-Status, die tatsächliche Dump-Datei und ihre
+Lesbarkeit mit `pg_restore --list`. Den Rollout im Wartungsfenster starten
+und laufende Imports oder Restores vorher abschließen. Ein Merge nach
+`main` gibt das Release frei. Der manuelle Skriptaufruf startet das Deployment
+ohne weitere Bestätigungsabfrage. Das Skript verwendet den vorhandenen
+Backend-Entrypoint für Migrationen und prüft die Gesundheit der Dienste.
+PostgreSQL bleibt gestartet. Bei einem Fehler endet die Befehlsfolge.
+
+Die vorherigen Image-Referenzen und Image-IDs stehen im Deploy-Protokoll
+unter `git rev-parse --git-path incoming-deploy-test.log` bzw.
+`git rev-parse --git-path incoming-deploy-prod.log`. Vor dem Start einer
+älteren Version die Kompatibilität zum aktuellen Datenbankschema prüfen.
+Ein Image-Rollback setzt keine Migration zurück. Das Skript startet keine
+Datenbank-Restores.
+
+## Manuelle Einzelbefehle
+
+### Vor dem Update
 
 Maßgeblich für PROD ist die vorhandene `docker-compose.yml` aus dem
 Betriebscheckout. Das [bisherige VPS-Runbook](go-live-infrastructure-restore.md#rollout-auf-dem-bestehenden-vps--ausschließlich-durch-operator)
