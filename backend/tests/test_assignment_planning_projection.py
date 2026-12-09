@@ -316,6 +316,7 @@ class AssignmentPlanningProjectionTest(unittest.TestCase):
         self.assertEqual([(item['name'], item['displayName']) for item in occupant['competitions']],
                          [('Big Air M', 'Snowboard Big Air'), ('Slopestyle M', 'Snowboard Slopestyle')])
         self.assertEqual(len({item['id'] for item in occupant['competitions']}), 2)
+        self.assertEqual({(item['sport'], item['family']) for item in occupant['competitions']}, {('Snowboard', 'Snowboard')})
         booked = next(b for h in planning['hotels'] for slot in h['slots'] for b in slot['bookings'])
         self.assertEqual(booked['occupants'][0]['competitions'], occupant['competitions'])
 

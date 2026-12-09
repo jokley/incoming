@@ -350,7 +350,7 @@ export interface RoomBookingUnitOccupant extends AccommodationRateFields, Accomm
   lastname: string;
   nationCode: string;
   discipline?: string | null;
-  competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName'>>;
+  competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName'> & {sport?: string; family?: string | null}>;
   quotaDisciplines?: string[];
   approvedQuotaDisciplines?: string[];
   approvedQuotaContexts?: Array<{ nationCode: string; discipline: string; gender: string }>;
@@ -433,7 +433,7 @@ export interface AssignmentGridBooking {
     firstname: string;
     lastname: string;
     discipline?: string | null;
-    competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName'>>;
+    competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName'> & {sport?: string; family?: string | null}>;
     quotaDisciplines?: string[];
     approvedQuotaDisciplines?: string[];
     approvedQuotaContexts?: Array<{ nationCode: string; discipline: string; gender: string }>;

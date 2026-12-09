@@ -58,14 +58,14 @@ test('gender-specific events form neutral options with all IDs and distinct pers
   // Existing gender filtering remains an independent AND condition.
   assert.deepEqual(people.filter(p=>matchesCompetitionSelection(p,selected) && p.gender==='M').map(p=>p.id),['1','3']);
   assert.deepEqual(people.filter(p=>matchesCompetitionSelection(p,selected) && p.gender==='W').map(p=>p.id),['2']);
-  assert.deepEqual(toggleCompetitionGroup(big,['hm']),['hm','bm','bw']);
+  assert.deepEqual(toggleCompetitionGroup(big,['hm']),['hm','Big Air']);
 });
 
 test('team labels use structured event names and legacy exact-name selections remain supported',()=>{
   const team=competition('team','Mixed Parallel Team','Parallel Team');
   const snowboardTeam=competition('cross','Mixed Snowboard Cross Team','Snowboard Cross Team');
   const groups=competitionFilterGroups([{id:'1',competitions:[team,snowboardTeam]}]);
-  assert.deepEqual(groups.map(g=>g.label),['Parallel Team','Snowboard Cross']);
+  assert.deepEqual(groups.map(g=>g.label),['Parallel','Snowboard Cross']);
   const big=competitionFilterGroups(people)[0];
   assert.equal(competitionGroupSelected(big,[bigM.name]),true);
   assert.deepEqual(toggleCompetitionGroup(big,[bigM.name,'hm']),['hm']);
@@ -75,10 +75,10 @@ test('team labels use structured event names and legacy exact-name selections re
 
 test('structured displayName takes precedence and fallback normalization is deterministic',()=>{
   const group=competitionFilterGroups([{id:'1',competitions:[competition('x','Unrelated official name','Parallel Slalom')]}]);
-  assert.equal(group[0].label,'Parallel Slalom');
+  assert.equal(group[0].label,'Parallel');
   const fallback=competitionFilterGroups([{id:'1',competitions:[competition('m',"Men's Parallel Giant Slalom",''),competition('w',"Women's Parallel Giant Slalom",'')]}]);
   assert.equal(fallback.length,1);
-  assert.equal(fallback[0].label,'Parallel Giant Slalom');
+  assert.equal(fallback[0].label,'Parallel');
   assert.equal(fallback[0].count,1);
 });
 
@@ -90,4 +90,24 @@ test('Aerials and Aerials Team yield one option while a multi-person matches eac
   assert.deepEqual(groups.map(group => [group.value, group.count]), [['Aerials',2],['Halfpipe',1]]);
   assert.deepEqual(rows.filter(person => matchesCompetitionSelection(person, groups[0].competitionIds)).map(p=>p.id), ['single','multi']);
   assert.deepEqual(rows.filter(person => matchesCompetitionSelection(person, groups[1].competitionIds)).map(p=>p.id), ['multi']);
+});
+
+
+test('compact discipline and sport area must match the same membership', () => {
+  const ski = {...competition('fs', 'Ski Slopestyle', 'Ski Slopestyle'), sport:'Freeski'};
+  const cross = competition('sb', 'Snowboard Cross', 'Snowboard Cross');
+  const slope = competition('ss', 'Snowboard Slopestyle', 'Snowboard Slopestyle');
+  const mixed = {competitions:[ski,cross]};
+  assert.equal(matchesCompetitionSelection(mixed,['Slopestyle'],['Snowboard']),false);
+  assert.equal(matchesCompetitionSelection(mixed,['Slopestyle'],['Freestyle']),true);
+  assert.equal(matchesCompetitionSelection(mixed,['Ski Cross','Slopestyle'],['Snowboard','Freestyle']),true);
+  assert.equal(matchesCompetitionSelection({competitions:[slope]},['Slopestyle'],['Snowboard']),true);
+  assert.equal(matchesCompetitionSelection(mixed,['Ski Cross'],['Snowboard']),false);
+  assert.equal(matchesCompetitionSelection(mixed,['Snowboard Cross'],['Snowboard']),true);
+  const dual = {...competition('mo','Dual Moguls','Dual Moguls'),sport:'Freestyle Ski'};
+  assert.equal(matchesCompetitionSelection({competitions:[dual]},['Moguls'],['Freestyle']),true);
+  for (const name of ['Halfpipe','Big Air']) {
+    assert.equal(matchesCompetitionSelection({competitions:[{...competition('fs', 'Ski '+name, 'Ski '+name),sport:'Freeski'}]},[name],['Freestyle']),true);
+    assert.equal(matchesCompetitionSelection({competitions:[competition('sb', 'Snowboard '+name, 'Snowboard '+name)]},[name],['Snowboard']),true);
+  }
 });

@@ -22,7 +22,7 @@ export function competitionDisplayName(name?: string | null): string {
 /** UI-only discipline label; filter values remain the canonical API values. */
 export function disciplineDisplayName(name?: string | null): string {
   return competitionDisplayName(name)
-    .replace(/^(?:Snowboard|Freeski)\s+(?=(?:Big Air|Halfpipe|Slopestyle)$)/i, '');
+    .replace(/^(?:Snowboard|Freeski|Ski)\s+(?=(?:Big Air|Halfpipe|Slopestyle)$)/i, '');
 }
 
 export function matchesDisciplineMembership(
@@ -53,7 +53,7 @@ export function competitionDisplayList(names?: Array<string | null> | null, fall
     .join(' • ');
 }
 
-export type CompetitionMembership = { name: string; displayName?: string; sport?: string; family?: string };
+export type CompetitionMembership = { name: string; displayName?: string; sport?: string | null; family?: string | null };
 
 const teamBaseNames = new Map([
   ['Aerials Team', 'Aerials'],
@@ -88,7 +88,23 @@ export function competitionSearchText(memberships?: readonly CompetitionMembersh
     [item.name, item.displayName ?? ''])].join(' ');
 }
 
-/** Operational grouping for the disposition UI only. Membership IDs remain canonical. */
+export const listDisciplines = ['Aerials', 'Big Air', 'Halfpipe', 'Moguls', 'Parallel', 'Ski Cross', 'Slopestyle', 'Snowboard Cross'];
+export const listSportAreas = ['Snowboard', 'Freestyle'].map(value => ({value, label: sportAreaLabel(value)}));
+export const listGenderOptions = [
+  {value:'M', label:'Männlich'}, {value:'W', label:'Weiblich'}, {value:'–', label:'Nicht angegeben'},
+];
+
+export function listGender(value?: string | null): string {
+  const normalized = value?.trim().toUpperCase();
+  if (normalized === 'M' || normalized === 'MALE') return 'M';
+  if (normalized === 'W' || normalized === 'F' || normalized === 'FEMALE') return 'W';
+  return '–';
+}
+
+export const membershipSportArea = (membership: CompetitionMembership) =>
+  sportAreaValue(membership.family === undefined ? membership.sport : membership.family);
+
+/** Operational grouping for person lists and disposition. Membership IDs remain canonical. */
 export function dispositionCompetitionGroup(membership: CompetitionMembership): string {
   const base = competitionBaseName(membership);
   if (base === 'Dual Moguls' || base === 'Moguls Team') return 'Moguls';

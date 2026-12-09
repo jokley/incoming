@@ -4,12 +4,12 @@ import {createListRows, groupListRows, filterListRows, type ListFilters} from '.
 import {exportExcel} from './listExports.ts';
 import type {Athlete, RoomBooking} from '../types.ts';
 
-test('person list adds true competition labels without changing canonical filter and export discipline',()=>{
+test('person list preserves original disciplines alongside their compact label',()=>{
  const person={id:'1',firstname:'Synthetic',lastname:'Person',nationCode:'ITA',single_room_status:'NONE',quotaDisciplines:['Freestyle'],
   discipline:'Legacy',disciplines:["Men's Moguls","Men's Dual Moguls"],competitions:[{name:"Men's Moguls"},{name:"Men's Dual Moguls"},{name:"Men's Moguls"}]} as Athlete;
  const [row,official]=createListRows([person,{...person,id:'2',function:'NSA Coach',disciplines:[],competitions:[]}],[]);
  assert.equal(row.eventGroups,'Freestyle');assert.equal(row.competitionNames,"Men's Moguls · Men's Dual Moguls");
- assert.equal(row.competitionLabel,'Multi');assert.deepEqual(row.competitionBases,['Moguls','Dual Moguls']);
+ assert.equal(row.competitionLabel,'Moguls');assert.equal(row.compactDiscipline,'Moguls');assert.deepEqual(row.competitionBases,['Moguls','Dual Moguls']);
  assert.equal(row.discipline,'Moguls • Dual Moguls');
  assert.equal(official.eventGroups,'Freestyle');assert.equal(official.competitionNames,'');
 });
@@ -121,4 +121,39 @@ test('multiple choices match within each filter and combine across filters', () 
  assert.deepEqual(filterListRows(rows,'nations',filters).map(row=>row.bookingId), ['a','b']);
  assert.deepEqual(filterListRows(rows,'nations',{...filters,hint:['single-room','import']}).map(row=>row.bookingId), ['b']);
  assert.deepEqual(filterListRows(rows,'nations',{...filters,nation:['GER','FRA']}), []);
+});
+
+
+test('gender, nation, hotel and sport filters combine and Excel repeats person data per booking',async()=>{
+ const p = {...guest,gender:'F',nationCode:'CHN',competitions:[
+   {id:'ski',name:"Women's Ski Slopestyle",sport:'Freeski'},
+   {id:'cross',name:"Women's Snowboard Cross",sport:'Snowboard'},
+ ]} as Athlete;
+ const men = {...guest,id:'man',gender:'MALE',nationCode:'AUT'} as Athlete;
+ const unknown = {...guest,id:'unknown',gender:'X'} as Athlete;
+ const stays = [booking('a','Hotel A','2027-03-10',true),booking('b','Hotel B','2027-03-15',false)]
+   .map(row => ({...row,occupants:[{...row.occupants[0],athlete:p}]}));
+ const rows = createListRows([p,men,unknown],stays);
+ assert.deepEqual(rows.map(row=>row.gender), ['W','M','–']);
+ const filters: ListFilters = {search:'',athleteRemark:'',internalNote:'',selection:'',discipline:['Slopestyle'],
+  sportArea:['Freestyle'],gender:['M','W'],nation:['CHN','AUT'],role:'',hotel:['Hotel A','Hotel B'],status:'',hint:'',movement:'',period:'',assignedOnly:false};
+ assert.deepEqual(filterListRows(rows,'none',filters).map(row=>row.bookingId), ['a','b']);
+ assert.equal(new Set(filterListRows(rows,'nations',filters).map(row=>row.id)).size,1);
+ assert.deepEqual(filterListRows(rows,'none',{...filters,sportArea:['Snowboard']}), []);
+ const previousDocument=Object.getOwnPropertyDescriptor(globalThis,'document'),create=URL.createObjectURL,timeout=globalThis.setTimeout;
+ let blob:Blob|undefined;
+ try {
+  Object.defineProperty(globalThis,'document',{configurable:true,value:{createElement:()=>({click(){}})}});
+  URL.createObjectURL=value=>{blob=value as Blob;return 'blob:test';};globalThis.setTimeout=(()=>0) as unknown as typeof setTimeout;
+  exportExcel(rows,'none',['gender','sportArea','discipline','arrival']);
+  const xml=await blob!.text();
+  assert.equal((xml.match(/>Weiblich</g)||[]).length,2);
+  assert.match(xml,/>Männlich</);
+  assert.match(xml,/>–</);
+  assert.match(xml,/Snowboard · Freestyle \/ Freeski/);
+  assert.match(xml,/Slopestyle · Snowboard Cross/);
+ } finally {
+  if(previousDocument) Object.defineProperty(globalThis,'document',previousDocument);else Reflect.deleteProperty(globalThis,'document');
+  URL.createObjectURL=create;globalThis.setTimeout=timeout;
+ }
 });

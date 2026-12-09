@@ -1298,7 +1298,9 @@ def _build_partial_unit_variant(unit, occupant):
 
 
 def _planning_competitions(athlete):
-    return [{'id': str(item.id), 'name': item.name, 'displayName': item.display_name}
+    from competitions import competition_athlete_family
+    return [{'id': str(item.id), 'name': item.name, 'displayName': item.display_name,
+             'sport': item.sport, 'family': competition_athlete_family(item)}
             for item in athlete.competitions]
 
 

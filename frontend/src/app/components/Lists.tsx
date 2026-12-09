@@ -1,23 +1,23 @@
+import { listDisciplines, listGenderOptions, listSportAreas } from '../services/competitionPresentation';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
-import { Check, ChevronDown, Minus, NotebookPen } from 'lucide-react';
+import { Check, Minus, NotebookPen } from 'lucide-react';
 import { api } from '../services/api';
 import type { Athlete, Hotel, RoomBooking } from '../types';
 import type { OfficialQuotaUsage } from '../services/fisRules';
 import { ContentCard, EmptyState, ErrorState, LoadingState, PageHeader, SortableTableHead, SplitPageLayout, StatusChip, sortTableRows, type SortState } from '../design-system';
-import { createContingentRows, createHotelContactRows, summarizeHotelContactRows, createListRows, filterContingentRows, filterListRows, groupListRows, formatListDates, selectedValues, type FilterSelection, type ContingentFilters, type ContingentRow, type HotelContactRow, type ListFilters, type ListKind, type ListRow } from '../lists/listEngine';
+import { createContingentRows, createHotelContactRows, summarizeHotelContactRows, createListRows, filterContingentRows, filterListRows, groupListRows, formatListDates, type ContingentFilters, type ContingentRow, type HotelContactRow, type ListFilters, type ListKind, type ListRow } from '../lists/listEngine';
 import { contingentExportColumns, defaultPersonExportKeys, exportContingentsExcel, exportExcel, exportHotelOverviewExcel, hotelExportColumns, personExportColumns } from '../lists/listExports';
 import { assignmentWorkspaceHref } from '../services/auditActivity';
-import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-import { OverviewToolbar, OverviewSummaryHeader, listControlClass } from './operations-list/OperationsListChrome';
+import { OverviewToolbar, OverviewSummaryHeader, SelectFilter } from './operations-list/OperationsListChrome';
 
 const initialFilters: ListFilters = { search: '', athleteRemark: '', internalNote: '', selection: '', discipline: '', nation: '', role: '', hotel: '', status: '', hint: '', movement: '', period: '', assignedOnly: false };
 const initialContingentFilters: ContingentFilters = { search: '', hotel: '', roomType: '', region: '', halfBoard: false, skiRoom: false };
 const formatDate = (date: string) => date ? formatListDates(date) : '—';
 const roomCode = (value: string) => value.toUpperCase().match(/(?:^|\s|\/)(EZ|DZ|APP)(?=\s|\/|:|$)/)?.[1] || value;
 const listColumns: Array<{ key: keyof ListRow & string; label: string }> = ([
-  ['room','Zimmer'], ['roomType','Art'], ['name','Name'], ['nation','Nation'], ['discipline','Disziplin / Event'], ['role','Funktion'], ['stayWindow','Zusatznächte'], ['arrival','Anreise'], ['departure','Abreise'], ['firstMeal','First Meal'], ['lastMeal','Last Meal'], ['specialMeal','Special Meal'], ['lateCheckout','Late Checkout'], ['singleRoomSpecialStatus','EZ-Sonderstatus'], ['fisAccommodationDeviation','Abweichung FIS'], ['specialRateSurcharge','Sondertarif'], ['approvedExtraSingleSurcharge','Zusatz-EZ'], ['surcharge','Mehrpreis'], ['roommate','Zimmerpartner'], ['quotaEvaluation','Einzelnutzung (EZ-Wertung)'], ['athleteRemark','Bemerkung Athlet'], ['internalNote','Bemerkung Intern'],
+  ['room','Zimmer'], ['roomType','Art'], ['name','Name'], ['nation','Nation'], ['gender','Geschlecht'], ['sportArea','Sportbereich'], ['discipline','Disziplin / Event'], ['role','Funktion'], ['stayWindow','Zusatznächte'], ['arrival','Anreise'], ['departure','Abreise'], ['firstMeal','First Meal'], ['lastMeal','Last Meal'], ['specialMeal','Special Meal'], ['lateCheckout','Late Checkout'], ['singleRoomSpecialStatus','EZ-Sonderstatus'], ['fisAccommodationDeviation','Abweichung FIS'], ['specialRateSurcharge','Sondertarif'], ['approvedExtraSingleSurcharge','Zusatz-EZ'], ['surcharge','Mehrpreis'], ['roommate','Zimmerpartner'], ['quotaEvaluation','Einzelnutzung (EZ-Wertung)'], ['athleteRemark','Bemerkung Athlet'], ['internalNote','Bemerkung Intern'],
 ] as const).map(([key, label]) => ({ key, label }));
 const tableClass = 'w-max min-w-full table-auto border-separate border-spacing-0 text-left text-xs [&_:is(th,td)]:max-w-96';
 const groupRowClass = 'h-9 border-y border-[var(--ops-border)] bg-[var(--ops-surface-raised)] text-[var(--ops-text)]';
@@ -41,7 +41,7 @@ export function DataRows({ rows, showHotel, navigate }: { rows: ListRow[]; showH
     <td className="px-2 py-1">{(row.segments.length?row.segments:[row]).map(segment=><div key={segment.bookingId} className="min-h-5"><button title={segment.roomNote} className="font-medium text-[var(--ops-text-muted)] hover:text-[var(--ops-primary)] hover:underline" onClick={() => navigate(assignmentWorkspaceHref({ bookingId: segment.bookingId, hotelId: segment.hotelId, personId: row.id }))}>{segment.room}</button></div>)}</td>
     <td className="px-2 py-1 text-[10px] font-semibold text-[var(--ops-text-subtle)]">{segmentValues(row,'roomType')}</td>
     <td className="whitespace-nowrap px-2 py-1"><button className="text-xs font-bold hover:text-[var(--ops-primary)] hover:underline" onClick={() => navigate(`/athletes?athleteId=${row.id}`)}>{row.name}</button></td>
-    <td className="px-2 py-1 font-bold">{row.nation}</td><td className="px-2 py-1"><span className="block">{row.eventGroups}</span><span title={row.competitionNames || undefined} className="block whitespace-normal text-[10px] text-[var(--ops-text-muted)]">{row.competitionLabel}</span></td><td className="px-2 py-1 font-semibold">{row.role}</td>
+    <td className="px-2 py-1 font-bold">{row.nation}</td><td className="px-2">{row.gender}</td><td className="px-2">{row.sportArea}</td><td className="px-2 py-1"><span className="block">{row.eventGroups}</span><span title={row.competitionNames || undefined} className="block whitespace-normal text-[10px] text-[var(--ops-text-muted)]">{row.compactDiscipline || row.competitionLabel}</span></td><td className="px-2 py-1 font-semibold">{row.role}</td>
 <td className="px-2 py-1"><span className="inline-block max-w-60 whitespace-normal rounded-md bg-[var(--ops-surface-overlay)] px-1.5 py-1 text-[10px] leading-4 text-[var(--ops-text)]" title={`Event: ${row.eventPeriod||'Unklar'} · Unterkunftsfenster: ${row.allowedStay||'Unklar'} · Aufenthalt: ${row.assessedStay||'Unklar'}${row.segments.length>1?` · Segmente: ${row.segments.map(s=>`${s.hotel} ${s.arrival}–${s.departure}: ${s.stayWindow||'keine Zusatznächte'}`).join(' · ')}`:''} · ${row.hotelStayNote||''}`}>{row.stayWindow||'—'}</span></td>
     <td className="px-2 py-1 tabular-nums text-[var(--ops-text-muted)]">{segmentValues(row,'arrival')}</td><td className="px-2 py-1 tabular-nums text-[var(--ops-text-muted)]">{segmentValues(row,'departure')}</td>
     {[row.firstMeal, row.lastMeal, row.specialMeal, row.lateCheckout, row.singleRoomSpecialStatus, row.fisAccommodationDeviation || '—', row.specialRateSurcharge, row.approvedExtraSingleSurcharge, row.surcharge].map((value, cell) => <td key={cell} className="px-2 py-1 text-[var(--ops-text-muted)]">{value}</td>)}
@@ -66,7 +66,10 @@ function PersonsList({ rows: allRows, initialGroup, initialFilters: seededFilter
   const toggleSort = (key: keyof ListRow & string) => setSort(current => ({ key, direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc' }));
   return <div className="flex min-h-0 flex-1 flex-col gap-3">
     <OverviewToolbar search={filters.search} onSearchChange={value => update('search', value)} searchPlaceholder="Person, Bewerb, Zimmer oder Bemerkung suchen" grouping={groupBy} onGroupingChange={value => { setGroupBy(value as ListKind); setSort({key:value === 'hotels' ? 'room' : 'name',direction:'asc'}); update('selection', ''); }} groupingOptions={[{value:'none',label:'Keine'},{value:'hotels',label:'Hotel'},{value:'nations',label:'Nation'},{value:'disciplines',label:'Disziplin'},{value:'roles',label:'Funktion'}]} onExport={columns => exportExcel(displayed, groupBy, columns)} exportColumns={personExportColumns} defaultExportKeys={defaultPersonExportKeys} exportDisabled={!rows.length} filters={<>
-      {select('Nation', 'nation', options(allRows, row => row.nation))}{select('Bewerb', 'discipline', [...new Set(allRows.flatMap(row => row.competitionBases ?? []))].sort((a,b) => a.localeCompare(b,'de')))}{select('Funktion', 'role', options(allRows, row => row.role))}{select('Hotel', 'hotel', [...new Set(allRows.flatMap(row => row.segments.map(segment=>segment.hotel)))].sort((a,b)=>a.localeCompare(b,'de')))}
+      {select('Nation', 'nation', options(allRows, row => row.nation))}{select('Disziplin', 'discipline', listDisciplines)}
+      <SelectFilter label="Geschlecht" value={filters.gender ?? ''} values={listGenderOptions} onChange={value => update('gender', value)}/>
+      <SelectFilter label="Sportbereich" resetLabel="Alle Sportbereiche" value={filters.sportArea ?? ''} values={listSportAreas} onChange={value => update('sportArea', value)}/>
+      {select('Funktion', 'role', options(allRows, row => row.role))}{select('Hotel', 'hotel', [...new Set(allRows.flatMap(row => row.segments.map(segment=>segment.hotel)))].sort((a,b)=>a.localeCompare(b,'de')))}
       <SelectFilter label="Status" value={filters.status} values={[{value:'open',label:'Offen'}, {value:'review',label:'Disposition prüfen'}, {value:'conflict',label:'Stammdaten prüfen'}, {value:'current',label:'Aktuell'}]} onChange={value => update('status', value)}/>
       <SelectFilter label="Hinweise" value={filters.hint} values={[{value:'without-room',label:'Offener Unterkunftsbedarf'}, {value:'no-room',label:'Kein Zimmer benötigt'}, {value:'single-room',label:'Einzelzimmer'}, {value:'room-change',label:'Zimmerwechsel'}, {value:'surcharge',label:'Mehrpreis'}, {value:'fis-deviation',label:'Abweichung FIS'}, {value:'import',label:'Importänderung'}, {value:'internal',label:'Bemerkung Intern'}, {value:'athlete',label:'Bemerkung Athlet'}]} onChange={value => update('hint', value)}/>
       <SelectFilter label="Bewegung" value={filters.movement} values={[{value:'arrival',label:'Anreise'}, {value:'departure',label:'Abreise'}]} onChange={value => update('movement', value)}/>
@@ -99,34 +102,6 @@ function ContingentsList({ hotels, navigate }: { hotels: Hotel[]; navigate: Retu
  return <div className="flex min-h-0 flex-1 flex-col gap-3"><OverviewToolbar search={filters.search} onSearchChange={value=>update('search',value)} searchPlaceholder="Hotel, Zimmerart oder Region suchen" grouping={group} onGroupingChange={setGroup} groupingOptions={[{value:'none',label:'Keine'},{value:'hotel',label:'Hotel'},{value:'region',label:'Region'},{value:'roomType',label:'Zimmerart'}]} onExport={columns => exportContingentsExcel(rows, columns)} exportColumns={contingentExportColumns} exportDisabled={!rows.length} filters={<>{<SelectFilter label="Hotel" value={filters.hotel} values={options(allRows,row=>row.hotel)} onChange={value=>update('hotel',value)}/>} {<SelectFilter label="Zimmerart" value={filters.roomType} values={options(allRows,row=>row.roomType)} onChange={value=>update('roomType',value)}/>} {<SelectFilter label="Region" value={filters.region} values={options(allRows,row=>row.region)} onChange={value=>update('region',value)}/>}<label className="flex items-center gap-1 text-[11px]"><input type="checkbox" checked={filters.halfBoard} onChange={e=>update('halfBoard',e.target.checked)}/>HP</label><label className="flex items-center gap-1 text-[11px]"><input type="checkbox" checked={filters.skiRoom} onChange={e=>update('skiRoom',e.target.checked)}/>SR</label></>}/><OverviewSummaryHeader metrics={[{id:'contingents',label:'Kontingente',value:rows.length,emphasis:true},{id:'rooms',label:'Zimmer (Kontingentsumme)',value:totals.rooms},{id:'beds',label:'Betten (Kontingentsumme)',value:totals.beds}]}/><ContentCard className="flex min-h-0 flex-1 flex-col overflow-hidden"><TableTitle title="Kontingente" count={`${rows.length} gefilterte Kontingente · Vereinbarungen je Intervall; Zuweisungen siehe Hotelübersicht`}/>{!rows.length?<Empty/>:<div className={tableScrollClass}><table className={tableClass}><thead className={tableHeadClass}><tr className="h-8 text-[10px] uppercase tracking-wider text-[var(--ops-text-subtle)]">{([['hotel','Hotel'],['roomType','Zimmerart'],['region','Region'],['availableFrom','Von'],['availableUntil','Bis'],['totalRooms','Vereinbarte Zimmer'],['totalBeds','Vereinbarte Betten']] as const).map(([key,label])=><SortableTableHead key={key} column={key} label={label} sort={sort} onSort={toggle}/>)}</tr></thead>{groups.map(([label,entries])=><tbody key={label}>{group!=='none'&&<tr className={groupRowClass}><td colSpan={7} className="h-8 border-y border-[var(--ops-border)] px-2.5 text-[11px] font-bold">{label} <span className="ml-1 font-medium text-[var(--ops-text-muted)]">· {entries.length} Kontingente</span></td></tr>}{entries.map((row,index)=><tr key={row.id} className={`${index%2?'bg-[var(--ops-surface-elevated)]/45':'bg-[var(--ops-surface)]'} ${dataRowClass}`}><td className="px-2 py-1.5"><button className="font-bold hover:text-[var(--ops-primary)] hover:underline" onClick={()=>navigate(`/hotels?hotelId=${row.hotelId}`)}>{row.hotel}</button></td><td className="px-2 font-semibold">{row.roomType}</td><td className="px-2">{row.region}</td><td className="px-2">{formatDate(row.availableFrom)}</td><td className="px-2">{formatDate(row.availableUntil)}</td>{[row.totalRooms,row.totalBeds].map((value,i)=><td key={i} className="px-2 text-right tabular-nums">{value ?? '—'}</td>)}</tr>)}</tbody>)}</table></div>}</ContentCard></div>;
 }
 
-function SelectFilter({ label, value, values, onChange }: {
-  label: string;
-  value: FilterSelection;
-  values: Array<string | { value: string; label: string }>;
-  onChange: (value: string[]) => void;
-}) {
-  const selected = selectedValues(value);
-  return <Popover>
-    <PopoverTrigger asChild>
-      <button type="button" className={`${listControlClass} flex items-center justify-between gap-1`} aria-label={`${label} filtern`}>
-        <span className="truncate">{label}{selected.length ? ` (${selected.length})` : ''}</span><ChevronDown size={12}/>
-      </button>
-    </PopoverTrigger>
-    <PopoverContent align="start" aria-label={`${label} filtern`} className="w-64 space-y-2 p-3">
-      <button type="button" className="text-xs text-[var(--ops-primary)] hover:underline" onClick={() => onChange([])}>Auswahl zurücksetzen</button>
-      <div className="max-h-64 space-y-1 overflow-y-auto">
-        {values.map(entry => {
-          const option = typeof entry === 'string' ? { value: entry, label: entry } : entry;
-          return <label key={option.value} className="flex items-center gap-2 text-xs">
-            <input type="checkbox" checked={selected.includes(option.value)} onChange={event =>
-              onChange(event.target.checked ? [...selected, option.value] : selected.filter(item => item !== option.value))}/>
-            {option.label}
-          </label>;
-        })}
-      </div>
-    </PopoverContent>
-  </Popover>;
-}
 function TableTitle({title,count}:{title:string;count:string}) { return <div className="border-b border-[var(--ops-divider)] px-3 py-2"><h2 className="text-xs font-extrabold">{title}</h2><p className="text-[10px] text-[var(--ops-text-muted)]">{count} · read-only Live-Daten</p></div>; }
 function Empty(){return <div className="p-5"><EmptyState title="Keine Einträge" description="Passen Sie Suche oder Filter an."/></div>;}
 
