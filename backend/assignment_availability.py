@@ -70,8 +70,12 @@ def standard_join_period(booking, start, end, *, shared_use):
     from app import _room_type_label
     if booking.check_in_date == start and booking.check_out_date == end:
         return (start, end), None
-    if (booking.hotel.accommodation_type == 'EXTERNAL' or not booking.room_type
-            or booking.room_type.apartment_layout or _room_type_label(booking.room_type.name) == 'appartment'
+    room_type = booking.room_type
+    layout = room_type.apartment_layout if room_type else None
+    single_double_apartment = (layout and layout['bedrooms'] == [2]
+                               and room_type.max_persons == 2 and booking.bedroom_index == 1)
+    if (booking.hotel.accommodation_type == 'EXTERNAL' or not room_type
+            or ((layout or _room_type_label(room_type.name) == 'appartment') and not single_double_apartment)
             or not (booking.room_number or '').strip()
             or booking.effective_counts_as_single or not shared_use
             or not booking.check_in_date or not booking.check_out_date
