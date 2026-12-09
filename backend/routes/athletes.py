@@ -291,25 +291,39 @@ def add_accommodation_decision(data, athlete, requests):
     matches = []
     reasons = set()
     requirement_sources = set()
-    if manual and requirement != 'UNRESOLVED':
+    segments = getattr(athlete, 'operative_stay_segments', None) or []
+    if (manual or segments) and requirement != 'UNRESOLVED':
         for reported in requests:
             source = source_requirement([reported['roomType']])[0]
             if source:
                 wish = accommodation_wish(source, reported['roomType'], reported['partner'])
                 differences = set()
+                actual = current
                 if requirement == 'NO_DISPO':
                     differences.add('No Dispo')
                 elif requirement != source:
                     differences.add('Unterkunftsbedarf')
                 elif requirement == 'REQUIRED':
-                    if current[1] != wish[1]:
+                    if segments:
+                        arrival = str(reported.get('arrivalDate') or '')[:10]
+                        departure = str(reported.get('departureDate') or '')[:10]
+                        segment = next((row for row in segments if reported.get('family') and row.get('family') == reported['family']), None)
+                        if not segment and arrival and departure:
+                            segment = next((row for row in segments if row['checkInDate'] == arrival), None)
+                            segment = segment or next((row for row in segments
+                                if row['checkInDate'] < departure and arrival < row['checkOutDate']), None)
+                        if segment:
+                            actual = accommodation_wish(requirement, segment['roomType'], segment.get('sharedWithName'))
+                        if not segment or (arrival, departure) != (segment['checkInDate'], segment['checkOutDate']):
+                            differences.add('Aufenthaltszeitraum')
+                    if actual[1] != wish[1]:
                         differences.add('Zimmertyp')
-                    if wish[2] and current[2] != wish[2]:
+                    if (segments or wish[2]) and actual[2] != wish[2]:
                         differences.add('Zimmerpartner')
                 if differences & {'No Dispo', 'Unterkunftsbedarf'}:
                     requirement_sources.add(source)
                 reasons.update(differences)
-                if differences or current == wish:
+                if differences or actual == wish:
                     matches.append(not differences)
                     reported['matchesDecision'] = matches[-1]
 
@@ -318,7 +332,7 @@ def add_accommodation_decision(data, athlete, requests):
         label = 'Unterkunft klären'
     elif requirement == 'NO_DISPO':
         label = 'Nicht disponieren'
-    elif manual:
+    elif manual or (segments and any(row.get('source') == 'MANUAL' for row in segments)):
         label = 'Abweichung FIS' if deviation else 'FIS-Meldung bestätigt' if matches else 'Manuell festgelegt'
     else:
         label = 'FIS-Meldung' if requests else None

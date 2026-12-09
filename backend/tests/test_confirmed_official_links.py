@@ -1412,6 +1412,49 @@ def test_fra_paired_housing_can_be_decided_in_joint_import_dialog(owner):
     assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
     assert first.accommodation_requirement == 'REQUIRED' and first.shared_with_name is None
 
+    person_url = f'/api/athletes/{first.id}'
+    details = client.get(person_url).json
+    wish = details['reportedAccommodationRequests'][0]['partner']
+    approval_count = ImportApproval.query.count()
+    edited = client.patch(person_url, json={
+        'expectedStaySegments': [],
+        'expectedStayDates': {field: details[field] for field in ('arrivalDate', 'departureDate')},
+        'arrivalDate': '2027-03-09',
+        'departureDate': '2027-03-21',
+        'operativeStaySegments': [
+            dict(checkInDate='2027-03-09', checkOutDate='2027-03-16', roomType='Double shared', sharedWithName=wish),
+            dict(checkInDate='2027-03-16', checkOutDate='2027-03-21', roomType='Double shared',
+                 sharedWithName='Anderer Wunsch', accommodationRateCategory='SPECIAL'),
+        ],
+    })
+    assert edited.status_code == 200, edited.json
+    saved_segments = edited.json['operativeStaySegments']
+    repeated = compose(upload(owner, 'SB', snowboard, workbooks=workbooks), owner)
+    assert repeated.status_code == 200 and repeated.json['preview']['errors']
+    assert review({'session': repeated.json}, owner).status_code == 409
+    assert client.get(person_url).json['operativeStaySegments'] == saved_segments
+    assert Athlete.query.count() == 2 and ImportApproval.query.count() == approval_count
+    assert RoomBooking.query.count() == 0
+
+
+def test_identical_reimport_retains_manual_stay_segments(owner):
+    original = upload(owner, 'SB')
+    run(original, owner)
+    person = Athlete.query.order_by(Athlete.id).first()
+    client = app.test_client()
+    person_url = f'/api/athletes/{person.id}'
+    edited = client.patch(person_url, json={'expectedStaySegments': [], 'operativeStaySegments': [
+        dict(checkInDate='2027-03-04', checkOutDate='2027-03-16', roomType='Double shared', sharedWithName='Erster Wunsch'),
+        dict(checkInDate='2027-03-16', checkOutDate='2027-03-22', roomType='Double shared', sharedWithName='Zweiter Wunsch',
+             accommodationRateCategory='SPECIAL'),
+    ]})
+    assert edited.status_code == 200, edited.json
+    saved = edited.json['operativeStaySegments']
+    repeated = upload(owner, 'SB')
+    assert run(repeated, owner)['summary']['peopleCreated'] == 0
+    assert client.get(person_url).json['operativeStaySegments'] == saved
+    assert RoomBooking.query.count() == 0
+
 
 @pytest.mark.parametrize('first,second', [('FS', 'SB'), ('SB', 'FS')])
 def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_files, first, second, tmp_path):
@@ -1474,6 +1517,31 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
         dict(checkInDate='2027-03-09', checkOutDate='2027-03-15'),
         dict(checkInDate='2027-03-16', checkOutDate='2027-03-21'),
     ]
+    person_url = f'/api/athletes/{person.id}'
+
+    def source_values(data):
+        return [(row['arrivalDate'], row['departureDate'], row['roomType'], row['partner'])
+                for row in data['reportedAccommodationRequests']]
+
+    original = client.get(person_url).json
+    approval_count = ImportApproval.query.count()
+    edited = client.patch(person_url, json={'expectedStaySegments': persisted, 'operativeStaySegments': [
+        {**persisted[0], 'checkOutDate': '2027-03-16', 'accommodationRateCategory': 'STANDARD'},
+        {**persisted[1], 'accommodationRateCategory': 'SPECIAL'},
+    ]})
+    assert edited.status_code == 200, edited.json
+    persisted = edited.json['operativeStaySegments']
+    assert 'Aufenthaltszeitraum' in edited.json['fisAccommodationDeviationReasons']
+    assert 'Zimmerpartner' not in edited.json['fisAccommodationDeviationReasons']
+    assert source_values(edited.json) == source_values(original)
+    assert coverage_for(person)['openIntervals'] == [
+        dict(checkInDate='2027-03-09', checkOutDate='2027-03-16'),
+        dict(checkInDate='2027-03-16', checkOutDate='2027-03-21'),
+    ]
+    assert client.get(person_url).json['operativeStaySegments'] == persisted
+    assert Athlete.query.count() == 95 and ImportApproval.query.count() == approval_count
+    assert RoomBooking.query.count() == 0
+
     repeated = compose(aut_upload(owner, aut_files[second]).json, owner)
     assert repeated.status_code == 200 and not repeated.json['preview']['errors'], repeated.json
     assert run({'session': repeated.json}, owner)['summary']['peopleCreated'] == 0
