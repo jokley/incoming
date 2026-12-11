@@ -2,7 +2,7 @@ name: Docker images
 
 on:
   push:
-    branches: [dev, main]
+    branches: [dev, main, feature/workspace-v2]
     paths: &build_paths
       - '.github/workflows/docker-images.yml'
       - '.dockerignore'
@@ -23,7 +23,7 @@ permissions:
 env:
   REGISTRY_PATH: ghcr.io/jokley/incoming
   IMAGE_VERSION: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-  IMAGE_TAG: ${{ github.event_name == 'pull_request' && 'pr-check' || format('{0}-{1}-{2}-{3}', github.ref_name, github.sha, github.run_id, github.run_attempt) }}
+  IMAGE_TAG: ${{ github.event_name == 'pull_request' && 'pr-check' || format('{0}-{1}-{2}-{3}', github.ref_name == 'feature/workspace-v2' && 'feature-workspace-v2' || github.ref_name, github.sha, github.run_id, github.run_attempt) }}
 
 jobs:
   validate:
@@ -94,7 +94,7 @@ jobs:
     if: >-
       github.repository == 'jokley/incoming' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main')
+      (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feature/workspace-v2')
     runs-on: ubuntu-latest
     permissions:
       contents: read
