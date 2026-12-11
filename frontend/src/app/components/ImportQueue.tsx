@@ -4,7 +4,7 @@ import { api } from '../services/api';
 import { importHintCategories } from '../services/importHints';
 import { Search, Trash2 } from 'lucide-react';
 import { ContentCard, EmptyState, SectionHeader } from '../design-system';
-import { completedImportStatuses, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession } from '../data/importSessions';
+import { completedImportStatuses, groupImportSessions, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession } from '../data/importSessions';
 
 const filters = ['Offene Aufgaben', 'Nicht vollständig importiert', 'Alle Nationen'] as const;
 const date = new Intl.DateTimeFormat('de-DE', {dateStyle:'short', timeZone:'Europe/Berlin'});
@@ -16,24 +16,13 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
 }) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<typeof filters[number]>('Offene Aufgaben');
-  const nations = useMemo(() => {
-    const byNation = new Map<string, ImportQueueSession[]>();
-    for (const session of sessions) {
-      const rows = byNation.get(session.nation) ?? [];
-      rows.push(session);
-      byNation.set(session.nation, rows);
-    }
-    return [...byNation].map(([nation, rows]) => {
-      rows.sort((a,b) => b.uploadedAt.localeCompare(a.uploadedAt) || Number(b.id)-Number(a.id));
-      const draft = rows.find(row => !completedImportStatuses.has(row.status) || row.status === 'IMPORTED' && (row.hasOpenSubmissions || row.hasWithheldPeople));
-      const imported = rows.filter(row => row.importedAt || row.status === 'IMPORTED')
-        .sort((a,b) => (b.importedAt ?? '').localeCompare(a.importedAt ?? ''))[0];
+  const nations = useMemo(() => groupImportSessions(sessions)
+    .map(({nation, rows, draft, imported}) => {
       const primary = draft ?? imported ?? rows[0];
       const unresolved = Math.max(...rows.map(row => row.unresolvedAccommodationCount ?? 0));
       const pending = draft?.pendingDecisions ?? (primary.status === 'IMPORTED' ? primary.pendingDecisions : 0);
       return {nation, rows, draft, imported, primary, unresolved, pending};
-    });
-  }, [sessions]);
+    }), [sessions]);
   const query = search.trim().toLowerCase();
   const shown = nations.filter(({rows, draft, imported, unresolved, pending}) => {
     if (filter === 'Offene Aufgaben' && !draft && !unresolved && !pending) return false;

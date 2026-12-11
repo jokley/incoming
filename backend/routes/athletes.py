@@ -16,6 +16,20 @@ from accommodation_coverage import athlete_accommodation_coverage
 athletes = Blueprint('athletes', __name__)
 
 
+def athlete_identity_groups(athletes):
+    # Legacy databases may contain one row per import/event.  The public athlete
+    # resource represents people and is therefore grouped by the existing FIS
+    # identity. Rows without a FIS code remain distinct for backwards
+    # compatibility until their authoritative identifier arrives.
+    people = {}
+    for athlete in athletes:
+        identity = ('fis', athlete.fis_code.strip().upper()) if athlete.fis_code else ('legacy', athlete.id)
+        people.setdefault(identity, []).append(athlete)
+
+    return [(max(records, key=lambda row: (row.updated_at or row.created_at or datetime.min, row.id)), records)
+            for records in people.values()]
+
+
 @athletes.route('/api/athletes', methods=['GET'])
 @athletes.route('/api/athletes/', methods=['GET'])
 @athletes.route('/athletes', methods=['GET'])
@@ -64,19 +78,9 @@ def get_athletes():
         if current is None:
             assignment_map[athlete.id] = summary
 
-    # Legacy databases may contain one row per import/event.  The public athlete
-    # resource represents people and is therefore grouped by the existing FIS
-    # identity. Rows without a FIS code remain distinct for backwards
-    # compatibility until their authoritative identifier arrives.
-    people = {}
-    for athlete in athletes:
-        identity = ('fis', athlete.fis_code.strip().upper()) if athlete.fis_code else ('legacy', athlete.id)
-        people.setdefault(identity, []).append(athlete)
-
     accommodation_decisions = fis_accommodation_decisions(athletes)
     result = []
-    for identity, records in people.items():
-        a = max(records, key=lambda row: (row.updated_at or row.created_at or datetime.min, row.id))
+    for a, records in athlete_identity_groups(athletes):
         data = a.to_dict()
         record_ids = {record.id for record in records}
         data['id'] = str(min(record_ids))

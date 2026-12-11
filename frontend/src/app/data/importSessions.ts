@@ -61,6 +61,7 @@ export interface ImportQueueSession extends Pick<ImportSession,
   hasWithheldPeople?: boolean;
   unresolvedAccommodationCount?: number;
   matchesDecision?: boolean;
+  documentedOpenQuestions?: number;
 }
 
 export function importQueueSession(session: ImportSession): ImportQueueSession {
@@ -71,4 +72,32 @@ export function importQueueSession(session: ImportSession): ImportQueueSession {
     hasOpenSubmissions: hasOpenSubmissions(session),
     hasWithheldPeople: Boolean(session.preview?.withheldPeople?.length),
     unresolvedAccommodationCount: session.unresolvedAccommodationPeople?.length };
+}
+
+export function groupImportSessions(sessions: ImportQueueSession[], nationCodes: string[] = []) {
+  const groups = new Map<string, ImportQueueSession[]>(nationCodes.map(nation => [nation, []]));
+  for (const session of sessions) {
+    const rows = groups.get(session.nation) ?? [];
+    rows.push(session);
+    groups.set(session.nation, rows);
+  }
+  return [...groups].map(([nation, rows]) => {
+    rows.sort((a, b) => b.uploadedAt.localeCompare(a.uploadedAt) || Number(b.id) - Number(a.id));
+    const draft = rows.find(row => !completedImportStatuses.has(row.status)
+      || row.status === 'IMPORTED' && (row.hasOpenSubmissions || row.hasWithheldPeople));
+    const imported = rows.filter(row => row.importedAt || row.status === 'IMPORTED')
+      .sort((a, b) => (b.importedAt ?? '').localeCompare(a.importedAt ?? ''))[0];
+    return {nation, rows, draft, imported};
+  });
+}
+
+export interface NationOverview {
+  sessions: ImportQueueSession[];
+  quotaUnavailable: string | null;
+  nations: Record<string, {
+    people: number; required: number; unresolved: number; fullyAssigned: number;
+    partiallyAssigned: number; unassigned: number; conflicts: number;
+    quotaContexts: number; officialsOver: number; athleteQuotaContexts: number; athleteQuotaIssues: number;
+    approvalReviewId?: string; pendingSingleRooms: number; inapplicableApprovals: number; approvedContexts: number;
+  }>;
 }

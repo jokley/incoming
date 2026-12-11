@@ -17,7 +17,7 @@ const navItems: NavigationItem[] = [
   { to: '/hotels', label: 'Hotels', icon: Hotel },
   { to: '/events', label: 'Events', icon: Calendar },
   { to: '/room-types', label: 'Zimmertypen', icon: Layers },
-  { to: '/import', label: 'Import', icon: Upload, permission: 'imports' },
+  { to: '/import', label: 'Nationen', icon: Upload, permission: 'imports' },
   { to: '/audit', label: 'Aktivitäten', icon: ShieldCheck, permission: 'audit' },
   { to: '/administration', label: 'Administration', icon: Settings, permission: 'admin' },
 ];

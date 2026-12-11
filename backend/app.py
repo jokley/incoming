@@ -1991,17 +1991,67 @@ def _detach_athletes_from_existing_bookings(athlete_ids, exclude_booking_id=None
     db.session.flush()
 
 
+def _nation_overview(athletes, bookings, rows, allocations, approvals, approval_state, invalid_decisions, quota_unavailable, rules):
+    from collections import defaultdict
+    from routes.athletes import athlete_identity_groups
+    from quota_service import evaluate_athlete_quota_usage
+
+    nations = defaultdict(lambda: dict(people=0, required=0, unresolved=0, fullyAssigned=0,
+        partiallyAssigned=0, unassigned=0, conflicts=0, quotaContexts=0, officialsOver=0,
+        pendingSingleRooms=0, inapplicableApprovals=0, approvedContexts=0, athleteQuotaContexts=0, athleteQuotaIssues=0))
+    allocations = {item['personId']: item for item in allocations}
+    athlete_quota_people = []
+    for athlete, records in athlete_identity_groups(athletes):
+        summary = nations[athlete.nation_code or '']
+        # Count operational people and coverage exactly as in the person list.
+        coverage = athlete_accommodation_coverage(athlete,
+            [booking for record in records for booking in bookings.get(record.id, [])])
+        athlete_quota_people.append(dict(personId=athlete.id, nationCode=athlete.nation_code,
+            gender=athlete.gender, function=athlete.function, quotaDisciplines=quota_disciplines(
+                [c for record in records if record.nation_code == athlete.nation_code for c in record.competitions])))
+        summary['people'] += 1
+        summary['required'] += athlete.accommodation_requirement not in NO_BOOKABLE_DEMAND
+        summary['unresolved'] += athlete.accommodation_requirement == 'UNRESOLVED'
+        key = {'FULLY_ASSIGNED': 'fullyAssigned', 'PARTIALLY_ASSIGNED': 'partiallyAssigned',
+               'UNASSIGNED': 'unassigned', 'CONFLICT': 'conflicts'}.get(coverage['coverageStatus'])
+        if key:
+            summary[key] += 1
+        same_nation = [record for record in records if record.nation_code == athlete.nation_code]
+        summary['pendingSingleRooms'] += any(
+            allocations.get(record.id, {}).get('status') == 'PENDING' for record in same_nation)
+        invalid = next((record.single_room_decision_id for record in same_nation
+            if record.single_room_status == 'APPROVED_EXTRA' and record.single_room_decision_id
+            and not record.single_room_quota_exempt_reason
+            and (record.single_room_decision_id in invalid_decisions or not approvals.get(record.id))
+            ), None)
+        if invalid:
+            summary['inapplicableApprovals'] += 1
+            summary.setdefault('approvalReviewId', str(invalid))
+    for row in rows:
+        key = (row['nationCode'], row['discipline'], row['gender'])
+        summary = nations[row['nationCode'] or '']
+        summary['quotaContexts'] += 1
+        summary['officialsOver'] += row['officialsDeviation'] > 0
+        summary['approvedContexts'] += bool(approval_state.get(key, {}).get('approved'))
+    if rules is not None:
+        for row in evaluate_athlete_quota_usage(athlete_quota_people, rules):
+            summary = nations[row['nationCode']]
+            summary['athleteQuotaContexts'] += 1
+            summary['athleteQuotaIssues'] += row['athleteQuotaStatus'] != 'WITHIN_BASE_LIMITS'
+    return {'nations': dict(nations), 'quotaUnavailable': quota_unavailable}
+
+
 def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=None, *, include_unallocated=False, include_people=False,
-                                     sport_family=None, person_type=None, personal_gender=None, requested_single_id=None):
+                                     sport_family=None, person_type=None, personal_gender=None, requested_single_id=None, nation_overview=False):
     from approval_projection import projected_approval_groups
     athletes = event_query(Athlete).options(db.selectinload(Athlete.competitions))
-    if include_people:
+    if include_people or nation_overview:
         athletes = athletes.options(db.selectinload(Athlete.single_room_decision).joinedload(ImportApproval.session))
     if nation_code:
         athletes = athletes.filter(Athlete.nation_code == nation_code)
     # Allocate across all eligible groups before applying display filters.
     athletes = athletes.all()
-    if include_people:
+    if include_people or nation_overview:
         # Keep immutable version evidence alive in the identity map. The canonical
         # resolver uses session.get; distinct historical decisions must not turn
         # this read into one version query per person.
@@ -2038,7 +2088,7 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
     assigned = []
     person_approvals = {}
     for athlete, person in zip(athletes, roster):
-        if athlete.id not in booking_by_athlete and not include_people and athlete.id != requested_single_id:
+        if athlete.id not in booking_by_athlete and not (include_people or nation_overview) and athlete.id != requested_single_id:
             continue
         evidence = projected_approval_groups(athlete.single_room_decision, athlete, roster=athletes)
         person_approvals[athlete.id] = evidence
@@ -2049,16 +2099,23 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
             'approvedQuotaContexts': [{'nationCode': n, 'discipline': d, 'gender': g}
                 for n, d, g in sorted(evidence)] if athlete.single_room_status == 'APPROVED_EXTRA' else []})
     from arrival_planning import project,operational_athlete_basis
-    forecast=project(nation_code)
-    forecast_basis=operational_athlete_basis(forecast)
-    evaluation = evaluate_quota_usage(roster, assigned, rules_for_event(accommodation_event_id()),
-        include_unallocated=True, include_allocations=include_people or requested_single_id is not None,
-        operational_athletes=forecast_basis)
+    quota_unavailable = None
+    rules = None
+    try:
+        rules = rules_for_event(accommodation_event_id())
+        forecast = project(nation_code)
+        evaluation = evaluate_quota_usage(roster, assigned, rules,
+            include_unallocated=True, include_allocations=include_people or nation_overview or requested_single_id is not None,
+            operational_athletes=operational_athlete_basis(forecast))
+    except (QuotaGenderValidationError, ImportValidationError) as error:
+        if not nation_overview or (isinstance(error, ImportValidationError) and error.code != 'EVENT_QUOTA_RULES_NOT_FIXED'):
+            raise
+        quota_unavailable = 'Quotenregeln fehlen' if isinstance(error, ImportValidationError) else 'Quotenzuordnung prüfen'
+        evaluation = {'rows': [], 'singleRoomAllocations': []}
     if requested_single_id is not None:
         return next((item for item in evaluation['singleRoomAllocations']
                      if item['personId'] == requested_single_id), None)
     rows = evaluation['rows']
-    disposition = disposition_by_quota_group(roster, booking_by_athlete)
     allocation_by_person = {item['personId']: item for row in rows for item in row['singleRoomAllocations']}
     approved_by_key = {}
     implemented_by_key = {}
@@ -2137,6 +2194,10 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
     for booking in event_query(RoomBooking).options(db.selectinload(RoomBooking.occupants), db.joinedload(RoomBooking.hotel), db.joinedload(RoomBooking.room_type)).all():
         for membership in booking.occupants:
             all_person_bookings.setdefault(membership.athlete_id, []).append(booking)
+    if nation_overview:
+        return _nation_overview(athletes, all_person_bookings, rows, evaluation['singleRoomAllocations'],
+            person_approvals, approval_state, invalid_decisions, quota_unavailable, rules)
+    disposition = disposition_by_quota_group(roster, booking_by_athlete)
     coverage_by_id = {str(a.id): athlete_accommodation_coverage(a, all_person_bookings.get(a.id, [])) for a in athletes}
     allowance_contexts = {(r['nationCode'], r['discipline'], r['gender']) for r in rows}
     for row in rows:
@@ -2617,7 +2678,12 @@ def confirm_previewed_fis_import():
 @app.route('/api/import/sessions', methods=['GET'])
 def list_import_sessions():
     configured_event_id()  # Operational history cannot select an event without deployment configuration.
-    if has_request_context() and request.args.get('view') == 'queue':
+    view = request.args.get('view') if has_request_context() else None
+    if view == 'nations':
+        from imports.workflow import import_queue_rows
+        return jsonify({**_build_official_quota_usage_rows(nation_overview=True),
+                        'sessions': import_queue_rows(import_event_id(), include_questions=True)})
+    if view == 'queue':
         from imports.workflow import import_queue_rows
         return jsonify(import_queue_rows(import_event_id(), request.args.get('decisionId', type=int)))
     from sqlalchemy.orm import selectinload

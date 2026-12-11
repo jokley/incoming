@@ -607,10 +607,12 @@ export function Athletes() {
   const query = new URLSearchParams(location.search);
   const requestedAthleteId = query.get('athleteId') || operations?.personId;
   const requestedNation = query.get('nation') || '';
+  const missingNation = query.get('nation') === '';
   const requestedDiscipline = query.get('discipline') || '';
   const requestedSingleRoomStatus = query.get('singleRoomStatus') || '';
   const requestedReview = query.get('review') || '';
   const requestedStatus = query.get('status') || '';
+  const requestedCoverage = query.get('coverage');
   const requestedMovement = query.get('movement') || '';
   const requestedDate = query.get('date') || '';
   const [surcharges, setSurcharges] = useState<ReturnType<typeof accommodationSurchargeEvidence> | null>(null);
@@ -675,12 +677,14 @@ export function Athletes() {
 
   const areaCandidates = useMemo(() => athletes.filter(athlete => {
     const term = search.trim().toLocaleLowerCase('de');
-    const searchable = `${athlete.firstname} ${athlete.lastname} ${athlete.nationCode} ${competitionSearchText(athlete.competitions)} ${athlete.discipline || ''} ${athlete.function || ''} ${personAccommodation(athlete).hotelLabel} ${personAccommodation(athlete).details} ${athlete.additionalItems || ''} ${athlete.internalNote || ''}`.toLocaleLowerCase('de');
+    const accommodation = personAccommodation(athlete);
+    const searchable = `${athlete.firstname} ${athlete.lastname} ${athlete.nationCode} ${competitionSearchText(athlete.competitions)} ${athlete.discipline || ''} ${athlete.function || ''} ${accommodation.hotelLabel} ${accommodation.details} ${athlete.additionalItems || ''} ${athlete.internalNote || ''}`.toLocaleLowerCase('de');
     const singleRoomMatches = !requestedSingleRoomStatus || (athlete.single_room_status === requestedSingleRoomStatus && (requestedSingleRoomStatus!=='PENDING_APPROVAL' || requiresAccommodation(athlete)));
     const reviewMatches = requestedReview !== 'invalid' || athleteWorkCategory(athlete) === 'conflict';
     const movementMatches = !requestedMovement || !requestedDate
       || (requestedMovement === 'arrival' ? athlete.arrivalDate === requestedDate : athlete.departureDate === requestedDate);
     return (!term || searchable.includes(term))
+      && (!missingNation || !athlete.nationCode)
       && (!filters.nation.length || filters.nation.includes(athlete.nationCode))
         && (!filters.gender.length || filters.gender.includes(listGender(athlete.gender)))
       && (!filters.hotel.length || (athlete.accommodationCoverage
@@ -689,10 +693,12 @@ export function Athletes() {
       && (!filters.rate.length || filters.rate.includes(athlete.accommodationRateCategory || 'STANDARD'))
       && (!filters.function.length || filters.function.some(value => matchesPersonFunction(athlete, value)))
       && (!filters.notes.length || Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim()))
+      && (!requestedCoverage || (requestedCoverage === 'required' ? requiresAccommodation(athlete)
+        : accommodation.status === requestedCoverage))
       && singleRoomMatches
       && reviewMatches
       && movementMatches;
-  }), [athletes, filters, requestedDate, requestedMovement, requestedReview, requestedSingleRoomStatus, search]);
+  }), [athletes, filters, missingNation, requestedCoverage, requestedDate, requestedMovement, requestedReview, requestedSingleRoomStatus, search]);
 
   const statusCandidates = areaCandidates.filter(athlete => !filters.status.length || filters.status.some(status =>
     (status === 'open' ? requiresAccommodation(athlete) && personAccommodation(athlete).status !== 'FULLY_ASSIGNED'

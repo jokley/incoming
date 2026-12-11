@@ -68,7 +68,7 @@ def submission_summary(session):
     return result
 
 
-def import_queue_rows(event_id, decision_id=None):
+def import_queue_rows(event_id, decision_id=None, *, include_questions=False):
     """Return stored workflow facts for the queue, without loading preview bodies."""
     from collections import defaultdict
     from types import SimpleNamespace
@@ -112,6 +112,18 @@ def import_queue_rows(event_id, decision_id=None):
         else:
             history_by_session[row.session_id].append(row)
 
+    questions = defaultdict(set)
+    if include_questions:
+        from import_control import clarification_document
+        for row in db.session.query(history.session_id, history.id, history.event_type, history.description).join(
+                session, session.id == history.session_id).filter(session.event_id == event_id,
+                history.event_type.in_(('NATION_QUESTION', 'NATION_RESOLVED'))).order_by(history.id):
+            doc = clarification_document(row)
+            if doc and row.event_type == 'NATION_QUESTION':
+                questions[row.session_id].add(str(row.id))
+            elif doc:
+                questions[row.session_id].discard(str(doc.get('questionId')))
+
     pending = defaultdict(int)
     for row in db.session.query(approval.session_id, approval.id).join(session, session.id == approval.session_id).filter(
             session.event_id == event_id, approval.version_id == session.current_version_id,
@@ -143,6 +155,7 @@ def import_queue_rows(event_id, decision_id=None):
             hasWithheldPeople=bool(current_version and current_version.withheld),
             importedAt=row.imported_at.isoformat() + 'Z' if row.imported_at else None,
             unresolvedAccommodationCount=unresolved_by_nation.get(row.nation, 0),
+            **({'documentedOpenQuestions': len(questions[row.id])} if include_questions else {}),
             **({'matchesDecision': True} if row.id == decision_session_id else {})))
     return result
 

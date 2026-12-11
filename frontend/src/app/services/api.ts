@@ -997,6 +997,9 @@ class ApiService {
   }
 
   async getImportSessions(): Promise<ImportSession[]> { return this.request('/import/sessions'); }
+  async getNationOverview(): Promise<import('../data/importSessions').NationOverview> {
+    return this.request('/import/sessions?view=nations');
+  }
   async getImportQueue(decisionId?: string | null): Promise<import('../data/importSessions').ImportQueueSession[]> {
     const query = new URLSearchParams({view: 'queue'});
     if (decisionId) query.set('decisionId', decisionId);

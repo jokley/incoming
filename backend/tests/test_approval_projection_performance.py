@@ -146,3 +146,60 @@ def test_person_projection_batches_distinct_historical_versions_and_keeps_decisi
     assert lost['singleRoom']['storedApprovalId']==active['singleRoom']['storedApprovalId']
     assert lost['singleRoom']['applicableApprovalId'] is None
     assert before=={d.id:(d.quota_details_json,d.approved_person_keys_json) for d in ImportApproval.query.all()}
+
+
+def test_nation_overview_matches_people_and_keeps_import_scope(population):
+    from datetime import datetime
+    from models import ImportSessionEvent
+
+    a, _, (_, finland, _), decisions = population
+    for p in finland:
+        p.fis_code = 'FIN-' + p.fis_code
+    duplicate = Athlete(event_id=a.id, firstname='Historical', lastname='Person', nation_code='FIN',
+        fis_code=finland[0].fis_code, accommodation_requirement='UNRESOLVED',
+        updated_at=datetime(2030, 1, 1), arrival_date=date(2027, 3, 3), departure_date=date(2027, 3, 9))
+    db.session.add(duplicate)
+    partial_booking = RoomBooking.query.filter_by(event_id=a.id).first()
+    partial_booking.check_out_date = date(2027, 3, 6)
+    upload = decisions[0].session
+    upload.imported_at = datetime(2026, 12, 1)
+    decisions[0].quota_details_json = '{}'
+    db.session.add(ImportSessionEvent(session_id=upload.id, version_id=upload.current_version_id,
+        event_type='NATION_QUESTION', title='Question', username='test',
+        description=json.dumps({'format': 'incoming.nation-clarification', 'schemaVersion': 1})))
+    db.session.commit()
+    db.session.remove()
+
+    client = app.test_client()
+    with measured() as queries:
+        response = client.get('/api/import/sessions?view=nations')
+    assert len(queries) <= 32
+    assert not any(sql.lstrip().upper().startswith(('INSERT ', 'UPDATE ', 'DELETE ')) for sql in queries)
+    assert response.status_code == 200
+    data = response.json
+    assert data['quotaUnavailable'] is None
+    assert set(data['nations']) == {'FIN', 'JPN'}
+    assert len(data['sessions']) == 1
+    assert data['sessions'][0]['documentedOpenQuestions'] == 1
+    assert data['sessions'][0]['importedAt'] == '2026-12-01T00:00:00Z'
+    assert 'preview' not in data['sessions'][0]
+    assert data['nations']['JPN']['partiallyAssigned'] == 1
+    assert data['nations']['JPN']['inapplicableApprovals'] > 0
+    assert data['nations']['FIN']['unresolved'] == 1
+    people = client.get('/api/athletes').json
+    for nation, summary in data['nations'].items():
+        rows = [person for person in people if person['nationCode'] == nation]
+        assert summary['people'] == len(rows)
+        assert summary['fullyAssigned'] == sum(p['accommodationCoverage']['coverageStatus'] == 'FULLY_ASSIGNED' for p in rows)
+    # A deduplicated person and their legacy row do not become two people.
+    assert data['nations']['FIN']['people'] == len(finland)
+
+
+def test_nation_overview_without_fixed_quotas_keeps_operational_counts(population):
+    a, _, _, _ = population
+    a.quota_rules_fixed_at = None
+    db.session.commit()
+    response = app.test_client().get('/api/import/sessions?view=nations')
+    assert response.status_code == 200
+    assert response.json['quotaUnavailable'] == 'Quotenregeln fehlen'
+    assert sum(row['people'] for row in response.json['nations'].values()) == 300

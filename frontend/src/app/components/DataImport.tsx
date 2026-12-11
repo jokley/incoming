@@ -31,6 +31,7 @@ import { competitionDisplayName, competitionSearchText, competitionSummary, comp
 import type { FisImportIssue, FisImportPreview, ImportChange } from '../types';
 import { closedImportStatuses, hasOpenSubmissions, importQueueSession, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession, type NationClarification } from '../data/importSessions';
 import { ContentCard, EmptyState, EnterpriseDialog, InfoPanel, OpsButton, PageHeader, SplitPageLayout, SectionHeader, StatusChip } from '../design-system';
+import { NationOverviewPage } from './NationOverviewPage';
 import { ImportQueue } from './ImportQueue';
 import { buildOperationsTask, OperationsDecisionDialog, OperationsTaskRow, type OperationsTask } from './OperationsDecisionDialog';
 import { ImportDecisionDialog } from './ImportDecisionDialog';
@@ -70,6 +71,12 @@ export function nationReviewSelection(session: ImportSession, force = false) {
 }
 
 export function DataImport() {
+  const [params] = useSearchParams();
+  if (['area', 'nation', 'sessionId', 'decisionId', 'personKey'].some(key => params.has(key))) return <ImportWorkspace />;
+  return <NationOverviewPage />;
+}
+
+function ImportWorkspace() {
   const [officialProposal,setOfficialProposal]=useState<OfficialLinkProposal|null>(null);
   const reportImportError=(e:unknown,fallback:string)=>{
     const issue=e as {error?:string;details?:OfficialLinkProposal};
@@ -558,7 +565,7 @@ export function DataImport() {
     <input id="fis-files-input" type="file" accept=".xlsx,.xls" multiple disabled={!importAllowed||loading||confirming||savingTask} className="hidden" onChange={e=>handleFiles(e.target.files)}/>
     <SplitPageLayout className="flex min-h-full flex-col gap-3 space-y-0 xl:h-full xl:min-h-0">
       <PageHeader title={<span className="flex items-center justify-between gap-2">
-        Import Center
+        <Link className="ops-import-link" to="/import">Nationenübersicht</Link>
         {selected && <a className="text-xs font-semibold text-[var(--ops-primary)] underline xl:hidden" href="#nation-workspace">Zu {selected.nation}</a>}
       </span>} className="px-4 py-2 [&_h1]:text-lg" />
     {files.length>0&&<details className="mx-5 mb-3 text-sm"><summary className="cursor-pointer">Sonderaktion: vollständige Nation ersetzen</summary><label className="mt-2 flex gap-2"><input type="checkbox" checked={fullReplacement} onChange={e=>setFullReplacement(e.target.checked)} disabled={loading||confirming}/>Diese Dateien bilden die vollständige Nation. Fehlende Personen können nach Prüfung und Bestätigung entfernt werden.</label></details>}

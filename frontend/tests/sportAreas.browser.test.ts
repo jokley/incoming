@@ -647,7 +647,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  assert.doesNotMatch((await personRow.getAttribute('class'))??'',/ops-surface-overlay/);
  assert.deepEqual(writes,[...Array(2).fill('/import/sessions/1/accommodation-requirements/p2'),...Array(2).fill('/import/sessions/1/accommodation-requirements/p5'),'/import/sessions/1/recheck','/athletes/3']);
  detailRequests.length=0;
- await page.goto(`${origin}/import`);
+ await page.goto(`${origin}/import?area=Import`);
  await page.getByRole('combobox',{name:'Nationen filtern'}).selectOption('Alle Nationen');
  assert.deepEqual(detailRequests,[]);
  await page.getByRole('button',{name:/^ITA /}).click();
