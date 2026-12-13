@@ -7,7 +7,7 @@ import type { AccommodationRequirement } from '../types';
 import { AccommodationRateChip, AccommodationRateField } from './AccommodationRate';
 import type { AccommodationRateCategory } from '../types';
 import { personAccommodation } from '../services/personAccommodation';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 import {
   Alert,
@@ -601,7 +601,7 @@ function ReadonlyField({ label, value, emptyValue = '—' }: { label: string; va
   return <TextField fullWidth label={label} value={value || emptyValue} slotProps={{ input: { readOnly: true } }} sx={{ '& .MuiOutlinedInput-root': { bgcolor: 'rgba(255,255,255,0.025)' }, '& .MuiInputBase-input': { color: 'text.secondary' } }} />;
 }
 
-export function Athletes() {
+export function Athletes({ embedded = false, onSaved }: { embedded?: boolean; onSaved?: () => void } = {}) {
   const navigate = useNavigate();
   const location = useLocation(); const operations = (location.state as OperationsLocationState | null)?.operationsContext;
   const query = new URLSearchParams(location.search);
@@ -617,7 +617,7 @@ export function Athletes() {
   const requestedDate = query.get('date') || '';
   const [surcharges, setSurcharges] = useState<ReturnType<typeof accommodationSurchargeEvidence> | null>(null);
   const [athletes, setAthletes] = useState<Athlete[]>([]);
-  const [filters, setFilters] = useState<Filters>({ ...emptyFilters, nation: requestedNation ? [requestedNation] : [], competitions: requestedDiscipline ? [requestedDiscipline] : [], status: requestedStatus ? [requestedStatus] : [] });
+  const [filters, setFilters] = useState<Filters>({ ...emptyFilters, nation: !embedded && requestedNation ? [requestedNation] : [], competitions: requestedDiscipline ? [requestedDiscipline] : [], status: requestedStatus ? [requestedStatus] : [] });
   const [search, setSearch] = useState('');
   const [selectedAthlete, setSelectedAthlete] = useState<Athlete | null>(null);
   const [guidedDone, setGuidedDone] = useState(0);
@@ -639,7 +639,6 @@ export function Athletes() {
       try {
         setLoading(true);
         const loaded = await api.getAthletes(); setAthletes(loaded);
-        if (requestedAthleteId) setSelectedAthlete(loaded.find(athlete => athlete.id === requestedAthleteId) || null);
         setError(null);
       } catch {
         setError('Athleten konnten nicht geladen werden.');
@@ -650,32 +649,51 @@ export function Athletes() {
     void load();
   }, []);
 
+  useEffect(() => {
+    if (embedded) setFilters(current => ({...current, status: requestedStatus ? [requestedStatus] : []}));
+  }, [embedded, requestedNation, requestedStatus]);
+
+  const lastDirectPerson = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading) return;
+    const direct = requestedAthleteId || null;
+    if (lastDirectPerson.current === direct) return;
+    lastDirectPerson.current = direct;
+    if (direct) {
+      setGuidedDone(0);
+      setSelectedAthlete(athletes.find(person => person.id === direct
+        && (!embedded || person.nationCode === requestedNation)) ?? null);
+    }
+  }, [athletes, embedded, loading, requestedAthleteId, requestedNation]);
+
+  const population = useMemo(() => embedded ? athletes.filter(person =>
+    (person.nationCode || '') === requestedNation) : athletes, [athletes, embedded, requestedNation]);
   const groups = useMemo(() => {
     const hotels = new Map<string, number>();
-    for (const athlete of athletes) for (const hotel of new Set(athlete.accommodationCoverage?.segments.map(row => row.hotelName)
+    for (const athlete of population) for (const hotel of new Set(athlete.accommodationCoverage?.segments.map(row => row.hotelName)
       ?? [athlete.assignment?.hotelName])) {
       if (hotel) hotels.set(hotel, (hotels.get(hotel) ?? 0) + 1);
     }
     return {
-    nation: countValues(athletes, athlete => athlete.nationCode),
-    competitions: competitionFilterGroups(athletes),
-    gender: listGenderOptions.map(option => ({...option, count: athletes.filter(athlete => listGender(athlete.gender) === option.value).length})),
+    nation: countValues(population, athlete => athlete.nationCode),
+    competitions: competitionFilterGroups(population),
+    gender: listGenderOptions.map(option => ({...option, count: population.filter(athlete => listGender(athlete.gender) === option.value).length})),
     hotel: [...hotels].map(([value,count]) => ({value, label:value, count})).sort((a,b) => a.label.localeCompare(b.label,'de')),
-    function: personFunctionOptions(athletes),
+    function: personFunctionOptions(population),
     status: [
-      { value: '', label: 'Alle', count: athletes.length },
-      { value: 'open', label: 'Offen', count: athletes.filter(athlete => requiresAccommodation(athlete) && personAccommodation(athlete).status!=='FULLY_ASSIGNED').length },
-      { value: 'no-room', label: 'Kein Zimmer benötigt', count: athletes.filter(athlete=>athlete.accommodationRequirement==='NO_ROOM').length },
-      { value: 'new', label: 'Neu', count: athletes.filter(athlete => athleteWorkCategory(athlete) === 'new').length },
-      { value: 'review', label: 'Disposition prüfen', count: athletes.filter(athlete => athleteWorkCategory(athlete) === 'review').length },
-      { value: 'accommodation-clarification', label: 'Unterkunft klären', count: athletes.filter(a => a.accommodationRequirement === 'UNRESOLVED').length },
-      { value: 'conflict', label: 'Stammdaten prüfen', count: athletes.filter(athlete => athleteWorkCategory(athlete) === 'conflict').length },
+      { value: '', label: 'Alle', count: population.length },
+      { value: 'open', label: 'Offen', count: population.filter(athlete => requiresAccommodation(athlete) && personAccommodation(athlete).status!=='FULLY_ASSIGNED').length },
+      { value: 'no-room', label: 'Kein Zimmer benötigt', count: population.filter(athlete=>athlete.accommodationRequirement==='NO_ROOM').length },
+      { value: 'new', label: 'Neu', count: population.filter(athlete => athleteWorkCategory(athlete) === 'new').length },
+      { value: 'review', label: 'Disposition prüfen', count: population.filter(athlete => athleteWorkCategory(athlete) === 'review').length },
+      { value: 'accommodation-clarification', label: 'Unterkunft klären', count: population.filter(a => a.accommodationRequirement === 'UNRESOLVED').length },
+      { value: 'conflict', label: 'Stammdaten prüfen', count: population.filter(athlete => athleteWorkCategory(athlete) === 'conflict').length },
     ],
-    notes: [{ value: 'present', label: 'Mit Hinweisen', count: athletes.filter(athlete => Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim())).length }],
+    notes: [{ value: 'present', label: 'Mit Hinweisen', count: population.filter(athlete => Boolean(athlete.additionalItems?.trim() || athlete.internalNote?.trim())).length }],
     };
-  }, [athletes]);
+  }, [population]);
 
-  const areaCandidates = useMemo(() => athletes.filter(athlete => {
+  const areaCandidates = useMemo(() => population.filter(athlete => {
     const term = search.trim().toLocaleLowerCase('de');
     const accommodation = personAccommodation(athlete);
     const searchable = `${athlete.firstname} ${athlete.lastname} ${athlete.nationCode} ${competitionSearchText(athlete.competitions)} ${athlete.discipline || ''} ${athlete.function || ''} ${accommodation.hotelLabel} ${accommodation.details} ${athlete.additionalItems || ''} ${athlete.internalNote || ''}`.toLocaleLowerCase('de');
@@ -698,7 +716,7 @@ export function Athletes() {
       && singleRoomMatches
       && reviewMatches
       && movementMatches;
-  }), [athletes, filters, missingNation, requestedCoverage, requestedDate, requestedMovement, requestedReview, requestedSingleRoomStatus, search]);
+  }), [population, filters, missingNation, requestedCoverage, requestedDate, requestedMovement, requestedReview, requestedSingleRoomStatus, search]);
 
   const statusCandidates = areaCandidates.filter(athlete => !filters.status.length || filters.status.some(status =>
     (status === 'open' ? requiresAccommodation(athlete) && personAccommodation(athlete).status !== 'FULLY_ASSIGNED'
@@ -727,33 +745,40 @@ export function Athletes() {
 
   if (loading) return <div className="flex h-64 items-center justify-center"><CircularProgress /></div>;
 
-  return <SplitPageLayout>
-    <ImportConflictNotice />
-    <PageHeader eyebrow="Operations Center" title="Athleten" subtitle="Zentrale Suche, Filterung und Verwaltung aller Athleten und Teammitglieder." meta={<><StatusChip tone="primary">{athletes.length} Personen</StatusChip><StatusChip tone="success">{athletes.filter(athlete => personAccommodation(athlete).status==='FULLY_ASSIGNED').length} zugewiesen</StatusChip><StatusChip tone="neutral">{athletes.filter(athlete => personAccommodation(athlete).status!=='FULLY_ASSIGNED').length} offen</StatusChip></>} />
-    {error && <InfoPanel tone="error" title="Fehler">{error}</InfoPanel>}
-
-    <div className="flex flex-col gap-4 xl:min-h-0 xl:flex-1 xl:flex-row">
-      <ContentCard surface="raised" className="flex flex-col overflow-hidden xl:min-h-0 xl:w-[20rem] xl:shrink-0">
-        <div className="shrink-0 border-b border-[var(--ops-divider)] p-4">
-          <SectionHeader title="Filter" subtitle="Alle Filter werden kombiniert" actions={activeFilterCount > 0 ? <button type="button" onClick={() => setFilters(emptyFilters)} className="flex items-center gap-1 text-xs font-bold text-[var(--ops-primary)]"><FilterX className="h-3.5 w-3.5" />Zurücksetzen</button> : undefined} />
-        </div>
-        <nav aria-label="Athletenfilter" className="space-y-5 p-3 xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
-          <FilterGroup title="Nationen" filterKey="nation" items={groups.nation} selected={filters.nation} onSelect={setFilter} />
+  const filterPanel = (
+        <nav aria-label="Athletenfilter" className={embedded ? "grid gap-3 p-3 sm:grid-cols-2" : "space-y-5 p-3 xl:min-h-0 xl:flex-1 xl:overflow-y-auto"}>
+          {!embedded && <FilterGroup title="Nationen" filterKey="nation" items={groups.nation} selected={filters.nation} onSelect={setFilter} />}
           <FilterGroup title="Sportbereich" filterKey="sport" items={areaOptions} selected={filters.sport} onSelect={setFilter} />
           <CompetitionFilter items={listDisciplines.map(label => groups.competitions.find(item => item.label === label) ?? {value:label,label,count:0,competitionIds:[],competitionNames:[],sports:[]})} selected={filters.competitions} onToggle={group => setFilters(current => ({ ...current, competitions: toggleCompetitionGroup(group, current.competitions) }))} />
           <FilterGroup title="Geschlecht" filterKey="gender" items={groups.gender} selected={filters.gender} onSelect={setFilter} />
           <FilterGroup title="Hotel" filterKey="hotel" items={groups.hotel} selected={filters.hotel} onSelect={setFilter} />
-          <FilterGroup title="Unterkunftstarif" filterKey="rate" items={[{value:"STANDARD",label:"Standard",count:athletes.filter(p=>p.accommodationRateCategory!=="SPECIAL").length},{value:"SPECIAL",label:"Sondertarif",count:athletes.filter(p=>p.accommodationRateCategory==="SPECIAL").length}]} selected={filters.rate} onSelect={setFilter}/>
+          <FilterGroup title="Unterkunftstarif" filterKey="rate" items={[{value:"STANDARD",label:"Standard",count:population.filter(p=>p.accommodationRateCategory!=="SPECIAL").length},{value:"SPECIAL",label:"Sondertarif",count:population.filter(p=>p.accommodationRateCategory==="SPECIAL").length}]} selected={filters.rate} onSelect={setFilter}/>
           <FilterGroup title="Funktion" filterKey="function" items={groups.function} selected={filters.function} onSelect={setFilter} />
           <FilterGroup title="Status" filterKey="status" items={[...groups.status, {value:'fis-deviation', label:'Abweichung FIS', count:fisDeviationCount}]} selected={filters.status} onSelect={setFilter} />
           <FilterGroup title="Hinweise" filterKey="notes" items={groups.notes} selected={filters.notes} onSelect={setFilter} />
         </nav>
-      </ContentCard>
+  );
+  return <SplitPageLayout className={embedded ? "!h-auto !gap-3" : undefined}>
+    <ImportConflictNotice />
+    {!embedded && <PageHeader eyebrow="Operations Center" title="Athleten" subtitle="Zentrale Suche, Filterung und Verwaltung aller Athleten und Teammitglieder." meta={<><StatusChip tone="primary">{athletes.length} Personen</StatusChip><StatusChip tone="success">{athletes.filter(athlete => personAccommodation(athlete).status==='FULLY_ASSIGNED').length} zugewiesen</StatusChip><StatusChip tone="neutral">{athletes.filter(athlete => personAccommodation(athlete).status!=='FULLY_ASSIGNED').length} offen</StatusChip></>} />}
+    {error && <InfoPanel tone="error" title="Fehler">{error}</InfoPanel>}
+
+    <div className={embedded ? 'flex min-w-0 flex-col gap-3' : 'flex flex-col gap-4 xl:min-h-0 xl:flex-1 xl:flex-row'}>
+      {embedded ? <ContentCard surface="raised"><details>
+        <summary className="cursor-pointer px-4 py-2 text-sm font-semibold">Personenfilter</summary>
+        {filterPanel}
+      </details></ContentCard> : <ContentCard surface="raised" className="flex flex-col overflow-hidden xl:min-h-0 xl:w-[20rem] xl:shrink-0">
+        <div className="shrink-0 border-b border-[var(--ops-divider)] p-4">
+          <SectionHeader title="Filter" subtitle="Alle Filter werden kombiniert" actions={activeFilterCount > 0 ? <button type="button" onClick={() => setFilters(emptyFilters)} className="flex items-center gap-1 text-xs font-bold text-[var(--ops-primary)]"><FilterX className="h-3.5 w-3.5" />Zurücksetzen</button> : undefined} />
+        </div>
+        {filterPanel}
+
+      </ContentCard>}
 
       <ContentCard surface="raised" className="flex min-w-0 flex-col overflow-hidden xl:min-h-0 xl:flex-1">
         <div className="shrink-0 border-b border-[var(--ops-divider)] p-4">
           <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div><SectionHeader title="Athletenliste" /><div className="mt-1 text-sm text-[var(--ops-text-muted)]"><b className="text-[var(--ops-text)]">{filtered.length}</b> von {athletes.length} Personen</div></div>
+            <div><SectionHeader title="Athletenliste" /><div className="mt-1 text-sm text-[var(--ops-text-muted)]"><b className="text-[var(--ops-text)]">{filtered.length}</b> von {population.length} Personen</div></div>
             <label className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-3 py-2 lg:w-[27rem]">
               <Search className="h-4 w-4 shrink-0 text-[var(--ops-text-muted)]" />
               <input aria-label="Athleten suchen" className="min-w-0 flex-1 bg-transparent text-sm text-[var(--ops-text)] outline-none placeholder:text-[var(--ops-text-muted)]" placeholder="Person, Hotel oder Bemerkung suchen" value={search} onChange={event => setSearch(event.target.value)} />
@@ -761,7 +786,7 @@ export function Athletes() {
             </label>
           </div>
         </div>
-        <div className="min-h-[24rem] overflow-x-auto overflow-y-auto xl:min-h-0 xl:flex-1">
+        <div className={embedded ? "max-h-[65dvh] overflow-auto" : "min-h-[24rem] overflow-x-auto overflow-y-auto xl:min-h-0 xl:flex-1"}>
           <table className="w-full min-w-[1150px] table-fixed border-separate border-spacing-0 text-left text-sm">
             <colgroup>{[16,5,6,13,8,8,12,7,9,9,7].map((width,index)=><col key={index} style={{width:`${width}%`}}/>)}</colgroup>
             <thead className="sticky top-0 z-10 bg-[var(--ops-surface-elevated)] text-[10px] font-extrabold uppercase tracking-[0.12em] text-[var(--ops-text-subtle)]">
@@ -796,6 +821,7 @@ export function Athletes() {
       onUpdate={updated => {
         setSelectedAthlete(current => current ? {...current, ...updated} : updated);
         setAthletes(current => current.map(person => person.id === updated.id ? {...person, ...updated} : person));
+        onSaved?.();
       }}
       onNext={updated => {
         if (updated.accommodationRequirement === 'UNRESOLVED') return;

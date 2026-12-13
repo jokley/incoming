@@ -30,9 +30,9 @@ import { archiveImportSessionChecked, importConfirmationMessage, importErrorMess
 import { competitionDisplayName, competitionSearchText, competitionSummary, competitionMembershipList, previewEventGroupLabel, sportAreaLabel, sportAreaValue } from '../services/competitionPresentation';
 import type { FisImportIssue, FisImportPreview, ImportChange } from '../types';
 import { closedImportStatuses, hasOpenSubmissions, importQueueSession, IMPORT_SESSION_STATUS, type ImportQueueSession, type ImportSession, type NationClarification } from '../data/importSessions';
-import { ContentCard, EmptyState, EnterpriseDialog, InfoPanel, OpsButton, PageHeader, SplitPageLayout, SectionHeader, StatusChip } from '../design-system';
-import { NationOverviewPage } from './NationOverviewPage';
-import { ImportQueue } from './ImportQueue';
+import { ContentCard, EmptyState, EnterpriseDialog, InfoPanel, OpsButton, SectionHeader, StatusChip } from '../design-system';
+import { NationOverviewPage, nationWorkspaceHref } from './NationOverviewPage';
+import { QueueHintDetails } from './ImportQueue';
 import { buildOperationsTask, OperationsDecisionDialog, OperationsTaskRow, type OperationsTask } from './OperationsDecisionDialog';
 import { ImportDecisionDialog } from './ImportDecisionDialog';
 import { ActivitySummaryCard } from './activity';
@@ -71,12 +71,17 @@ export function nationReviewSelection(session: ImportSession, force = false) {
 }
 
 export function DataImport() {
-  const [params] = useSearchParams();
-  if (['area', 'nation', 'sessionId', 'decisionId', 'personKey'].some(key => params.has(key))) return <ImportWorkspace />;
-  return <NationOverviewPage />;
+  const { eventId } = useActiveEvent();
+  return <NationOverviewPage key={eventId} renderImport={(sessions, nation, sessionId, refresh) =>
+    <ImportWorkspace sessions={sessions} nation={nation} sessionId={sessionId} refresh={refresh} />} />;
 }
 
-function ImportWorkspace() {
+function ImportWorkspace({sessions, nation, sessionId, refresh}: {
+  sessions: ImportQueueSession[];
+  nation?: string;
+  sessionId?: string;
+  refresh: () => void;
+}) {
   const [officialProposal,setOfficialProposal]=useState<OfficialLinkProposal|null>(null);
   const reportImportError=(e:unknown,fallback:string)=>{
     const issue=e as {error?:string;details?:OfficialLinkProposal};
@@ -89,7 +94,6 @@ function ImportWorkspace() {
   const [selected, setSelected] = useState<ImportSession | null>(null);
   const [closingSession,setClosingSession]=useState<ImportQueueSession|null>(null);
   const [closeError,setCloseError]=useState<string|null>(null);
-  const [sessions, setSessions] = useState<ImportQueueSession[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const [fullReplacement,setFullReplacement]=useState(false);
   const [preview, setPreview] = useState<FisImportPreview | null>(null);
@@ -138,47 +142,38 @@ function ImportWorkspace() {
   const { eventId } = useActiveEvent();
   useActiveEventBlocker(Boolean(selected || preview || files.length || loading || confirming || savingTask), 'Bitte den laufenden Import-Review zuerst abschließen oder verlassen.');
 
-  const updateQueue = (updated: ImportSession) => {
-    const summary = importQueueSession(updated);
-    setSessions(rows => {
-      const current = rows.find(row => row.id === summary.id);
-      const next = {...summary,
-        importedAt: summary.importedAt ?? current?.importedAt,
-        unresolvedAccommodationCount: summary.unresolvedAccommodationCount ?? current?.unresolvedAccommodationCount,
-        matchesDecision: current?.matchesDecision};
-      const updatedRows = rows.map(row => row.id === next.id ? next
-        : row.nation === next.nation && summary.unresolvedAccommodationCount !== undefined
-          ? {...row, unresolvedAccommodationCount: summary.unresolvedAccommodationCount} : row);
-      return current ? updatedRows : [next, ...updatedRows];
-    });
-  };
-  useEffect(() => { setSessions([]); }, [eventId]);
   const loadedSessionId = useRef<string | null>(null);
-  const requested = searchParams.get('sessionId');
+  const requested = sessionId;
+  const activeQueueSession = sessions.find(item => item.id === selected?.id);
   const requestedDecision = searchParams.get('decisionId');
-  const requestedNation = searchParams.get('nation');
+  const requestedNation = nation ?? null;
   const requestedPerson = searchParams.get('personKey');
   const openedPersonLink = useRef<string | null>(null);
   useEffect(() => { setShownDecisionId(requestedDecision); }, [requestedDecision]);
   useEffect(() => {
     if (!eventId || (requested && requested === loadedSessionId.current)) return;
+    loadedSessionId.current = null;
+    setSelected(null); setPreview(null); setFiles([]); setDetail(null); setError(null); setSuccess(null);
+    if (requested) {
+      void selectSession({id: requested});
+      return;
+    }
+    if (!requestedDecision) return;
     let current = true;
-    void api.getImportQueue(requested ? null : requestedDecision).then(async loaded => {
+    setLoading(true);
+    void api.getImportQueue(requestedDecision).then(async queue => {
       if (!current) return;
-      setSessions(loaded);
-      const match = requested ? loaded.find(session => session.id === requested)
-        : requestedDecision ? loaded.find(session => session.matchesDecision)
-        : requestedNation ? loaded.find(session => session.nation === requestedNation && !['CANCELLED','REPLACED'].includes(session.status))
-        : undefined;
-      if (match && match.id !== loadedSessionId.current) await selectSession(match);
-    }).catch(e => {
-      if (current) setError(e instanceof Error ? e.message : 'Sessions konnten nicht geladen werden');
+      const match = queue.find(session => session.matchesDecision);
+      if (match) await selectSession(match, true, requestedDecision);
+      else setLoading(false);
+    }).catch(error => {
+      if (current) { setError(error.message); setLoading(false); }
     });
     return () => { current = false; };
   }, [eventId, requested, requestedDecision, requestedNation]);
 
   useEffect(() => {
-    if (workspaceScroll.current) workspaceScroll.current.scrollTop = 0;
+    workspaceScroll.current?.closest('[data-workspace-scroll]')?.scrollTo(0, 0);
   }, [workspace, selected?.id]);
   useEffect(() => {
     if (workspace !== 'Übersicht' || !questionAnchor) return;
@@ -216,31 +211,23 @@ function ImportWorkspace() {
       routeBlocker.reset();
     }
   }, [routeBlocker, navigationBusy, editorOpen]);
-  const chooseSession = (session: ImportQueueSession, area?: 'Aufgaben') => {
-    if (navigationBusy || editorOpen) return;
-    if (session.id === selected?.id) {
-      if (area) switchArea(area);
-      return;
-    }
-    if (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Nation wechseln?')) return;
-    void selectSession(session, true, area);
+  const rememberSession = (session: ImportSession, decisionId?: string) => {
+    acceptedAreaChange.current = true;
+    setSearchParams({nation: session.nation, tab: 'import', sessionId: session.id,
+      ...(decisionId ? {decisionId} : {})}, {replace: true});
+    acceptedAreaChange.current = false;
   };
 
-  const selectSession = async (session: Pick<ImportQueueSession, 'id'>, remember = false, area?: 'Aufgaben') => {
+  const selectSession = async (session: Pick<ImportQueueSession, 'id'>, remember = false, decisionId?: string) => {
     setLoading(true);
     try {
       const full = await api.getImportSession(session.id, 'workspace');
       if (full.preview?.eventId && String(full.preview.eventId) !== eventId) throw new Error('Importsession gehört zu einem anderen Event.');
       loadedSessionId.current = full.id;
-      if (remember) {
-        acceptedAreaChange.current = true;
-        setSearchParams({sessionId:full.id, ...(area ? {area} : {})}, {replace:true});
-        acceptedAreaChange.current = false;
-      }
+      if (remember) rememberSession(full, decisionId);
       setDetail(null);
       setSelected(full); setPreview(closedImportStatuses.has(full.status)?null:full.preview ?? null);
       setFiles([]); setSuccess(null); setError(null);
-      updateQueue(full);
     } catch (e) { if (!(e instanceof DOMException && e.name === 'AbortError')) reportImportError(e,'Importsession konnte nicht geladen werden.'); }
     finally { setLoading(false); }
   };
@@ -253,28 +240,29 @@ function ImportWorkspace() {
     if(input)input.value=''; // The same file pair may be selected again for a reimport.
   };
   const cancel = () => { setFiles([]); setPreview(selected?.preview ?? null); setError(null); setSuccess(null); const input = document.getElementById('fis-files-input') as HTMLInputElement | null; if (input) input.value = ''; };
-  const runPreview = async () => { if (files.length < 2 || !eventId) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setFiles([]); updateQueue(uploaded);
+  const runPreview = async () => { if (files.length < 2 || !eventId) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; rememberSession(uploaded); setSelected(uploaded); setFiles([]);
       if(result.reusedKnownFiles){
         setPreview(uploaded.preview ? {...uploaded.preview,planStale:uploaded.preview.planStale||result.knownFilesRequiresReview} : null);
+        refresh();
         return;
       }
       const selection = !fullReplacement && (uploaded.submissions?.length??0)>1 ? nationReviewSelection(uploaded) : undefined;
       const draft = selection ? await api.recheckImportSession(uploaded.id, selection) : await api.getImportSession(uploaded.id, 'workspace');
-      setSelected(draft); setPreview(draft.preview ?? null); updateQueue(draft); } } catch (e) { reportImportError(e,'Preview fehlgeschlagen'); } finally { setLoading(false); } };
+      setSelected(draft); setPreview(draft.preview ?? null); refresh(); } } catch (e) { reportImportError(e,'Preview fehlgeschlagen'); } finally { setLoading(false); } };
   const closeSession = async () => {
     if(!closingSession)return;setConfirming(true);setCloseError(null);
     let archived: ImportSession;
     try {archived=await archiveImportSessionChecked(closingSession,api);}
     catch(e){setCloseError(e instanceof Error?e.message:'Importsession konnte nicht geschlossen werden.');setConfirming(false);return;}
-    updateQueue(archived);
+    refresh();
     if(selected?.id===archived.id){setSelected(null);setPreview(null);setFiles([]);setDetail(null);setActiveTask(null);setQuestion(null);setError(null);setSuccess(null);}
     setClosingSession(null);
     setConfirming(false);
   };
   const abortSession = async () => { if (!selected) return; setConfirming(true); setError(null); try { const restored=await api.cancelImportSession(selected.id,selected.currentVersionId); const keep=restored.status!=='CANCELLED'||Boolean(restored.submissions?.length);setSelected(keep?restored:null); setPreview(null);
-      if(keep)setPreview(restored.preview??null);updateQueue(restored); setFiles([]); setSuccess('Aktuelle Prüfversion abgebrochen. Frühere Imports, Personen und Genehmigungen bleiben erhalten.'); } catch(e) { setError(e instanceof Error ? e.message : 'Importsession konnte nicht abgebrochen werden'); } finally { setConfirming(false); } };
-  const approve = async () => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale)})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) updateQueue(updated.selected); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
-  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Import fehlgeschlagen'); } finally { setConfirming(false); } };
+      if(keep)setPreview(restored.preview??null);refresh(); setFiles([]); setSuccess('Aktuelle Prüfversion abgebrochen. Frühere Imports, Personen und Genehmigungen bleiben erhalten.'); } catch(e) { setError(e instanceof Error ? e.message : 'Importsession konnte nicht abgebrochen werden'); } finally { setConfirming(false); } };
+  const approve = async () => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale)})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) refresh(); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
+  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); refresh();  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Import fehlgeschlagen'); } finally { setConfirming(false); } };
   const recheck = async (person?: FisImportPreviewPersonWithKey) => {
     if(!selected)return;
     setConfirming(true);setError(null);
@@ -292,7 +280,7 @@ function ImportWorkspace() {
         if (matchKey) personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: matchKey};
         else setPersonKey(null);
       }
-      setSelected(updated);setPreview(updated.preview??null);updateQueue(updated);
+      setSelected(updated);setPreview(updated.preview??null);refresh();
     } catch(e) {
       reportImportError(e,'Erneute Prüfung fehlgeschlagen');
       if (person) throw new Error(importErrorMessage(e, 'Erneute Prüfung fehlgeschlagen'));
@@ -310,7 +298,7 @@ function ImportWorkspace() {
       const nextApproval = updated.approvals.find(approval => approval.decision === 'PENDING');
       setActiveTask(nextApproval ? buildOperationsTask(updated, nextApproval) : null);
       setSuccess(nextApproval ? 'Nächster Schritt geöffnet.' : 'Entscheidung gespeichert.');
-      updateQueue(updated);
+      refresh();
     }
     catch (e) { setError(e instanceof Error ? e.message : 'Entscheidung konnte nicht gespeichert werden'); }
     finally { setSavingTask(false); }
@@ -346,7 +334,7 @@ function ImportWorkspace() {
       setError(null);
       setSelected(updated);
       setPreview(updated.preview);
-      updateQueue(updated);
+      refresh();
       if (next && !renewedReview) showPerson(next);
       return true;
     } finally {
@@ -367,7 +355,7 @@ function ImportWorkspace() {
         setActiveTask(pending ? buildOperationsTask(updated, pending) : null);
         if (!pending) setSuccess('Quote nach Sonderstatus erfüllt. Keine Genehmigung mehr erforderlich.');
       }
-      updateQueue(updated);
+      refresh();
     }
     catch (error) { setError(error instanceof Error ? error.message : 'EZ-Sonderstatus konnte nicht gespeichert werden.'); }
     finally { setSavingTask(false); }
@@ -563,28 +551,40 @@ function ImportWorkspace() {
 
   return <div className="ops-import-ui min-h-full xl:h-full xl:min-h-0 bg-[var(--ops-background)] text-[var(--ops-text)]">
     <input id="fis-files-input" type="file" accept=".xlsx,.xls" multiple disabled={!importAllowed||loading||confirming||savingTask} className="hidden" onChange={e=>handleFiles(e.target.files)}/>
-    <SplitPageLayout className="flex min-h-full flex-col gap-3 space-y-0 xl:h-full xl:min-h-0">
-      <PageHeader title={<span className="flex items-center justify-between gap-2">
-        <Link className="ops-import-link" to="/import">Nationenübersicht</Link>
-        {selected && <a className="text-xs font-semibold text-[var(--ops-primary)] underline xl:hidden" href="#nation-workspace">Zu {selected.nation}</a>}
-      </span>} className="px-4 py-2 [&_h1]:text-lg" />
     {files.length>0&&<details className="mx-5 mb-3 text-sm"><summary className="cursor-pointer">Sonderaktion: vollständige Nation ersetzen</summary><label className="mt-2 flex gap-2"><input type="checkbox" checked={fullReplacement} onChange={e=>setFullReplacement(e.target.checked)} disabled={loading||confirming}/>Diese Dateien bilden die vollständige Nation. Fehlende Personen können nach Prüfung und Bestätigung entfernt werden.</label></details>}
-      <div className="flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row">
-        <ImportQueue sessions={sessions} selectedId={selected?.id ?? null} onSelect={chooseSession} onClose={importAllowed?session=>{setCloseError(null);setClosingSession(session);}:undefined} busy={navigationBusy||editorOpen} />
-        <ContentCard surface="raised" className="min-w-0 shrink-0 overflow-hidden xl:min-h-0 xl:flex-1">
-          <div ref={workspaceScroll} id="nation-workspace" tabIndex={-1} className="xl:h-full xl:overflow-y-auto">
-            {!selected ? <NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
+    <ContentCard surface="raised" className="min-w-0 overflow-hidden">
+        {sessions.some(item => item.nation === nation) && <div className="flex flex-wrap items-center gap-2 border-b border-[var(--ops-divider)] p-3">
+          <label className="text-sm font-semibold">Importsession <select aria-label="Importsession"
+            value={selected?.id ?? requested ?? ''} disabled={navigationBusy || editorOpen}
+            className="ml-1 rounded border border-[var(--ops-border)] bg-[var(--ops-surface-elevated)] px-2 py-1"
+            onChange={event => {
+              const session = sessions.find(item => item.id === event.target.value);
+              if (!session || (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Importsession wechseln?'))) return;
+              void selectSession(session, true);
+            }}>
+            <option value="" disabled>Importsession auswählen</option>
+            {sessions.filter(item => item.nation === nation).map(item =>
+              <option key={item.id} value={item.id}>IS-{item.id} · {IMPORT_SESSION_STATUS[item.status]} · Prüfstand {item.version}</option>)}
+          </select></label>
+          {!!activeQueueSession?.warnings && <QueueHintDetails session={activeQueueSession} inline />}
+          {importAllowed && selected && !['ARCHIVED', 'CANCELLED', 'REPLACED'].includes(selected.status) &&
+            <OpsButton disabled={navigationBusy || editorOpen} onClick={() => {setCloseError(null); setClosingSession(importQueueSession(selected));}}>
+              Importsession schließen
+            </OpsButton>}
+        </div>}
+          <div ref={workspaceScroll} id="nation-workspace" tabIndex={-1}>
+            {loading && requested && requested !== selected?.id ? <p role="status" className="p-4">Importsession wird geladen …</p> : !selected ? <NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
             <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] px-4 pt-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="text-lg font-extrabold">{selected.nation} <span className="ml-1 text-xs font-medium text-[var(--ops-text-muted)]">Prüfstand {selected.version} · {importScopeLabel(preview) || 'Nationsentwurf'}</span></h2>
                 <span className="text-sm text-[var(--ops-text-muted)]">{IMPORT_SESSION_STATUS[selected.status]}</span>
               </div>
-              <nav aria-label="Arbeitsbereiche" className="mt-2 flex gap-4">
+              <nav aria-label="Importbereiche" className="mt-2 flex gap-4">
                 {(['Aufgaben', 'Import', 'Übersicht'] as const).map(area =>
                   <button key={area} type="button" aria-pressed={workspace===area} disabled={navigationBusy||editorOpen}
                     onClick={()=>switchArea(area)}
                     className={`border-b-2 px-1 py-2 text-sm font-semibold ${workspace===area?'border-[var(--ops-primary)] text-[var(--ops-primary)]':'border-transparent text-[var(--ops-text-muted)] hover:text-[var(--ops-text)]'}`}>
-                    {area}
+                    {{Aufgaben: 'Klärungen', Import: 'Prüfstand', Übersicht: 'Quoten & Historie'}[area]}
                   </button>)}
               </nav>
             </div>
@@ -630,15 +630,15 @@ function ImportWorkspace() {
               <section aria-label="Aufgaben" hidden={workspace!=='Aufgaben'} className="space-y-3">
               {preview && sportFilter}
               {selected.status==='IMPORTED'&&<Link className="text-sm font-semibold text-[var(--ops-primary)] underline"
-                to={`/athletes?nation=${encodeURIComponent(selected.nation)}`}>Operative Personen bearbeiten</Link>}
+                to={nationWorkspaceHref(selected.nation, 'people')}>Operative Personen bearbeiten</Link>}
               {Boolean(selected.unresolvedAccommodationPeople?.length) && <section aria-label="Offene Unterkunft im Bestand" className="border-t border-[var(--ops-divider)] pt-2">
                 <h3 className="text-sm font-bold"><Link className="ops-import-link"
-                  to={`/athletes?nation=${encodeURIComponent(selected.nation)}&status=accommodation-clarification`}>
+                  to={nationWorkspaceHref(selected.nation, 'people', {status: 'accommodation-clarification'})}>
                   Unterkunft im Bestand klären
                 </Link></h3>
                 <ul className="mt-1 space-y-1">
                   {selected.unresolvedAccommodationPeople?.map(person => <li key={person.id}>
-                    <Link className="ops-import-link text-sm" to={`/athletes?nation=${encodeURIComponent(selected.nation)}&athleteId=${encodeURIComponent(person.id)}`}>{person.name} · Athletendetail</Link>
+                    <Link className="ops-import-link text-sm" to={nationWorkspaceHref(selected.nation, 'people', {athleteId: person.id})}>{person.name} · Athletendetail</Link>
                   </li>)}
                 </ul>
               </section>}
@@ -684,9 +684,7 @@ function ImportWorkspace() {
             </div>
             </>}
           </div>
-        </ContentCard>
-      </div>
-    </SplitPageLayout>
+    </ContentCard>
     <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={activePerson ? null : currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
     {activePerson&&preview&&<ImportPersonDialog key={`${selected?.currentVersionId}:${activePerson.matchKey}`} person={activePerson}
       findings={findings} preview={preview} session={selected} busy={savingTask || confirming}
@@ -703,7 +701,7 @@ function ImportWorkspace() {
     {question&&selected&&<NationClarificationDialog session={selected} action={question.action} item={question.item} initialPersonKeys={question.initialPersonKeys}
       onClose={()=>setQuestion(null)} onBusy={setQuestionBusy} onSave={async data=>{
         const saved=await api.documentImportClarification(selected.id,data);
-        setSelected(saved);setPreview(saved.preview??null);updateQueue(saved);
+        setSelected(saved);setPreview(saved.preview??null);refresh();
       }}/>}
     {officialProposal&&permissions.canManageImports&&<OfficialLinkDialog key={officialProposal.token} proposal={officialProposal} onClose={()=>setOfficialProposal(null)} onConfirm={async keys=>{
       await api.documentImportClarification(officialProposal.sessionId,{officialLinkAction:'CONFIRM',token:officialProposal.token,candidateKeys:keys,confirmed:true});

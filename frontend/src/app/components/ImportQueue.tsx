@@ -78,7 +78,7 @@ export function ImportQueue({ sessions, selectedId, onSelect, onClose, busy = fa
   </ContentCard>;
 }
 
-function QueueHintDetails({session,besideClose}:{session:ImportQueueSession;besideClose:boolean}) {
+export function QueueHintDetails({session,besideClose,inline}:{session:ImportQueueSession;besideClose?:boolean;inline?:boolean}) {
   const [anchor,setAnchor] = useState<HTMLButtonElement|null>(null);
   const [loaded,setLoaded] = useState<ImportSession|null>(null);
   const [error,setError] = useState(false);
@@ -91,7 +91,7 @@ function QueueHintDetails({session,besideClose}:{session:ImportQueueSession;besi
   }, [anchor,session]);
   const categories = importHintCategories(loaded?.preview?.warnings ?? []);
   return <>
-    <button type="button" aria-label={`Hinweise und Handlungsbedarf für IS-${session.id}`} aria-haspopup="dialog" aria-expanded={Boolean(anchor)} onClick={event=>setAnchor(event.currentTarget)} className={`absolute top-2 rounded px-1 text-[var(--ops-info)] focus-visible:outline focus-visible:outline-2 ${besideClose ? 'right-9' : 'right-2'}`} title="Hinweise, offene Entscheidungen und Fehler erklären">ⓘ</button>
+    <button type="button" aria-label={`Hinweise und Handlungsbedarf für IS-${session.id}`} aria-haspopup="dialog" aria-expanded={Boolean(anchor)} onClick={event=>setAnchor(event.currentTarget)} className={inline ? 'ops-import-link text-sm' : `absolute top-2 rounded px-1 text-[var(--ops-info)] focus-visible:outline focus-visible:outline-2 ${besideClose ? 'right-9' : 'right-2'}`} title="Hinweise, offene Entscheidungen und Fehler erklären">{inline ? 'Importhinweise' : 'ⓘ'}</button>
     <Popover open={Boolean(anchor)} anchorEl={anchor} onClose={()=>setAnchor(null)} anchorOrigin={{vertical:'bottom',horizontal:'right'}} transformOrigin={{vertical:'top',horizontal:'right'}}>
       <div role="dialog" aria-label="Hinweise und Handlungsbedarf" className="w-80 max-w-[calc(100vw-32px)] space-y-3 p-4 text-sm">
         <strong>Hinweise und Handlungsbedarf</strong>

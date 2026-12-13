@@ -113,12 +113,12 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  const decision={...approval,importSession:{id:'2',nation:'ITA'},people:[]};
  const requests:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));
  t.after(()=>assert.deepEqual(errors,[]));
- await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':[session,secondSession,oldImport,live,hintsOnly],'/import/sessions/1':session,'/import/sessions/2':secondSession,'/import/sessions/4':live,'/import/approvals/decision':decision};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
+ await page.route('**/api/**',async route=>{const path=new URL(route.request().url()).pathname.slice(4);requests.push(`${route.request().method()} ${path}`);const bodies:Record<string,unknown>={'/auth/me':{username:'local-admin',displayName:'local-admin',groups:['incoming-admin'],permissions:['*']},'/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},'/import/sessions':{sessions:[session,secondSession,oldImport,live,hintsOnly],nations:{JPN:{unresolved:1}},quotaUnavailable:null},'/import/sessions/1':session,'/import/sessions/2':secondSession,'/import/sessions/4':live,'/import/approvals/decision':decision};await route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});});
  await page.goto(`${origin}/import?sessionId=1`);
  const grouping=page.getByRole('group',{name:'Gruppieren:'});await grouping.waitFor();
  await page.getByText(/Zimmerbedarf \(vorläufig\) · 02\.03\.: 1 bekannt · 1 DZ · 0 EZ/).waitFor();
  assert.equal(await grouping.getByRole('button',{name:'Ein',exact:true}).getAttribute('aria-pressed'),'true');
- const area=(name:string)=>page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name,exact:true});
+ const area=(name:string)=>page.getByRole('navigation',{name:'Importbereiche'}).getByRole('button',{name:({Aufgaben:'Klärungen', Import:'Prüfstand', Übersicht:'Quoten & Historie'} as Record<string,string>)[name],exact:true});
  await area('Aufgaben').click();
  const findings=page.getByRole('region',{name:'Klärungsübersicht'});
  await findings.locator('[data-finding-code=ROOM_PERSON_NOT_FOUND] > summary').click();
@@ -127,11 +127,11 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await page.screenshot({path:'/tmp/incoming-workspace-import-desktop.png',animations:'disabled'});
  const initialRequests=[...requests];
  const filter=page.getByRole('combobox',{name:'Nationen filtern'});
- const nationRow=(nation:string)=>page.getByRole('button',{name:new RegExp(`^${nation} `)});
+ const nationRow=(nation:string)=>page.getByRole('navigation',{name:'Nationenauswahl'}).getByRole('link',{name:new RegExp(`^${nation}`)});
  assert.equal(await nationRow('AUT').count(),1);
- assert.match(await nationRow('AUT').innerText(),/Letzter Import/);
+ assert.match(await nationRow('AUT').innerText(),/1 Fehler/);
  await nationRow('JPN').waitFor();
- assert.equal(await nationRow('CAN').count(),0);
+ await nationRow('CAN').waitFor();
  await filter.selectOption('Nicht vollständig importiert');
  assert.equal(await nationRow('JPN').count(),0);
  await nationRow('AUT').waitFor();
@@ -261,11 +261,11 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await page.goto(`${origin}/import?sessionId=1&personKey=snow`);
  const person=page.getByRole('dialog',{name:'Snow Synthetic',exact:true});
  await person.waitFor();
- assert.equal(await page.locator('nav[aria-label=Arbeitsbereiche] button').filter({hasText:'Übersicht'}).isEnabled(),false);
+ assert.equal(await page.locator('nav[aria-label=Importbereiche] button').filter({hasText:'Quoten & Historie'}).isEnabled(),false);
  await person.getByRole('button',{name:'Schließen',exact:true}).click();
  await area('Übersicht').click();
  await page.getByRole('heading',{name:'Quoten',exact:true}).waitFor();
- const italy=page.getByRole('button',{name:/^ITA\b/});
+ const italy=nationRow('ITA');
  const beforeUpload=[...requests];
  await page.locator('#fis-files-input').setInputFiles({name:'entry.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',buffer:Buffer.from('test')});
  await area('Import').click();
@@ -290,9 +290,10 @@ test('import grouping preserves the joint roster, searches, room warnings and gl
  await decisionDialog.getByRole('button',{name:'Schließen',exact:true}).click();
  assert.equal(await area('Übersicht').getAttribute('aria-pressed'),'true');
  await nationRow('JPN').click();
+ await area('Aufgaben').click();
  const athlete=page.getByRole('link',{name:'Imported Synthetic · Athletendetail'});
  await athlete.waitFor();
- assert.equal(await athlete.getAttribute('href'),'/athletes?nation=JPN&athleteId=99');
+ assert.equal(await athlete.getAttribute('href'),'/import?nation=JPN&tab=people&athleteId=99');
  assert.equal(await page.getByRole('button',{name:/Unterkunft im Entwurf offen/}).count(),0);
 });
 
@@ -333,12 +334,12 @@ async function mockPersonSelection(t: import('node:test').TestContext, checkSour
   const req=route.request(),path=new URL(req.url()).pathname.slice(4);
   if(req.method()==='GET' && path==='/import/sessions'){
    const params=new URL(req.url()).searchParams;
-   assert.equal(params.get('view'),'queue');
-   listRequests++;
+   if (params.get('view') === 'queue') listRequests++;
    const summary={id:'1',nation:'FIN',status:session.status,version:1,currentVersionId:'30',
      uploadedAt:'2026-11-22T00:00:00Z',uploadedBy:'tester',errors:0,warnings:0,pendingDecisions:0,hasOpenSubmissions:false};
-   return route.fulfill({json:[{...summary,matchesDecision:params.get('decisionId')==='42'},
-     {...summary,id:'2',nation:'ITA',status:'ARCHIVED'}]});
+   const sessions = [{...summary,matchesDecision:params.get('decisionId')==='42'},
+     {...summary,id:'2',nation:'ITA',status:'ARCHIVED'}];
+   return route.fulfill({json:params.get('view')==='nations' ? {sessions,nations:{},quotaUnavailable:null} : sessions});
   }
   if(req.method()==='GET' && /^\/import\/sessions\/\d+$/.test(path)){
    const view=new URL(req.url()).searchParams.get('view');
@@ -489,7 +490,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
   {rowNumber:5,sourceRowKey:'unknown',person1Key:'p8',person1Name:'Athlete8 Synthetic',person2Key:null,sharedWithRawName:'Unknown partner',roomType:'Double shared'},
  ];
  await page.goto(`${origin}/import?sessionId=1`);
- const area=(name:string)=>page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name,exact:true});
+ const area=(name:string)=>page.getByRole('navigation',{name:'Importbereiche'}).getByRole('button',{name:({Aufgaben:'Klärungen', Import:'Prüfstand', Übersicht:'Quoten & Historie'} as Record<string,string>)[name],exact:true});
  await area('Übersicht').click();
  const history=page.getByRole('region',{name:'Übersicht',exact:true}).locator('summary').filter({hasText:/^Historie/});
  await history.waitFor();
@@ -650,7 +651,7 @@ test('automatic person selection is shared by athlete and Officials quota views 
  await page.goto(`${origin}/import?area=Import`);
  await page.getByRole('combobox',{name:'Nationen filtern'}).selectOption('Alle Nationen');
  assert.deepEqual(detailRequests,[]);
- await page.getByRole('button',{name:/^ITA /}).click();
+ await page.getByRole('navigation',{name:'Nationenauswahl'}).getByRole('link',{name:/^ITA/}).click();
  await page.getByText('Importsession geschlossen',{exact:true}).waitFor();
  assert.deepEqual(detailRequests,['/import/sessions/2']);
 
@@ -1003,11 +1004,11 @@ test('joint Official decisions and edited stays are saved once in the existing p
     }
     const bodies: Record<string,unknown> = {'/auth/me':{username:'local-admin',groups:['incoming-admin'],permissions:['*']},
       '/active-event-context':{events:[{...event,canRead:true,canWrite:true}],selectedEventId:'1',switchingAllowed:false},
-      '/import/sessions':[session()],'/import/sessions/1':session()};
+      '/import/sessions':{sessions:[session()],nations:{},quotaUnavailable:null},'/import/sessions/1':session()};
     return route.fulfill({status:path in bodies?200:404,json:bodies[path]??{error:'Unexpected request'}});
   });
   await page.goto(`${origin}/import?sessionId=1`);
-  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('navigation',{name:'Importbereiche'}).getByRole('button',{name:'Klärungen',exact:true}).click();
   await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
   const dialog = page.getByRole('dialog',{name:'Synthetic Official'});
   await dialog.getByRole('button',{name:'Gemeinsam prüfen',exact:true}).click();
@@ -1022,7 +1023,7 @@ test('joint Official decisions and edited stays are saved once in the existing p
 
   sectionMode = true;
   await page.reload();
-  await page.getByRole('navigation',{name:'Arbeitsbereiche'}).getByRole('button',{name:'Aufgaben',exact:true}).click();
+  await page.getByRole('navigation',{name:'Importbereiche'}).getByRole('button',{name:'Klärungen',exact:true}).click();
   await page.getByRole('region',{name:'Klärungsübersicht'}).getByRole('button',{name:/^Synthetic Official/}).click();
   await page.setViewportSize({width:390,height:844});
   const segments = dialog.getByRole('region',{name:'Aufenthalte'});

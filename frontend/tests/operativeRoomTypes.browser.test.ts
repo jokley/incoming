@@ -44,7 +44,7 @@ test('both room selectors retain legacy values and offer only supported new room
       '/auth/me': {username: 'tester', groups: ['incoming-admin'], permissions: ['*']},
       '/active-event-context': {events: [{id: '1', name: 'Test Event', active: true, canRead: true, canWrite: true}], selectedEventId: '1', switchingAllowed: false},
       '/athletes': [athlete], '/athletes/1': {...athlete, reportedAccommodationRequests: [source]},
-      '/import/sessions': [session], '/import/sessions/1': session,
+      '/import/sessions': {sessions: [session], nations: {}, quotaUnavailable: null}, '/import/sessions/1': session,
       '/room-bookings/grouped': [], '/fis/official-quotas': [],
     };
     await route.fulfill({status: path in bodies ? 200 : 404, json: bodies[path] ?? {}});
