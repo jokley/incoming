@@ -390,6 +390,49 @@ def test_source_approval_is_reused_only_through_existing_person_context_evidence
     assert any(p.single_room_decision_id in evidence for p in Athlete.query.all())
 
 
+def test_import_can_finish_with_a_pending_quota_and_open_room_partner(owner):
+    data = rows('SB')
+    for row in data:
+        row['Room_type'] = 'Single'
+    partner = {**data[0], 'Firstname': 'Unresolved', 'Fiscode': '9000190',
+               'Competitorid/Staff ID': 'staff9000190', 'Room_type': 'Double shared'}
+    solo = {**partner, 'Firstname': 'Manual', 'Fiscode': '9000191',
+            'Competitorid/Staff ID': 'staff9000191', 'Room_type': 'Double alone'}
+    payload = upload(owner, 'SB', [*data, partner, solo], room_data=[
+        *data, {**partner, 'Shared with Name': 'Unknown Partner'}, solo])
+    sid = payload['session']['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+    current = client.get(path).json
+    assert any(a['decision'] == 'PENDING' for a in current['approvals'])
+    assert any(w['code'] == 'ROOM_PARTNER_NOT_FOUND' for w in current['preview']['warnings'])
+
+    for person, fields in [
+            (solo, {'operativeAccommodation': {'arrivalDate': '2027-03-05'}}),
+            (partner, {'accommodationRequirement': 'UNRESOLVED'})]:
+        response = client.patch(f"{path}/accommodation-requirements/{person['Fiscode']}", json={
+            **fields, 'versionId': current['currentVersionId'], 'planDigest': current['preview']['changePlan']['digest']})
+        assert response.status_code == 200, response.json
+        current = response.json
+
+    plan = current['preview']['changePlan']
+    review_fields = {'planDigest': plan['digest'], 'snapshotScope': plan['snapshotScope']}
+    assert client.post(f'{path}/approve', json=review_fields).status_code == 409
+    released = client.post(f'{path}/approve', json={**review_fields, 'acceptOpenDecisions': True})
+    assert released.status_code == 200, released.json
+    result = client.post(f'{path}/import', json={'versionId': current['currentVersionId']})
+    assert result.status_code == 200, result.json
+    assert result.json['summary']['peopleCreated'] == len(data) + 2
+    assert Athlete.query.filter_by(fis_code=partner['Fiscode']).one().accommodation_requirement == 'UNRESOLVED'
+    manual = Athlete.query.filter_by(fis_code=solo['Fiscode']).one()
+    assert manual.arrival_date.isoformat() == '2027-03-05'
+    assert Athlete.query.filter_by(single_room_status='PENDING_APPROVAL').count()
+    assert Athlete.query.filter_by(single_room_status='APPROVED_EXTRA').count() == 0
+    assert ImportApproval.query.filter_by(decision='PENDING').count()
+    from models import RoomBooking
+    assert RoomBooking.query.count() == 0
+
+
 def test_unimported_other_draft_cannot_supply_quota_and_unrelated_errors_do_not_block(owner):
     sb=rows('SB')
     for row in sb:row['Room_type']='Single'
@@ -581,6 +624,39 @@ def test_detail_reuses_same_read_context_without_changing_review(owner, monkeypa
         assert response.json[key] == composed.json[key]
     assert session.current_version.preview_json == saved
     assert db.session.get(type(retained), retained.id) is not None
+
+
+def test_compact_recheck_context_matches_workspace_and_rejects_stale_version(owner, monkeypatch):
+    first = upload(owner, 'SB')
+    upload(owner, 'FS')
+    sid = first['session']['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+    workspace = client.get(f'{path}?view=workspace').json
+
+    def unexpected_workspace(*args, **kwargs):
+        pytest.fail('Compact recheck context rebuilt the workspace')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('app._current_session_payload', unexpected_workspace)
+        context = client.get(f'{path}?view=recheck-context')
+    assert context.status_code == 200
+    assert context.json == {
+        'status': workspace['status'], 'currentVersionId': workspace['currentVersionId'],
+        'submissions': [{key: item[key] for key in ('family', 'versionId')} for item in workspace['submissions']],
+        'preview': {'replacementScope': workspace['preview']['replacementScope']},
+    }
+
+    corrected = rows('FS')
+    corrected[0]['Departure_date'] = '23.03.2027'
+    newer = upload(owner, 'FS', corrected)
+    response = client.post(f'{path}/recheck', json={'expectedVersionId': context.json['currentVersionId']})
+    assert response.status_code == 409 and response.json['error'] == 'STALE_PREVIEW'
+    current = client.get(f'{path}?view=recheck-context').json
+    assert current['currentVersionId'] == newer['session']['currentVersionId']
+    response = client.post(f'{path}/recheck', json={'expectedVersionId': current['currentVersionId'],
+        'sourceVersionIds': [source['versionId'] for source in current['submissions']]})
+    assert response.status_code == 200, response.json
 
 
 def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(owner):

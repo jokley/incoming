@@ -86,7 +86,7 @@ def input_fingerprint(preview):
         'singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions','carriedSingleRoomQuotaExemptKeys')}})
 
 
-def build_plan(preview, read_context, *, version=None):
+def build_plan(preview, read_context, *, version=None, preserve_protected_removals=False):
     """The sole source of person/membership/deletion sets for review and apply."""
     from excel_import import _apply_person_record
     from approval_projection import ApprovalReadProjection
@@ -186,8 +186,24 @@ def build_plan(preview, read_context, *, version=None):
     if preview.get('withheldPeople'):
         # Absence in a partial roster cannot establish an intentional removal.
         # Keep all unmatched live people and their memberships in this plan.
-        people['withheld'] = preview['withheldPeople']
+        people['withheld'] = list(preview['withheldPeople'])
     absent = set() if preview.get('withheldPeople') else set(old)-matched
+    if preserve_protected_removals:
+        booked = {o['athlete_id'] for o in snapshot['occupants']}
+        booked.update(r[key] for r in snapshot['legacy'] for key in ('athlete_id', 'shared_with_athlete_id'))
+        booked.update(r[key] for r in snapshot['fis'] for key in ('person1_id', 'person2_id'))
+        split_stays = {p['id'] for p in snapshot['people'] if p.get('operative_stay_segments')}
+        protected = booked | split_stays | protected_people
+        retained = {i for i in absent & protected if not family or not memberships[i] or memberships[i] & in_scope}
+        for identity in sorted(retained):
+            person = old[identity]
+            reason = ('Bestehende Buchung oder Zimmerzuordnung bleibt erhalten.' if identity in booked else
+                      'Gespeicherte Aufenthaltsabschnitte bleiben erhalten.' if identity in split_stays else
+                      'Bestehender EZ- oder Unterkunftsstatus bleibt erhalten.')
+            people.setdefault('withheld', []).append({
+                'personId': identity, 'name': f"{person['firstname']} {person['lastname']}", 'reason': reason,
+            })
+        absent -= retained
     proven_unmapped = {i for i in absent & strong_cancellations if not memberships[i] and
         cancellation_source_proven(i, family, event_id, nation, read_context)} if family else set()
     if family and any((not memberships[i] and i not in proven_unmapped) or any(cid not in read_context.competitions_by_id or competition_athlete_family(read_context.competitions_by_id[cid]) is None for cid in memberships[i]) for i in absent):
@@ -237,6 +253,10 @@ def build_plan(preview, read_context, *, version=None):
             partnerIds=sorted(related_partner_ids),partners=[{'id':i,'name':f"{all_people[i]['firstname']} {all_people[i]['lastname']}"} for i in sorted(related_partner_ids)],clearPartnerFields=partner_fields,legacy=legacy,fis=fis),
         approvalEvidence=snapshot['approvals'])
     for item in member_changes['remove']:
+        if preserve_protected_removals:
+            competition = read_context.competitions_by_id.get(item['competitionId'])
+            if competition:
+                item['competitionName'] = competition.name
         if item.get('personId') in cancelled and competition_athlete_family(read_context.competitions_by_id[item['competitionId']]) in cancelled[item['personId']]:
             item['reason'] = 'Stornierte Meldung (Present = CANCELLED)'
     plan['requiresDestructiveConfirmation']=bool(removed or member_changes['remove'])

@@ -118,8 +118,10 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     ['IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'].includes(code)
     && Array.isArray(details?.requirements) && details.requirements.includes('REQUIRED') && details.requirements.includes('NO_ROOM')
     && Array.isArray(details?.fields) && details.fields.some(field => field === 'arrivalDate' || field === 'departureDate'));
+  const unresolvedPartner = findings.some(issue => issue.code === 'ROOM_PARTNER_NOT_FOUND'
+      && issue.personKeys.includes(person.matchKey));
   const canDefer = !conflictingStay && !person.existingAthleteId && Boolean(person.fisCode || person.competitorId)
-    && (hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
+    && (unresolvedPartner || hasSharedDeferralConflict || blockers.some(issue => ['ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
       'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY'].includes(issue.code)));
   const partnerConflict = blockers.some(issue => findingField(issue) === 'Zimmerpartner');
   const canDecideRequirement = !stayBlocked && (person.accommodationRequirement !== 'UNRESOLVED'
@@ -128,7 +130,10 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const dateValue = (field: 'arrivalDate' | 'departureDate') => operative[field] ?? person[field] ?? '';
   const arrival = dateValue('arrivalDate');
   const departure = dateValue('departureDate');
-  const invalidDates = correction?.field === 'operative' && (!arrival || !departure || departure <= arrival);
+  const invalidDates = Boolean((operative.arrivalDate !== undefined && !operative.arrivalDate)
+    || (operative.departureDate !== undefined && !operative.departureDate)
+    || ((operative.arrivalDate !== undefined || operative.departureDate !== undefined)
+      && arrival && departure && departure <= arrival));
   const proposals = preview.staySectionProposals?.[person.matchKey];
   const initialSections = person.operativeStaySegments?.length ? person.operativeStaySegments : proposals;
   const sectionDraft = correction?.field === 'staySections' ? correction.value : initialSections;

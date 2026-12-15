@@ -24,10 +24,10 @@ test('requires destructive consent and a current plan, but no separate scope con
   assert.equal(canConfirmReview({...plan,requiresDestructiveConfirmation:false},false),true);
 });
 
-test('shows removal identities, manual values, booking consequences and explicit consent',()=>{
+test('shows removal identities and actual booking consequences without a checkbox',()=>{
   const html=renderToStaticMarkup(createElement(Component,{plan,editable:true,scopeConfirmed:false,destructiveConfirmed:false,onScope:()=>{},onDestructive:()=>{},onRecheck:()=>{},busy:false}));
-  for(const text of ['Änderungsplan','Removed Person','9300953','0042','SPECIAL','NO_ROOM','Diese Meldung ersetzt den bisherigen vollständigen Nationenbestand für das ausgewählte Event.','Buchungsfolgen','Nach Entfernung leer','Historische Genehmigungs-Evidence'])assert.ok(html.includes(text),text);
-  assert.equal((html.match(/type="checkbox"/g)||[]).length,1);
+  for(const text of ['Änderungsplan','Removed Person','9300953','0042','SPECIAL','NO_ROOM','Nach Entfernung leer','Historische Genehmigungs-Evidence'])assert.ok(html.includes(text),text);
+  assert.equal((html.match(/type="checkbox"/g)||[]).length,0);
   assert.ok(!html.includes('checked=""'));
   assert.ok(!html.includes('Vollständige Nationenmeldung bestätigen'));
 });
@@ -36,7 +36,7 @@ test('stale plans visibly require new review and disable confirmation controls',
   const html=renderToStaticMarkup(createElement(Component,{plan,stale:true,editable:true,scopeConfirmed:false,destructiveConfirmed:false,onScope:()=>{},onDestructive:()=>{},onRecheck:()=>{},busy:false}));
   assert.ok(html.includes('Prüfstand veraltet'));
   assert.ok(html.includes('Erneut prüfen / Reimport vorbereiten'));
-  assert.equal((html.match(/type="checkbox" disabled=""/g)||[]).length,1);
+  assert.equal((html.match(/type="checkbox" disabled=""/g)||[]).length,0);
 });
 
 
@@ -46,7 +46,7 @@ test('sport-family plan labels its actual scope and confirms exactly that server
  const html=renderToStaticMarkup(createElement(Component,{plan:partial,stale:false,editable:true,destructiveConfirmed:true,onDestructive:()=>{},onRecheck:()=>{},busy:false}));
  assert.ok(html.includes('Unverändert erhaltene Personen (1)')&&html.includes('Preserved other-family person'));
  assert.ok(html.includes('Teilmeldung')&&html.includes('Snowboard (SB)'));
- assert.ok(html.includes('Personen und Mitgliedschaften des anderen Bereichs bleiben erhalten'));
+
  assert.equal(importReviewRequest(partial,true).snapshotScope,'SPORT_FAMILY');
  assert.equal(importReviewRequest(plan,true).snapshotScope,'FULL_NATION');
 });
@@ -78,7 +78,7 @@ test('combined scope preserves partial replacement wording and one resulting per
 test('guided workflow owns recheck without a competing change-plan action',()=>{
  const html=renderToStaticMarkup(createElement(Component,{plan,stale:true,editable:true,destructiveConfirmed:false,onDestructive:()=>{},busy:false}));
  assert.ok(html.includes('Prüfstand veraltet'));assert.ok(!html.includes('<button'));
- assert.equal((html.match(/type="checkbox" disabled=""/g)||[]).length,1);
+ assert.equal((html.match(/type="checkbox" disabled=""/g)||[]).length,0);
 });
 
 test('explicit cancellation explains removal without bypassing booking or destructive consent',()=>{
@@ -86,6 +86,6 @@ test('explicit cancellation explains removal without bypassing booking or destru
  cancelled.people.remove[0].removalReason='Stornierte Meldung (Present = CANCELLED)';
  const html=renderToStaticMarkup(createElement(Component,{plan:cancelled,editable:true,destructiveConfirmed:false,onDestructive:()=>{},busy:false}));
  assert.ok(html.includes('Stornierte Meldung (Present = CANCELLED)'));
- assert.ok(html.includes('Buchungsfolgen'));
+ assert.ok(html.includes('Nach Entfernung leer'));
  assert.equal(canConfirmReview(cancelled,false),false);
 });

@@ -2554,10 +2554,12 @@ def preview_fis_import():
             from import_control import record_clarification_corrections
             record_clarification_corrections(session, reviewed, control, user.username, new_list=True)
             db.session.commit()
-            result['session'] = session.to_dict(include_preview=True)
+            response_context = (ImportReadContext(session.event_id)
+                                if (reviewed.get('replacementScope') or {}).get('kind') == 'SPORT_FAMILY' else None)
+            result['session'] = session.to_dict(include_preview=True, read_context=response_context)
             result['session']['importControl'] = control
             from import_control import nation_clarifications
-            result['session']['nationClarifications'] = nation_clarifications(session, reviewed, control)
+            result['session']['nationClarifications'] = nation_clarifications(session, reviewed, control, read_context=response_context)
         return jsonify(result), 200
     except ImportValidationError as exc:
         db.session.rollback()
@@ -2637,9 +2639,10 @@ def _import_session_raw_preview(session):
     return raw
 
 
-def _current_session_preview(session, *, read_context=None):
+def _current_session_preview(session, *, read_context=None, preview=None):
     """Transient current resolution; stored versions and approvals stay untouched."""
-    preview = json.loads(session.current_version.preview_json or '{}') if session.current_version else {}
+    if preview is None:
+        preview = json.loads(session.current_version.preview_json or '{}') if session.current_version else {}
     if preview:
         validate_session_event(session, preview)
         if read_context is not None and read_context.event_id != session.event_id:
@@ -2688,7 +2691,10 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
     if resolve_preview and session.status not in {'REPLACED', 'ARCHIVED', 'CANCELLED'}:
         # The requirement PATCH can serialize its freshly saved plan while still
         # holding the same write lock and read context that produced it.
-        preview = payload['preview'] if freshly_planned else _current_session_preview(session, read_context=read_context)
+        saved = payload.get('preview')
+        has_saved_revision = 'quotaRulesRevision' in (saved or {})
+        saved_revision = (saved or {}).get('quotaRulesRevision', 1)
+        preview = saved if freshly_planned else _current_session_preview(session, read_context=read_context, preview=saved)
         payload['errors'] = len(preview.get('errors', []))
         payload['warnings'] = len(preview.get('warnings', []))
         if preview.get('errors') and session.status != 'IMPORTED':
@@ -2697,18 +2703,17 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
             plan=(preview.get('_workflow') or {}).get('plan')
             if plan:present_plan(preview,plan)
             else:preview['changePlan']=None
-            saved=json.loads(session.current_version.preview_json or '{}')
             preview['planStale']=False
             if plan and session.status!='IMPORTED' and not freshly_planned:
                 # Older upload responses omitted revision 1. Compare using their
                 # original representation, without changing saved review evidence.
                 compared = preview
-                if 'quotaRulesRevision' not in saved and preview.get('quotaRulesRevision') == 1:
+                if not has_saved_revision and preview.get('quotaRulesRevision') == 1:
                     compared = dict(preview)
                     compared.pop('quotaRulesRevision', None)
                 try:verify_plan(compared,plan)
                 except ImportValidationError:preview['planStale']=True
-            preview['quotaRulesChanged']=session.status!='IMPORTED' and saved.get('quotaRulesRevision',1)!=accommodation_rule_event(db.session.get(Event,session.event_id)).quota_rules_revision
+            preview['quotaRulesChanged']=session.status!='IMPORTED' and saved_revision!=accommodation_rule_event(db.session.get(Event,session.event_id)).quota_rules_revision
             from types import SimpleNamespace
             from routes.athletes import accommodation_requests_from_preview, add_accommodation_decision
             source_cache = {v.id: (v, json.loads(v.preview_json or '{}')) for v in session.versions
@@ -2762,8 +2767,30 @@ def get_import_session(session_id):
     configured_event_id()
     session = ImportSession.query.get_or_404(session_id)
     view = request.args.get('view')
+    if view == 'takeover':
+        if session.status in {'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'}:
+            return jsonify(error='IMPORT_REVIEW_REQUIRED', message='Bitte zuerst einen aktuellen Prüfstand öffnen.'), 409
+        from imports.change_plan import build_plan
+        from imports.read_context import ImportReadContext
+        try:
+            preview, _, reviewed = require_review(session, accept_open_decisions=True)
+            plan = build_plan(preview, ImportReadContext(session.event_id), version=session.current_version,
+                              preserve_protected_removals=True)
+        except ImportValidationError as exc:
+            return jsonify(exc.to_dict()), 409
+        return jsonify(plan=plan, reviewedDigest=reviewed['digest'], versionId=str(session.current_version_id))
     if view == 'history':
         return jsonify(history=[event.to_dict() for event in session.history])
+    if view == 'recheck-context':
+        from imports.workflow import submission_heads
+        validate_session_event(session, event_id=import_event_id())
+        current = session.current_version
+        preview = json.loads(current.preview_json or '{}') if current else {}
+        return jsonify(status=session.status, currentVersionId=str(current.id) if current else None,
+                       submissions=[{'family': family, 'versionId': str(version.id)}
+                                    for family, version in sorted(submission_heads(session).items())],
+                       preview={'replacementScope': preview.get('replacementScope')})
+
     payload = _current_session_payload(session, include_preview=True, share_detail_context=True,
                                        include_history=view != 'workspace')
     if view == 'workspace' and 'unresolvedAccommodationPeople' not in payload:
@@ -2859,9 +2886,8 @@ def stage_accommodation_requirement(session_id, person_key):
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
-        if not early or not late or early >= late:
-            return jsonify(message='Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
-                           field='departureDate' if early else 'arrivalDate'), 400
+        if {'arrivalDate', 'departureDate'}.intersection(operative) and early and late and early >= late:
+            return jsonify(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'), 400
         if 'roomType' in operative and target.get('accommodationRequirement') != 'REQUIRED':
             return jsonify(message='Bitte zuerst „Unterkunft benötigt“ wählen.', field='roomType'), 409
     else:
@@ -2880,9 +2906,14 @@ def stage_accommodation_requirement(session_id, person_key):
                    for issue in preview.get('sharedAccommodationIssues', [])):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
                                message='Die Aufenthaltsdaten dieser Person widersprechen sich. Bitte zuerst die Daten klären.'), 409
+            room_rows = {room.get('rowNumber') for room in preview.get('rooms', [])
+                         if person_key == room.get('person1Key')}
+            unresolved_partner = any(w.get('code') == 'ROOM_PARTNER_NOT_FOUND'
+                                     and (w.get('details') or {}).get('row') in room_rows
+                                     for w in preview.get('warnings', []))
             if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
-                    or not (shared_deferral or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                    or not (shared_deferral or unresolved_partner or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('errors', [])))):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
@@ -3192,6 +3223,9 @@ def decide_import_approval(session_id, approval_id):
     ).first_or_404()
     if approval.id not in {item.id for item in session.current_approvals}:
         return jsonify({'error': 'This decision has been superseded'}), 404
+    if session.status == 'IMPORTED' and approval.decision != 'APPROVED':
+        return jsonify(error='IMPORT_REVIEW_REQUIRED',
+                       message='Für eine offene Entscheidung zuerst den aktuellen Bestand erneut prüfen.'), 409
     preview = _current_session_preview(session)
     if preview.get('errors'):
         return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
@@ -3411,25 +3445,41 @@ def approve_import_session(session_id):
     lock_accommodation_writes()
     db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
+    data = request.get_json(silent=True) or {}
+    accept_open = data.get('acceptOpenDecisions') is True
+    review = None
     if session.current_version and (json.loads(session.current_version.preview_json or '{}').get('_workflow') or {}).get('plan'):
-        try:require_review(session)
+        try:review=require_review(session, accept_open_decisions=accept_open)
         except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
-    preview = _current_session_preview(session)
+    from imports.read_context import ImportReadContext
+    read_context = ImportReadContext(session.event_id) if 'takeoverDigest' in data else None
+    preview = _current_session_preview(session, read_context=read_context)
     if preview.get('errors'):
         return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
                         'validationErrors': preview['errors']}), 409
-    requirements = quota_requirement_errors(preview, session.current_approvals)
+    requirements = quota_requirement_errors(preview, session.current_approvals, require_approved=not accept_open)
     if requirements:
         return jsonify({'error': 'QUOTA_REQUIREMENTS_UNREVIEWED', 'validationErrors': requirements}), 409
-    if any(approval.decision != 'APPROVED' for approval in session.current_approvals):
+    if not accept_open and any(approval.decision != 'APPROVED' for approval in session.current_approvals):
         return jsonify({'error': 'Alle erforderlichen Entscheidungen müssen getroffen werden.'}), 409
     if session.status in {'IMPORTED', 'REPLACED', 'ARCHIVED'}:
         return jsonify({'error': 'Diese Session kann nicht mehr freigegeben werden.'}), 409
-    try:stored,workflow,plan=require_review(session)
+    try:stored,workflow,plan=review or require_review(session, accept_open_decisions=accept_open)
     except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
-    data=request.get_json(silent=True) or {}
     if data.get('planDigest')!=plan['digest'] or data.get('snapshotScope',plan['snapshotScope'])!=plan['snapshotScope']:
         return jsonify(error='IMPORT_SCOPE_CONFIRMATION_REQUIRED',message='Aktuellen Ersetzungsbereich und Änderungsplan bestätigen.'),409
+    if 'takeoverDigest' in data:
+        if str(data.get('expectedVersionId')) != str(session.current_version_id):
+            return jsonify(error='STALE_PREVIEW', message='Die Importversion wurde geändert.'), 409
+        from imports.change_plan import build_plan
+        try:
+            plan = build_plan(stored, read_context, version=session.current_version,
+                              preserve_protected_removals=True)
+        except ImportValidationError as exc:
+            return jsonify(exc.to_dict()), 409
+        if data['takeoverDigest'] != plan['digest']:
+            return jsonify(error='STALE_PREVIEW', message='Der Übernahmeumfang hat sich geändert.'), 409
+        workflow['plan'] = plan
     if plan['requiresDestructiveConfirmation'] and data.get('confirmDestructiveChanges') is not True:
         return jsonify(error='IMPORT_DELETION_CONFIRMATION_REQUIRED',message='Entfernungen einschließlich Buchungsfolgen ausdrücklich bestätigen.'),409
     from arrival_planning import import_projection,prepare_import_decisions
@@ -3440,16 +3490,17 @@ def approve_import_session(session_id):
         db.session.rollback();return jsonify(exc.to_dict()),409
     workflow.update(nnPlanning=nn,nnPlanningDigest=fingerprint(nn))
     workflow.update(state='APPROVED',approvedDigest=plan['digest'],confirmedScope=plan['snapshotScope'],
-        destructiveConfirmed=data.get('confirmDestructiveChanges') is True)
+        destructiveConfirmed=data.get('confirmDestructiveChanges') is True, acceptOpenDecisions=accept_open)
     stored['_workflow']=workflow
     session.current_version.preview_json=encoded(stored)
     session.status, session.approved_at = 'APPROVED', datetime.utcnow()
     session.approved_by = current_user().username
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id, event_type='APPROVED',
-        title='Import freigegeben', description='Technische und fachliche Prüfung abgeschlossen.',
+        title='Import freigegeben', description=('Übernahme mit offenen Entscheidungen bestätigt.' if accept_open
+                     else 'Technische und fachliche Prüfung abgeschlossen.'),
         username=current_user().username))
     db.session.commit()
-    return jsonify(_current_session_payload(session, include_preview=True))
+    return jsonify(_current_session_payload(session, include_preview=True, share_detail_context=True))
 
 
 @app.route('/api/import/sessions/<int:session_id>/import', methods=['POST'])
@@ -3472,7 +3523,10 @@ def import_approved_session(session_id):
         return jsonify(error='Die Session muss vor dem Import explizit freigegeben werden.'),409
     try:
         preview,workflow,plan=require_review(session,approved=True)
-        requirements=quota_requirement_errors(preview,session.current_approvals)
+        if data.get('planDigest') is not None and data['planDigest'] != plan['digest']:
+            raise ImportValidationError('STALE_PREVIEW', 'Der bestätigte Übernahmeumfang hat sich geändert.')
+        requirements = quota_requirement_errors(preview, session.current_approvals,
+                                               require_approved=workflow.get('acceptOpenDecisions') is not True)
         if preview.get('errors') or requirements:
             raise ImportValidationError('QUOTA_REQUIREMENTS_UNREVIEWED','Aktuelle Validierung benötigt eine neue Prüfung.',details={'requirements':requirements})
         decisions={key:a.id for a in session.current_approvals if a.decision=='APPROVED' and a.approval_type in {
@@ -3584,6 +3638,8 @@ def recheck_import_session(session_id):
         return jsonify(error='IMPORT_SESSION_CLOSED', message='Importsession geschlossen. Dateien erneut hochladen, um eine neue Prüfung zu beginnen.'), 409
     if not session.current_version:return jsonify(error='IMPORT_REVIEW_REQUIRED'),409
     data=request.get_json(silent=True) or {}
+    if 'expectedVersionId' in data and str(data['expectedVersionId']) != str(session.current_version_id):
+        return jsonify(error='STALE_PREVIEW', message='Die Importversion wurde geändert. Bitte Prüfstand neu laden.'), 409
     if ('officialFieldReview' in data or 'staySectionsPersonKey' in data) and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
         return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
     from imports.read_context import ImportReadContext

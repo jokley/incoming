@@ -176,8 +176,15 @@ class ApiService {
     return this.request<AuthenticatedUser>('/auth/me');
   }
 
-  async getAuditEvents(page = 1): Promise<{ items: AuditEvent[]; total: number; pages: number }> {
-    return this.request(`/audit-events?page=${page}`);
+  async getAuditEvents(page = 1, options?: { perPage?: number; objectType?: string; objectId?: string; latestOnly?: boolean; signal?: AbortSignal }): Promise<{ items: AuditEvent[]; total: number; pages: number }> {
+    const params = new URLSearchParams({ page: String(page) });
+    if (options?.perPage) params.set('perPage', String(options.perPage));
+    if (options?.objectType && options.objectId) {
+      params.set('objectType', options.objectType);
+      params.set('objectId', options.objectId);
+    }
+    if (options?.latestOnly) params.set('latestOnly', 'true');
+    return this.request(`/audit-events?${params}`, { signal: options?.signal });
   }
 
   async previewCleanup(scope: string = 'activities', nation?: string): Promise<CleanupPreview> {
@@ -1005,6 +1012,9 @@ class ApiService {
   async getImportSession(id: string, view?: 'workspace'): Promise<ImportSession> {
     return this.request(`/import/sessions/${id}${view ? '?view=' + view : ''}`);
   }
+  async getImportRecheckContext(id: string): Promise<import('../data/importSessions').ImportRecheckContext> {
+    return this.request(`/import/sessions/${id}?view=recheck-context`);
+  }
   async getImportSessionHistory(id: string): Promise<Pick<ImportSession, 'history'>> {
     return this.request(`/import/sessions/${id}?view=history`);
   }
@@ -1029,8 +1039,11 @@ class ApiService {
       body: JSON.stringify(payload),
     });
   }
-  async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
-  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
+  async getImportTakeover(id: string): Promise<{plan: import('../types').ImportChangePlan; reviewedDigest: string; versionId: string}> {
+    return this.request(`/import/sessions/${id}?view=takeover`);
+  }
+  async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;acceptOpenDecisions?:boolean;takeoverDigest?:string;expectedVersionId?:string;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
+  async recheckImportSession(id:string,selection?:{expectedVersionId?:string|null;sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
     try {
       return await this.request(`/import/sessions/${id}/recheck`, { method: 'POST', body: JSON.stringify(selection ?? {}) });
     } catch (error) {
@@ -1038,7 +1051,7 @@ class ApiService {
       throw error;
     }
   }
-  async importSession(id: string, versionId?:string|null): Promise<FisImportConfirmResult> { return requireImportConfirmation(await this.request(`/import/sessions/${id}/import`, { method: 'POST',body:JSON.stringify({versionId}) })); }
+  async importSession(id: string, versionId?:string|null, planDigest?:string): Promise<FisImportConfirmResult> { return requireImportConfirmation(await this.request(`/import/sessions/${id}/import`, { method: 'POST',body:JSON.stringify({versionId, planDigest}) })); }
   async archiveImportSession(id: string, versionId: string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/archive`, { method: 'POST',body:JSON.stringify({versionId}) }); }
   async cancelImportSession(id: string, versionId?:string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/cancel`, { method: 'POST',body:JSON.stringify({versionId}) }); }
   async documentImportClarification(id:string,data:unknown):Promise<ImportSession> {return this.request(`/import/sessions/${id}/history`,{method:'POST',body:JSON.stringify(data)});}
