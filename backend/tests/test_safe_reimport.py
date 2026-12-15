@@ -1425,3 +1425,41 @@ def test_open_accommodation_command_rejects_an_existing_booked_person(events):
     assert result.status_code == 409 and result.json['error'] == 'ACCOMMODATION_DEFERRAL_UNSAFE'
     assert person.accommodation_requirement == 'REQUIRED'
     assert person.room_booking_memberships[0].room_booking_id == reservation.id
+
+
+def test_booked_person_can_keep_accommodation_and_import_other_people(events):
+    event = events[0]
+    first = upload(event)
+    run(first, event)
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    booked = booking([person])
+    sid = first['session']['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+
+    def changed(people):
+        people[0].update(Room_type='No room', Arrival_date='05.03.2027')
+        people[1]['Departure_date'] = '10.03.2027'
+
+    draft = upload(event, changed=changed, session_id=sid, valid=False)
+    assert any(issue['code'] == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' for issue in draft['errors'])
+    preview = client.get(path).json['preview']
+    corrected = client.patch(f'{path}/accommodation-requirements/9300953', json={
+        'accommodationRequirement': 'REQUIRED', 'reason': 'Bestehende Buchung behalten',
+        'versionId': draft['session']['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+    })
+    assert corrected.status_code == 200, corrected.json
+    rechecked = client.post(f'{path}/recheck', json={})
+    assert rechecked.status_code == 200, rechecked.json
+    assert not rechecked.json['preview']['errors']
+    run(draft, event)
+    assert person.arrival_date == booked.check_in_date == date(2027, 3, 3)
+    assert person.accommodation_requirement_source == 'MANUAL'
+    assert person.accommodation_requirement_import_value == 'NO_ROOM'
+    assert Athlete.query.filter_by(fis_code='9300954').one().departure_date == date(2027, 3, 10)
+    assert RoomBookingOccupant.query.filter_by(room_booking_id=booked.id, athlete_id=person.id).count() == 1
+    assert any('Bestehende Buchung behalten' in row.description for row in
+               ImportSessionEvent.query.filter_by(session_id=int(sid), event_type='ACCOMMODATION_REQUIREMENT_MANUAL'))
+    repeated = upload(event, changed=changed, session_id=sid)
+    run(repeated, event)
+    assert person.arrival_date == booked.check_in_date

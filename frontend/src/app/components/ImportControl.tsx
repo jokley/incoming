@@ -108,6 +108,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const blocked = blockers.length > 0;
   const stayBlocked = blockers.some(issue => issue.category === 'stay');
   const needIssue = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT');
+  const bookedNeedConflict = blockers.some(issue => issue.code === 'ACCOMMODATION_REQUIREMENT_BOOKINGS');
   const sharedNeedIssue = blockers.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
       && findingField(issue) === 'Unterkunftsbedarf');
   const stagedOpen = !person.existingAthleteId && person.accommodationRequirement === 'UNRESOLVED'
@@ -368,6 +369,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           {correction?.field !== 'requirement' && <FisDeviationBadge person={person} field="requirement"/>}</div>
         {person.accommodationRequirementSource === 'MANUAL' && <OpsButton disabled={!canWrite || stayBlocked || (correction !== null && correction.field !== 'requirement') || person.accommodationRequirement === 'UNRESOLVED'}
           onClick={() => choose({field: 'requirement', value: null})}>Zurück zur FIS-Meldung</OpsButton>}
+        {bookedNeedConflict && <OpsButton disabled={!canWrite || busy || (correction !== null && correction.field !== 'requirement')}
+          onClick={() => choose({field: 'requirement', value: 'REQUIRED'})}>Unterkunft und Buchung beibehalten</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
         {partnerConflict && !canDefer && !person.unresolvedSourceAccommodation &&

@@ -237,6 +237,17 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
             values = values[1:]
         effective, proposed, review = resolve_requirement(existing, values, (overrides or {}).get(person.get('matchKey')))
         person.update(effective)
+        booked = (existing and proposed == 'NO_ROOM' and (
+            bool(existing.room_booking_memberships) if read_context is not None else has_bookings(existing)))
+        if (booked and effective['accommodationRequirement'] == 'REQUIRED'
+                and effective['accommodationRequirementSource'] == 'MANUAL'):
+            # Keep original FIS evidence separate from the operational booking data.
+            person.setdefault('entryAccommodationSource', {
+                key: person.get(key) for key in ('roomType', 'sharedWithName', 'arrivalDate', 'departureDate')
+            })
+            person.setdefault('operativeAccommodationSource', operative_source_values(person))
+            person.update(roomType=existing.room_type, sharedWithName=existing.shared_with_name,
+                          arrivalDate=existing.arrival_date, departureDate=existing.departure_date)
         if existing and getattr(existing, 'operative_stay_segments', None):
             requested = {str(room.get('roomType') or '').strip().casefold() for room in related_rooms}
             if not requested:
