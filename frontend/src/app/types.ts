@@ -762,7 +762,7 @@ export interface FisImportConfirmResult {
   summary: {
     peopleCreated: number;
     peopleUpdated: number;
-    peopleUnchanged?:number; peopleRemoved?:number; dispositionsChanged?:number; bookingsRemoved?:number; occupantsRemoved?:number; membershipsRemoved?:number;
+    peopleUnchanged?:number; peopleWithheld?:number; peopleRemoved?:number; dispositionsChanged?:number; bookingsRemoved?:number; occupantsRemoved?:number; membershipsRemoved?:number;
     fisRoomsImported: number;
   };
   run: {

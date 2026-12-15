@@ -69,7 +69,7 @@ export function requireImportConfirmation(body: unknown): FisImportConfirmResult
 
 export function importConfirmationMessage(body: unknown): string {
   const result = requireImportConfirmation(body);
-  return `Import erfolgreich: ${result.summary.peopleCreated} neu, ${result.summary.peopleUpdated} aktualisiert, ${result.summary.peopleRemoved ?? 0} entfernt. ${result.summary.dispositionsChanged ?? 0} Dispositionen geändert.`;
+  return `Import erfolgreich: ${result.summary.peopleCreated} neu, ${result.summary.peopleUpdated} aktualisiert, ${result.summary.peopleUnchanged ?? 0} unverändert, ${result.summary.peopleWithheld ?? 0} zurückgestellt, ${result.summary.peopleRemoved ?? 0} entfernt. ${result.summary.dispositionsChanged ?? 0} Dispositionen geändert.`;
 }
 
 /** Read before retrying; a lost HTTP response is not proof that the write failed. */

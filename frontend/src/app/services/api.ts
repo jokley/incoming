@@ -1039,7 +1039,7 @@ class ApiService {
       body: JSON.stringify(payload),
     });
   }
-  async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
+  async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;acceptOpenDecisions?:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
   async recheckImportSession(id:string,selection?:{expectedVersionId?:string|null;sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
     try {
       return await this.request(`/import/sessions/${id}/recheck`, { method: 'POST', body: JSON.stringify(selection ?? {}) });

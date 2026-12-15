@@ -2376,16 +2376,20 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
     recalculate_fis_import_preview(preview, read_context=read_context)
     if preview.get('errors'):
         raise ImportValidationError('IMPORT_VALIDATION_FAILED', 'Preview enthält blockierende Fehler.')
+    # The HTTP workflow stores explicit consent on the approved version.
+    accept_open = (persisted_preview is not None and change_plan is not None
+                   and (preview.get('_workflow') or {}).get('acceptOpenDecisions') is True)
     if version:
         validate_session_event(version.session, preview, read_context.event_id)
-        requirements = quota_requirement_errors(preview, version.session.current_approvals, read_context=read_context)
+        requirements = quota_requirement_errors(preview, version.session.current_approvals,
+                                                require_approved=not accept_open, read_context=read_context)
         if requirements:
             raise ImportValidationError('QUOTA_REQUIREMENTS_UNREVIEWED',
                 'Aktuelle Quotenverletzungen sind nicht durch anwendbare Entscheidungen abgedeckt.',
                 details={'requirements': requirements})
 
     from athlete_quota import requirement_errors as athlete_requirement_errors
-    athlete_errors=athlete_requirement_errors(preview,[],True)
+    athlete_errors = [] if accept_open and version else athlete_requirement_errors(preview, [], True)
     if athlete_errors:
         raise ImportValidationError('ATHLETE_QUOTA_UNREVIEWED', 'Athletenquote benötigt eine anwendbare Genehmigung vor Confirm.',details={'requirements':athlete_errors})
 
@@ -2651,6 +2655,7 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             'peopleCreated': created,
             'peopleUpdated': len(change_plan['people']['update']) if change_plan else updated,
             'peopleUnchanged': len(change_plan['people']['unchanged']) if change_plan else 0,
+            'peopleWithheld': len(change_plan['people'].get('withheld', [])) if change_plan else 0,
             'peopleRemoved': removed,
             'duplicatesRemoved': deduplicated,
             'fisRoomsImported': 0,

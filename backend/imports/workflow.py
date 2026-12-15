@@ -830,7 +830,7 @@ def refresh_plan(session, preview=None, *, read_context=None, recalculate=True):
     return preview
 
 
-def require_review(session, *, approved=False):
+def require_review(session, *, approved=False, accept_open_decisions=False):
     if session.status == 'ARCHIVED':
         raise ImportValidationError('IMPORT_SESSION_CLOSED', 'Importsession geschlossen. Für eine neue Prüfung Dateien erneut hochladen.')
     preview=load_version_preview(session.current_version)
@@ -844,7 +844,8 @@ def require_review(session, *, approved=False):
     workflow=preview.get('_workflow') or {}
     plan=workflow.get('plan')
     verify_plan(preview,plan)
-    if any(e.event_type == 'NATION_QUESTION' for e in session.history):
+    if not (accept_open_decisions or (approved and workflow.get('acceptOpenDecisions') is True)) and any(
+            e.event_type == 'NATION_QUESTION' for e in session.history):
         from import_control import build_import_control, nation_clarifications
         control = build_import_control(preview, ImportReadContext(session.event_id))
         pending = [i for i in nation_clarifications(session, preview, control)['items'] if i['required'] and i['state'] == 'OPEN' and i['relevant']]

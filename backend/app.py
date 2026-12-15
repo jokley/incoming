@@ -2874,9 +2874,8 @@ def stage_accommodation_requirement(session_id, person_key):
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
-        if not early or not late or early >= late:
-            return jsonify(message='Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
-                           field='departureDate' if early else 'arrivalDate'), 400
+        if {'arrivalDate', 'departureDate'}.intersection(operative) and early and late and early >= late:
+            return jsonify(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'), 400
         if 'roomType' in operative and target.get('accommodationRequirement') != 'REQUIRED':
             return jsonify(message='Bitte zuerst „Unterkunft benötigt“ wählen.', field='roomType'), 409
     else:
@@ -2895,9 +2894,14 @@ def stage_accommodation_requirement(session_id, person_key):
                    for issue in preview.get('sharedAccommodationIssues', [])):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
                                message='Die Aufenthaltsdaten dieser Person widersprechen sich. Bitte zuerst die Daten klären.'), 409
+            room_rows = {room.get('rowNumber') for room in preview.get('rooms', [])
+                         if person_key == room.get('person1Key')}
+            unresolved_partner = any(w.get('code') == 'ROOM_PARTNER_NOT_FOUND'
+                                     and (w.get('details') or {}).get('row') in room_rows
+                                     for w in preview.get('warnings', []))
             if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
-                    or not (shared_deferral or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
+                    or not (shared_deferral or unresolved_partner or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('errors', [])))):
                 return jsonify(error='ACCOMMODATION_DEFERRAL_UNSAFE',
@@ -3207,6 +3211,9 @@ def decide_import_approval(session_id, approval_id):
     ).first_or_404()
     if approval.id not in {item.id for item in session.current_approvals}:
         return jsonify({'error': 'This decision has been superseded'}), 404
+    if session.status == 'IMPORTED' and approval.decision != 'APPROVED':
+        return jsonify(error='IMPORT_REVIEW_REQUIRED',
+                       message='Für eine offene Entscheidung zuerst den aktuellen Bestand erneut prüfen.'), 409
     preview = _current_session_preview(session)
     if preview.get('errors'):
         return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
@@ -3426,23 +3433,24 @@ def approve_import_session(session_id):
     lock_accommodation_writes()
     db.session.expire_all()
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
+    data = request.get_json(silent=True) or {}
+    accept_open = data.get('acceptOpenDecisions') is True
     if session.current_version and (json.loads(session.current_version.preview_json or '{}').get('_workflow') or {}).get('plan'):
-        try:require_review(session)
+        try:require_review(session, accept_open_decisions=accept_open)
         except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
     preview = _current_session_preview(session)
     if preview.get('errors'):
         return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
                         'validationErrors': preview['errors']}), 409
-    requirements = quota_requirement_errors(preview, session.current_approvals)
+    requirements = quota_requirement_errors(preview, session.current_approvals, require_approved=not accept_open)
     if requirements:
         return jsonify({'error': 'QUOTA_REQUIREMENTS_UNREVIEWED', 'validationErrors': requirements}), 409
-    if any(approval.decision != 'APPROVED' for approval in session.current_approvals):
+    if not accept_open and any(approval.decision != 'APPROVED' for approval in session.current_approvals):
         return jsonify({'error': 'Alle erforderlichen Entscheidungen müssen getroffen werden.'}), 409
     if session.status in {'IMPORTED', 'REPLACED', 'ARCHIVED'}:
         return jsonify({'error': 'Diese Session kann nicht mehr freigegeben werden.'}), 409
-    try:stored,workflow,plan=require_review(session)
+    try:stored,workflow,plan=require_review(session, accept_open_decisions=accept_open)
     except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
-    data=request.get_json(silent=True) or {}
     if data.get('planDigest')!=plan['digest'] or data.get('snapshotScope',plan['snapshotScope'])!=plan['snapshotScope']:
         return jsonify(error='IMPORT_SCOPE_CONFIRMATION_REQUIRED',message='Aktuellen Ersetzungsbereich und Änderungsplan bestätigen.'),409
     if plan['requiresDestructiveConfirmation'] and data.get('confirmDestructiveChanges') is not True:
@@ -3455,13 +3463,14 @@ def approve_import_session(session_id):
         db.session.rollback();return jsonify(exc.to_dict()),409
     workflow.update(nnPlanning=nn,nnPlanningDigest=fingerprint(nn))
     workflow.update(state='APPROVED',approvedDigest=plan['digest'],confirmedScope=plan['snapshotScope'],
-        destructiveConfirmed=data.get('confirmDestructiveChanges') is True)
+        destructiveConfirmed=data.get('confirmDestructiveChanges') is True, acceptOpenDecisions=accept_open)
     stored['_workflow']=workflow
     session.current_version.preview_json=encoded(stored)
     session.status, session.approved_at = 'APPROVED', datetime.utcnow()
     session.approved_by = current_user().username
     db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id, event_type='APPROVED',
-        title='Import freigegeben', description='Technische und fachliche Prüfung abgeschlossen.',
+        title='Import freigegeben', description=('Übernahme mit offenen Entscheidungen bestätigt.' if accept_open
+                     else 'Technische und fachliche Prüfung abgeschlossen.'),
         username=current_user().username))
     db.session.commit()
     return jsonify(_current_session_payload(session, include_preview=True))
@@ -3487,7 +3496,8 @@ def import_approved_session(session_id):
         return jsonify(error='Die Session muss vor dem Import explizit freigegeben werden.'),409
     try:
         preview,workflow,plan=require_review(session,approved=True)
-        requirements=quota_requirement_errors(preview,session.current_approvals)
+        requirements = quota_requirement_errors(preview, session.current_approvals,
+                                               require_approved=workflow.get('acceptOpenDecisions') is not True)
         if preview.get('errors') or requirements:
             raise ImportValidationError('QUOTA_REQUIREMENTS_UNREVIEWED','Aktuelle Validierung benötigt eine neue Prüfung.',details={'requirements':requirements})
         decisions={key:a.id for a in session.current_approvals if a.decision=='APPROVED' and a.approval_type in {

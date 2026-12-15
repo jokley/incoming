@@ -428,7 +428,8 @@ def apply_operative_accommodation(preview, people, rooms, context):
                     'details': {'personKey': key, 'field': 'roomType' if 'roomType' in values else 'departureDate'}})
             continue
         start, end = (operative_value(field, person.get(field)) for field in ('arrivalDate', 'departureDate'))
-        if not start or not end or start >= end:
+        changes_dates = bool({'arrivalDate', 'departureDate'} & values.keys())
+        if changes_dates and start and end and start >= end:
             issues.append({'code': 'OPERATIVE_ACCOMMODATION_STAY',
                 'message': 'Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
                 'details': {'personKey': key, 'field': 'arrivalDate' if not start else 'departureDate'}})
@@ -438,7 +439,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
                 'message': 'Für diese Person sind mehrere Zimmerwünsche gemeldet. Bitte zuerst den Aufenthalt klären.',
                 'details': {'personKey': key, 'field': 'roomType'}})
             continue
-        if {'arrivalDate', 'departureDate'} & values.keys() and len(related) <= 1:
+        if changes_dates and start and end and len(related) <= 1:
             person['operativeStayReviewed'] = True
         if len(related) == 1:
             room = related[0]
@@ -451,13 +452,13 @@ def apply_operative_accommodation(preview, people, rooms, context):
                 operative_room['roomType'] = values['roomType']
             room_start = operative_value('arrivalDate', operative_room.get('checkInDate'))
             room_end = operative_value('departureDate', operative_room.get('checkOutDate'))
-            if room_start and room_end and room_start >= room_end:
+            if changes_dates and room_start and room_end and room_start >= room_end:
                 issues.append({'code': 'OPERATIVE_ACCOMMODATION_STAY',
                     'message': 'Bitte Anreise und Abreise des Zimmerwunschs gemeinsam korrigieren.',
                     'details': {'personKey': key, 'field': 'departureDate' if 'arrivalDate' in values else 'arrivalDate'}})
                 continue
             adjusted[id(room)] = operative_room
-        elif not related and values.get('roomType'):
+        elif not related and start and end and start < end and values.get('roomType'):
             additions.append({'person1Key': key, 'person2Key': None, 'person2Name': None, 'person1Name': f"{person['firstname']} {person['lastname']}",
                               'nationCode': person['nationCode'], 'roomType': values['roomType'],
                               'checkInDate': start, 'checkOutDate': end})
