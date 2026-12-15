@@ -86,7 +86,7 @@ export function DataImport() {
   const [files, setFiles] = useState<File[]>([]);
   const [fullReplacement,setFullReplacement]=useState(false);
   const [preview, setPreview] = useState<FisImportPreview | null>(null);
-  const approvalBlocked = Boolean(preview?.errors.length);
+
   const [loading, setLoading] = useState(false), [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null), [success, setSuccess] = useState<string | null>(null);
   const [personKey,setPersonKey]=useState<string|null>(null);
@@ -119,6 +119,7 @@ export function DataImport() {
   const workspaceScroll = useRef<HTMLDivElement>(null);
   const [questionAnchor, setQuestionAnchor] = useState<string | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [taskSaveError, setTaskSaveError] = useState<{id: string; message: string} | null>(null);
   const [activeTask, setActiveTask] = useState<OperationsTask | null>(null);
   const [shownDecisionId, setShownDecisionId] = useState<string | null>(searchParams.get('decisionId'));
   const [question,setQuestion]=useState<{action:'OPEN'|'REPLY'|'RESOLVE';item?:NationClarification;initialPersonKeys?:string[]}|null>(null);
@@ -349,8 +350,8 @@ export function DataImport() {
 
 
   const saveTask = async (payload: {decision:'APPROVED'|'NEW_LIST_ANNOUNCED'; comment:string; approvalType?:'NATION_APPROVED'|'ORGANIZER_APPROVED'; approvalMethod:'EMAIL'|'PHONE'; approvalBy:string; approvalDate:string; contactSubject?:string; costCoverage?:string; deadlineAt?:string; approvedPersonKeys?:string[];tariffEffect?:'NONE'|'SPECIAL_SELECTED';approvedExtent?:import('../types').QuotaExtent}) => {
-    if (!selected || !activeTask || approvalBlocked) return;
-    setSavingTask(true); setError(null);
+    if (!selected || !activeTask || !importAllowed || savingTask) return;
+    setSavingTask(true); setTaskSaveError(null);
     try {
       const updated = await api.decideImportTask(selected.id, activeTask.approval.id, payload);
       setSelected(updated); setPreview(updated.preview ?? null);
@@ -359,7 +360,7 @@ export function DataImport() {
       setSuccess(nextApproval ? 'Nächster Schritt geöffnet.' : 'Entscheidung gespeichert.');
       updateQueue(updated);
     }
-    catch (e) { setError(e instanceof Error ? e.message : 'Entscheidung konnte nicht gespeichert werden'); }
+    catch (e) { setTaskSaveError({id: activeTask.approval.id, message: importErrorMessage(e, 'Entscheidung konnte nicht gespeichert werden.')}); }
     finally { setSavingTask(false); }
   };
 
@@ -766,7 +767,7 @@ export function DataImport() {
       const sessionId=officialProposal.sessionId;setOfficialProposal(null);
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
     }}/>}
-    <OperationsDecisionDialog canWrite={importAllowed && (selected?.status !== 'IMPORTED' || activeTask?.approval.decision === 'APPROVED')} blockedByImportErrors={approvalBlocked} task={activeTask} saving={savingTask} onClose={() => setActiveTask(null)} onSave={saveTask}/>
+    <OperationsDecisionDialog canWrite={importAllowed && (selected?.status !== 'IMPORTED' || activeTask?.approval.decision === 'APPROVED')} saveError={taskSaveError?.id === activeTask?.approval.id ? taskSaveError?.message : undefined} task={activeTask} saving={savingTask} onClose={() => {setActiveTask(null);setTaskSaveError(null);}} onSave={saveTask}/>
     <ImportDecisionDialog decisionId={shownDecisionId} onClose={() => setShownDecisionId(null)} onOpenSession={async sessionId => { const session = sessions.find(item => item.id === sessionId); if (!session || navigationBusy) return; if (files.length && !window.confirm('Ausgewählte Dateien verwerfen und Nation wechseln?')) return; setShownDecisionId(null); if (session.id !== selected?.id) await selectSession(session, true); }} />
 
   </div>;

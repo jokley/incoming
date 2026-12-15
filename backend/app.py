@@ -3226,13 +3226,13 @@ def decide_import_approval(session_id, approval_id):
     if session.status == 'IMPORTED' and approval.decision != 'APPROVED':
         return jsonify(error='IMPORT_REVIEW_REQUIRED',
                        message='Für eine offene Entscheidung zuerst den aktuellen Bestand erneut prüfen.'), 409
-    preview = _current_session_preview(session)
-    if preview.get('errors'):
-        return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
-                        'validationErrors': preview['errors']}), 409
-    requirements = quota_requirement_errors(preview, session.current_approvals, require_approved=False)
-    if requirements:
-        return jsonify({'error': 'QUOTA_REQUIREMENTS_UNREVIEWED', 'validationErrors': requirements}), 409
+    from imports.read_context import ImportReadContext
+    from quota_history import approval_event_matches, historical_approval_evidence, preview_approval_person
+    if not approval_event_matches(approval, session.event_id):
+        return jsonify(error='QUOTA_REQUIREMENTS_UNREVIEWED',
+                       message='Diese Entscheidung gehört zu einem anderen Prüfstand oder zu früheren Quotenregeln.'), 409
+    read_context = ImportReadContext(session.event_id)
+    preview = _current_session_preview(session, read_context=read_context)
     data = request.get_json(silent=True) or {}
     decision = data.get('decision')
     if decision not in {'APPROVED', 'NEW_LIST_ANNOUNCED'}:
@@ -3260,7 +3260,7 @@ def decide_import_approval(session_id, approval_id):
         completed=approval.decision=='APPROVED'
         current_row=next((row for row in preview.get('athleteQuotaChecks',[]) if row['evidence']['scopeDigest']==details.get('scopeDigest')),None)
         if current_row is None:
-            return jsonify(error='ATHLETE_DECISION_SCOPE_STALE'),409
+            return jsonify(error='ATHLETE_DECISION_SCOPE_STALE', message='Der Umfang dieser Athletenquote hat sich geändert. Bitte den Prüfstand neu laden.'),409
         bounds={key:current_row['uncoveredExtent'][key]+(details.get('approvedExtent',{}).get(key,0) if completed else 0) for key in ('total','M','F')}
         if decision=='APPROVED':
             try:details,approved_person_keys=validated_extent({**details,'uncoveredExtent':bounds,'candidates':current_row['evidence']['candidates']},data,allow_zero=completed)
@@ -3273,15 +3273,36 @@ def decide_import_approval(session_id, approval_id):
             fork_review_version(session,preview,current_user().username)
     is_single_room_approval = bool(details.get('singleRoomCandidates')) or 'Single Rooms' in approval.description
     if is_single_room_approval and decision == 'APPROVED':
+        context = (approval.nation, details.get('discipline'), normalize_gender(details.get('gender')))
         other_approved = {key for key, evidence in preview.get('preservedSingleRoomApprovals', {}).items()
                           if evidence.get('decisionId') != approval.id}
         valid_keys = {person.get('personKey') for person in details.get('singleRoomCandidates', [])} - other_approved
-        maximum = len(json.loads(approval.approved_person_keys_json or '[]')) if approval.decision == 'APPROVED' else details.get('excessCount', 0)
+        if approval.decision == 'APPROVED':
+            maximum = len(json.loads(approval.approved_person_keys_json or '[]'))
+        else:
+            current_check = next((w['details'] for w in preview.get('warnings', [])
+                if w['code'] == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
+                and (w['details'].get('nationCode'), w['details'].get('discipline'),
+                     normalize_gender(w['details'].get('gender'))) == context), {})
+            maximum = min(details.get('excessCount', 0),
+                          current_check.get('openExcessCount', current_check.get('excessCount', 0)))
+            valid_keys &= {person.get('personKey') for person in current_check.get('singleRoomCandidates', [])}
         if (not isinstance(approved_person_keys, list) or not approved_person_keys
+                or any(not isinstance(key, str) for key in approved_person_keys)
                 or len(set(approved_person_keys)) != len(approved_person_keys)
                 or len(approved_person_keys) > maximum
                 or not set(approved_person_keys) <= valid_keys):
-            return jsonify({'error': 'Select one or more unresolved extra single-room persons, up to the remaining excess'}), 400
+            return jsonify(error='INVALID_SINGLE_ROOM_SELECTION',
+                           message='Bitte nur Personen mit aktuell offenem EZ-Antrag bis zur zulässigen Anzahl auswählen.'), 400
+        people = preview.get('evaluationPeople', preview.get('people', []))
+        roster = [preview_approval_person(person, competitions_by_id=read_context.competitions_by_id) for person in people]
+        evidence = historical_approval_evidence(approval)
+        for key in approved_person_keys:
+            matches = [current for person, current in zip(people, roster) if person.get('matchKey') == key
+                       and person.get('accommodationRequirement') not in NO_BOOKABLE_DEMAND]
+            if len(matches) != 1 or context not in historical_approval_groups(evidence, matches[0], key, roster):
+                return jsonify(error='APPROVAL_MEMBERSHIP_UNRESOLVED',
+                               message='Für eine ausgewählte Person fehlt der eindeutige aktuelle Nachweis zur EZ-Quote. Bitte die Auswahl prüfen.'), 409
     username = current_user().username
     superseded_decision_id = approval.id
     was_completed = approval.decision == 'APPROVED'
