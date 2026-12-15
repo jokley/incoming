@@ -859,7 +859,10 @@ export function SessionPrimaryAction({canWrite=true,session,preview,files,loadin
     <OpsButton className="border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)]" onClick={onImport} disabled={disabled || preview.errors.length > 0}>
       Importieren ({importPersonCount(preview.changePlan)} Personen)
     </OpsButton>
-    {preview.errors.length > 0 && <span role="status">Bitte die blockierenden Fehler im Prüfstand bearbeiten.</span>}
+    {preview.errors.length > 0 && <>
+      <OpsButton onClick={onRecheck} disabled={disabled}>Prüfstand erneut prüfen</OpsButton>
+      <span role="status">Bitte die blockierenden Fehler im Prüfstand bearbeiten.</span>
+    </>}
     {pending && <OpsButton disabled={disabled} onClick={() => onOpenTask(buildOperationsTask(session, pending))}>Entscheidungen bearbeiten</OpsButton>}
     {openQuestion && <OpsButton disabled={disabled} onClick={onOpenQuestions
       ?? (() => document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'}))}>Rückfrage klären</OpsButton>}

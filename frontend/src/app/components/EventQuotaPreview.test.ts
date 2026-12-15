@@ -116,7 +116,7 @@ test('CAN-style takeover shows four removals and no booking warning or checkbox'
  assert.match(protectedSummary,/Geschützt/);
 });
 
-test('exactly one next action; stale approval never offers import',()=>{
+test('blocked drafts offer recheck; stale approval never offers import',()=>{
  const cases=[
   {files:[{},{}],label:'Dateien prüfen',status:'APPROVED'},
   {stale:true,label:'Prüfung fortsetzen',status:'APPROVED'},
@@ -128,13 +128,17 @@ test('exactly one next action; stale approval never offers import',()=>{
   {label:'Gemeinsame Prüfung fortsetzen',status:'APPROVED',joint:true},
   {label:'Gemeinsame Prüfung fortsetzen',status:'DRAFT',joint:true,sharedConflict:true},
   {label:null,status:'IMPORTED',completed:true},
-  {label:'Importieren (136 Personen)',status:'PROFESSIONALLY_REVIEWED',invalid:true},
+  {label:'Importieren (136 Personen)',status:'DRAFT',invalid:true,currentJoint:true},
   {label:'Entscheidungen bearbeiten',status:'WAITING_FOR_NATION',pending:true},
  ];
  for(const item of cases){
-  const props={session:{...sourceSession,status:item.status,submissions:item.completed?[]:item.joint?sourceSession.submissions:[{status:'DRAFT'}],approvals:item.pending?[{decision:'PENDING',description:'EZ prüfen',type:'QUOTA_SINGLE_ROOMS_EXCEEDED',quotaDetails:{}}]:[]},preview:item.missing?null:{...preview,isValid:!(item.invalid||item.sharedConflict),errors:item.sharedConflict?[{code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT'}]:item.invalid?[{code:'ENTRY_INVALID_ARRIVAL_DATE'}]:[],submissionSources:item.sharedConflict?{Snowboard:1,Freestyle:2}:undefined,changePlan:importPlan,planStale:item.stale,quotaRulesChanged:item.quotaChanged},files:item.files??[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}};
+  const props={session:{...sourceSession,status:item.status,submissions:item.completed?[]:(item.joint||item.currentJoint)?sourceSession.submissions:[{status:'DRAFT'}],approvals:item.pending?[{decision:'PENDING',description:'EZ prüfen',type:'QUOTA_SINGLE_ROOMS_EXCEEDED',quotaDetails:{}}]:[]},preview:item.missing?null:{...preview,isValid:!(item.invalid||item.sharedConflict),errors:item.sharedConflict?[{code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT'}]:item.invalid?[{code:'ENTRY_INVALID_ARRIVAL_DATE'}]:[],submissionSources:(item.sharedConflict||item.currentJoint)?{Snowboard:1,Freestyle:2}:undefined,changePlan:importPlan,planStale:item.stale,quotaRulesChanged:item.quotaChanged},files:item.files??[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}};
   const html=renderToStaticMarkup(createElement(PrimaryAction,props));
-  assert.equal((html.match(/<button/g)||[]).length,item.completed?0:item.pending?2:1,item.label??'completed');if(item.label)assert.ok(html.includes(item.label),item.label);
+  assert.equal((html.match(/<button/g)||[]).length,item.completed?0:(item.pending||item.invalid)?2:1,item.label??'completed');if(item.label)assert.ok(html.includes(item.label),item.label);
+  if(item.invalid){
+   assert.match(html, /<button[^>]*disabled=""[^>]*>Importieren/);
+   assert.match(html, /<button(?![^>]*disabled="")[^>]*>Prüfstand erneut prüfen/);
+  }
   if(item.stale||item.missing||item.quotaChanged)assert.ok(!html.includes('Importieren'));
  }
 });
