@@ -755,7 +755,9 @@ def require_submission_consistency(session, preview):
                     and section_matches(p.get('operativeStaySegments', []), evidence)
                     and preview.get('submissionSources') == merged.get('submissionSources')}
         reviewed_partners = {p['matchKey'] for p in preview['people']
-                             if 'sharedWithName' in p.get('operativeAccommodationFields', ())}
+                             if (p.get('accommodationRequirement') == 'NO_ROOM'
+                                 and p.get('accommodationRequirementSource') == 'MANUAL'
+                                 or 'sharedWithName' in p.get('operativeAccommodationFields', ()))}
         conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
                    and not section_resolves(e, sections)
                    and not (e.get('details', {}).get('conflictKind') == 'PARTNER_WISH'

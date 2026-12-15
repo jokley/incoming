@@ -2821,7 +2821,6 @@ def check_import_correction(session, preview, data):
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key):
-    from copy import deepcopy
     from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence
     from imports.identity import _find_existing_athlete
     from imports.read_context import ImportReadContext
@@ -2842,7 +2841,7 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(error=INVALID_REQUIREMENT), 400
     preview = json.loads(session.current_version.preview_json or '{}')
     validate_session_event(session, preview)
-    raw = _import_session_raw_preview(session)
+    _import_session_raw_preview(session)
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify(error='Person is not part of the current import version'), 404
@@ -2932,7 +2931,7 @@ def stage_accommodation_requirement(session_id, person_key):
         if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
                 for issue in preview.get('sharedAccommodationIssues', []))):
-            if not deferred_source_decision and (target.get('sharedWithName') or any(
+            if requested == 'REQUIRED' and not deferred_source_decision and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
                     for room in preview.get('rooms', []))):
@@ -2951,14 +2950,9 @@ def stage_accommodation_requirement(session_id, person_key):
             override['beforeNoDispo'] = (previous.get('beforeNoDispo') if previous.get('requirement') == 'NO_DISPO'
                                          else previous.get('requirement'))
         overrides[person_key] = override
-    preview['_currentApprovalIds'] = [a.id for a in session.current_approvals]
-    staged_raw = deepcopy(raw) if raw else None
+    preview['_currentApprovalIds'] = [a.id for a in review_approvals(session, preview)]
     if previous.get('requirement') == 'UNRESOLVED':
         target.update(previous.get('roomWish', {}))
-        if staged_raw:
-            raw_target = next((p for p in staged_raw['people'] if p['matchKey'] == person_key), None)
-            if raw_target is not None:
-                raw_target.update(previous.get('roomWish', {}))
     try:
         recalculate_fis_import_preview(preview, read_context=read_context)
         if operative is not None:
@@ -2968,13 +2962,6 @@ def stage_accommodation_requirement(session_id, person_key):
                 return jsonify(message=issue['message'], field=issue['details']['field']), 409
         if any(e.get('code') == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' and e.get('details', {}).get('personKey') == person_key for e in preview.get('errors', [])):
             raise RequirementConflict(f"{target['accommodationRequirement']}_HAS_BOOKINGS", BOOKING_MESSAGE)
-        if staged_raw:
-            if operative is None:
-                staged_raw['accommodationRequirementOverrides'] = preview['accommodationRequirementOverrides']
-            else:
-                staged_raw['operativeAccommodationOverrides'] = preview['operativeAccommodationOverrides']
-            staged_raw['_currentApprovalIds'] = preview['_currentApprovalIds']
-            recalculate_fis_import_preview(staged_raw, read_context=read_context)
     except ImportValidationError as exc:
         db.session.rollback()
         return jsonify(exc.to_dict()), 409
@@ -3006,17 +2993,12 @@ def stage_accommodation_requirement(session_id, person_key):
     db.session.expire(session, ['approvals'])
     session.status = ('DRAFT' if preview.get('errors') else 'WAITING_FOR_NATION'
         if any(a.decision == 'PENDING' for a in session.current_approvals) else 'PROFESSIONALLY_REVIEWED')
-    # Rebuilding pending tasks can change the candidate set. Recalculate when
-    # it does. The roster and booking snapshot is shared under the write lock.
-    approval_ids = {a.id for a in review_approvals(session, preview)}
-    refresh_plan(session, preview, read_context=read_context,
-                 recalculate=approval_ids != set(preview['_currentApprovalIds']))
+    # Only pending tasks were rebuilt. Approved evidence is already applied.
+    refresh_plan(session, preview, read_context=read_context, recalculate=False)
     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
                                        share_detail_context=True, freshly_planned=True,
                                        include_history=request.args.get('view') != 'workspace')
     db.session.commit()
-    if staged_raw:
-        PREVIEW_STORE[session.current_version.preview_token] = staged_raw
     return jsonify(payload)
 
 
