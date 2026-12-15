@@ -401,9 +401,10 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 from .shared_accommodation import harmonize_missing,issue
                 prior_version,prior_source=next((v,s) for v,s in sources if v.id==target['sourceRows'][0]['versionId'])
                 left,right=harmonize_missing(target,incoming,prior_source,source)
+                target['sourcePartnerWishes'] = sorted({wish for wish in (
+                    target.get('sharedWithName'), incoming.get('sharedWithName')) if wish})
                 if target.get('sharedWithName') and incoming.get('sharedWithName') and normalize_string(target['sharedWithName'])!=normalize_string(incoming['sharedWithName']):
-                    partner_checks.append((target['sourceRows'][0]['versionId'],target['matchKey'],version.id,original['matchKey'],
-                        person_conflict(target, incoming, prior_version, prior_source, version, source, ['sharedWithName'])))
+                    partner_checks.append((prior_version.id, target['matchKey'], version.id, original['matchKey']))
                 conflicts = [field for field in critical if comparable(target,field) != comparable(incoming,field)
                              and not (field in {'roomType','sharedWithName'} and (not target.get(field) or not incoming.get(field)))]
                 if left and right and left!=right and 'accommodationRequirement' not in conflicts:conflicts.append('accommodationRequirement')
@@ -543,13 +544,11 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 other=next((member for member in members if member and member!=key),None)
                 if other:return aliases.get((version_id,other))
         return None
-    for left,left_key,right,right_key,details in partner_checks:
+    for left,left_key,right,right_key in partner_checks:
         if partner(left,left_key) is None or partner(left,left_key)!=partner(right,right_key):
-            linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
-            if aliases.get((left,left_key)) in linked_keys:
-                shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',details={'personKey':aliases.get((left,left_key)), 'conflictKind': 'PARTNER_WISH'}))
-            else:
-                raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT','Zimmerpartnerangaben sind zwischen den Teilmeldungen nicht eindeutig.', details=details)
+            shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+                message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',
+                details={'personKey': aliases[(left, left_key)], 'conflictKind': 'PARTNER_WISH'}))
     room_for_person, by_signature = {}, {}
     for version, source in sources:
         for original in source.get('rooms', []):
@@ -565,7 +564,20 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             for item in related.values():
                 if item['keys']!=keys or normalize_string(item['room']['roomType'])!=normalize_string(room['roomType']) or (item['room']['person1Key']==room['person1Key'] and item['signature']!=signature):
                     linked_keys={p['matchKey'] for p in people if p.get('confirmedOfficialLinkId')}
-                    if set(keys) & linked_keys:
+                    differing_partners = item['keys'] != keys or (
+                        len(keys) == 1 and facts['partner'] != normalize_string(item['room'].get('sharedWithRawName')))
+                    same_accommodation = all(
+                        facts[field] == (normalize_string(item['room'].get(field)) if field == 'roomType'
+                                         else item['room'].get(field))
+                        for field in ('roomType', 'checkInDate', 'checkOutDate', 'lateCheckout', 'firstMeal', 'lastMeal', 'specialMeal'))
+                    if differing_partners and same_accommodation:
+                        for owner_key in sorted(set(keys) & set(item['keys'])):
+                            finding = dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+                                message='Zimmerpartnerangaben unterscheiden sich zwischen den Quellen; Klärung erforderlich.',
+                                details={'personKey': owner_key, 'conflictKind': 'PARTNER_WISH'})
+                            if finding not in shared_issues:
+                                shared_issues.append(finding)
+                    elif set(keys) & linked_keys:
                         linked_intersection = set(keys) & set(item['keys']) & linked_keys
                         owner_key = next(iter(linked_intersection)) if len(linked_intersection) == 1 else None
                         shared_issues.append(dict(code='IMPORT_SHARED_ACCOMMODATION_CONFLICT',message='Widersprüchliche explizite Zimmerzuordnungen; keine automatische Übernahme.',details={'sourceVersionId':version.id,'row':room.get('rowNumber'),
@@ -742,8 +754,13 @@ def require_submission_consistency(session, preview):
                     if (evidence := merged.get('staySectionProposals', {}).get(p['matchKey']))
                     and section_matches(p.get('operativeStaySegments', []), evidence)
                     and preview.get('submissionSources') == merged.get('submissionSources')}
+        reviewed_partners = {p['matchKey'] for p in preview['people']
+                             if 'sharedWithName' in p.get('operativeAccommodationFields', ())}
         conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
                    and not section_resolves(e, sections)
+                   and not (e.get('details', {}).get('conflictKind') == 'PARTNER_WISH'
+                            and e['details']['personKey'] in reviewed_partners
+                            and preview.get('submissionSources') == merged.get('submissionSources'))
                    and not (preview.get('submissionSources') == merged.get('submissionSources')
                             and e in merged.get('sharedAccommodationIssues', [])
                             and ((e.get('details') or {}).get('personKey') in deferred

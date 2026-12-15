@@ -566,7 +566,7 @@ export interface ImportControl {
   competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null;people:number;athletes:number;sportEntries?:Array<{nation:string;reported:number;regularMax:number|null;status?:'NUMERIC_OK'|'TITLE_COVERED'|'REVIEW_REQUIRED'|'INCOMPLETE'|'TEAM_RULE';reason?:string;sharedPoolRegularMax?:number;sharedPoolChampionStarters?:number;sharedPoolUnverifiedAdditional?:number;poolPersonKeys?:string[];aboveRegular:number;championStarters:number;unverifiedAdditional:number;personKeys:string[];champions:Array<{personKey:string;source:string}>;sharedPoolReported:number|null;allocationConfirmed:false}>}>;
 }
 
-export type OperativeAccommodationField = 'arrivalDate' | 'departureDate' | 'roomType';
+export type OperativeAccommodationField = 'arrivalDate' | 'departureDate' | 'roomType' | 'sharedWithName';
 export type OperativeAccommodationChanges = Partial<Record<OperativeAccommodationField, string>>;
 export type OperativeAccommodationDeviations = Partial<Record<OperativeAccommodationField, {
   source?: string | null;

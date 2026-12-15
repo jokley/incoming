@@ -362,6 +362,22 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         <FisDeviationBadge person={person} field="roomType"/>
       </div>}
       requirement={<>
+        {!sections && <div className="space-y-2">
+          <TextField fullWidth size="small" label="Zimmerpartnerwunsch"
+            value={operative.sharedWithName ?? person.sharedWithName ?? ''}
+            disabled={!allowOperative} error={errorField === 'sharedWithName'}
+            helperText={errorField === 'sharedWithName' ? error : undefined}
+            slotProps={{htmlInput: {maxLength: 200, list: 'import-room-partner-options'}}}
+            onChange={event => editOperative('sharedWithName', event.target.value)}/>
+          <datalist id="import-room-partner-options">
+            {preview.people.filter(candidate => candidate.matchKey !== person.matchKey).map(candidate =>
+              <option key={candidate.matchKey} value={`${candidate.lastname}, ${candidate.firstname}`}/>)}
+          </datalist>
+          <OpsButton disabled={!allowOperative}
+            onClick={() => choose({field: 'operative', value: {...operative, sharedWithName: ''}})}>
+            Partnerfrage offenlassen
+          </OpsButton>
+        </div>}
         <div className="flex items-center gap-1.5"><div className="min-w-0 flex-1"><AccommodationRequirementField person={requirement} hiddenProvenance allowNoDispo
           error={Boolean(error && correction?.field === 'requirement')}
           disabled={!canWrite || !canDecideRequirement || (correction !== null && correction.field !== 'requirement')}
@@ -373,8 +389,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           onClick={() => choose({field: 'requirement', value: 'REQUIRED'})}>Unterkunft und Buchung beibehalten</OpsButton>}
         {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && correction?.field !== 'rate' && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite}
           onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
-        {partnerConflict && !canDefer && !person.unresolvedSourceAccommodation &&
-          <p className="text-sm text-[var(--ops-warning)]">Zimmerpartner in der Meldung prüfen. Bis dahin bleibt die Übernahme gesperrt.</p>}
+
         {stayBlocked && !sections && <p className="text-sm text-[var(--ops-warning)]">Bitte zuerst den Aufenthalt klären.</p>}
         {correction?.field === 'requirement' && correction.value === 'REQUIRED' && person.unresolvedSourceAccommodation && paired &&
           !suggestionNotice && <p className="text-sm text-[var(--ops-warning)]">Partnerwunsch bleibt offen.</p>}
