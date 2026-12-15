@@ -390,6 +390,37 @@ def test_source_approval_is_reused_only_through_existing_person_context_evidence
     assert any(p.single_room_decision_id in evidence for p in Athlete.query.all())
 
 
+def test_single_room_decision_saves_with_unrelated_import_error(owner):
+    people = rows('SB')
+    for person in people:
+        person['Room_type'] = 'Single'
+    unrelated = {**people[0], 'Firstname': 'Unrelated', 'Fiscode': '9000190',
+                 'Competitorid/Staff ID': 'staff9000190', 'Room_type': 'No room', 'Arrival_date': 'invalid'}
+    uploaded = upload(owner, 'SB', [*people, unrelated], room_data=people)
+    path = f"/api/import/sessions/{uploaded['session']['id']}"
+    client = app.test_client()
+    before = client.get(path).json
+    task = next(item for item in before['approvals'] if item['decision'] == 'PENDING')
+    url = f"{path}/approvals/{task['id']}"
+    fields = {'decision': 'APPROVED', 'approvalType': 'NATION_APPROVED', 'approvalMethod': 'EMAIL',
+              'approvalBy': 'Fixture', 'approvalDate': '2026-11-02T12:00:00Z'}
+    assert any(e['code'] == 'ENTRY_INVALID_ARRIVAL_DATE' for e in before['preview']['errors'])
+    rejected = client.patch(url, json={**fields, 'approvedPersonKeys': [unrelated['Fiscode']]})
+    assert rejected.status_code == 400
+    assert rejected.json['error'] == 'INVALID_SINGLE_ROOM_SELECTION' and rejected.json['message']
+    selected = task['quotaDetails']['singleRoomCandidates'][0]['personKey']
+    saved = client.patch(url, json={**fields, 'approvedPersonKeys': [selected]})
+    assert saved.status_code == 200, saved.json
+    rechecked = client.post(f'{path}/recheck')
+    assert rechecked.status_code == 200, rechecked.json
+    for response in (saved, rechecked):
+        assert any(e['code'] == 'ENTRY_INVALID_ARRIVAL_DATE' for e in response.json['preview']['errors'])
+        decision = next(item for item in response.json['approvals'] if item['id'] == task['id'])
+        assert decision['decision'] == 'APPROVED' and decision['approvedPersonKeys'] == [selected]
+    from models import RoomBooking
+    assert Athlete.query.count() == RoomBooking.query.count() == 0
+
+
 def test_import_can_finish_with_a_pending_quota_and_open_room_partner(owner):
     data = rows('SB')
     for row in data:

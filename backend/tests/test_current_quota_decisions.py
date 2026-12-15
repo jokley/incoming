@@ -81,9 +81,12 @@ def test_new_alpine_requirements_block_all_workflow_boundaries(database, monkeyp
     assert not current['errors']
     assert [(w['details']['importedOfficials'], w['details']['officialQuota'])
             for w in current['warnings'] if w['code']=='QUOTA_SINGLE_ROOMS_EXCEEDED'] == [(8, 3)]
-    with app.test_request_context(json={'decision': 'APPROVED'}):
+    with app.test_request_context(json={'decision': 'APPROVED', 'approvalType': 'NATION_APPROVED',
+            'approvalBy': 'AUT Team', 'approvalDate': '2026-10-13T10:00:00Z',
+            'approvedPersonKeys': json.loads(first.approved_person_keys_json)}):
         response, status = routes.decide_import_approval(session.id, first.id)
-        assert status == 409; assert_requirements(response)
+        assert status == 409
+        assert response.get_json()['error'] == 'APPROVAL_MEMBERSHIP_UNRESOLVED'
         response, status = routes.approve_import_session(session.id)
         assert status == 409; assert_requirements(response)
     session.status = 'APPROVED'; session.approved_at = datetime.utcnow()
