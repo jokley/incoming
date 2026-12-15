@@ -27,7 +27,7 @@ import type { OfficialQuotaUsage, OfficialQuotaOverview } from './fisRules';
 import type { ImportApproval, ImportDecision, ImportSession } from '../data/importSessions';
 import { finishAssignmentRequest, isMeasuredAssignmentRequest, startAssignmentMeasurement } from './assignmentPerformance';
 import { downloadResponse } from './download';
-import { requireSuccessfulApiResponse, requireImportConfirmation } from './importConfirmation';
+import { requireSuccessfulApiResponse, requireImportConfirmation, recheckConnectionMessage } from './importConfirmation';
 
 import {
   mockRoomTypes as initialRoomTypes,
@@ -158,7 +158,7 @@ class ApiService {
         if (response.status === 403) {
           throw new Error('FORBIDDEN');
         }
-        requireSuccessfulApiResponse(response, body);
+        requireSuccessfulApiResponse(response, body, endpoint.endsWith('/recheck') ? recheckConnectionMessage : undefined);
       }
 
       if (response.status === 204) {
@@ -1030,7 +1030,14 @@ class ApiService {
     });
   }
   async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
-  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> { return this.request(`/import/sessions/${id}/recheck`,{method:'POST',body:JSON.stringify(selection??{})}); }
+  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
+    try {
+      return await this.request(`/import/sessions/${id}/recheck`, { method: 'POST', body: JSON.stringify(selection ?? {}) });
+    } catch (error) {
+      if (error instanceof TypeError) throw new Error(recheckConnectionMessage, { cause: error });
+      throw error;
+    }
+  }
   async importSession(id: string, versionId?:string|null): Promise<FisImportConfirmResult> { return requireImportConfirmation(await this.request(`/import/sessions/${id}/import`, { method: 'POST',body:JSON.stringify({versionId}) })); }
   async archiveImportSession(id: string, versionId: string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/archive`, { method: 'POST',body:JSON.stringify({versionId}) }); }
   async cancelImportSession(id: string, versionId?:string|null): Promise<ImportSession> { return this.request(`/import/sessions/${id}/cancel`, { method: 'POST',body:JSON.stringify({versionId}) }); }

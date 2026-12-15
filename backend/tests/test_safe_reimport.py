@@ -196,6 +196,44 @@ def test_recheck_creates_version_without_person_changes(events):
     assert response.json['preview']['people'][0]['accommodationRateCategory']=='SPECIAL'
 
 
+def test_recheck_failure_rolls_back_and_status_read_recovers_committed_result(events, monkeypatch):
+    a, _ = events
+    first = upload(a)
+    run(first, a)
+    room_id = booking(Athlete.query.all()).id
+    url = f"/api/import/sessions/{first['session']['id']}"
+    client = app.test_client()
+    before = client.get(url).json
+
+    def fail_projection(*args, **kwargs):
+        raise RuntimeError('test: response projection failed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('app._current_session_payload', fail_projection)
+        patch.setitem(app.config, 'PROPAGATE_EXCEPTIONS', False)
+        # The fixture holds an app context. Give this request its own teardown,
+        # as it would have outside pytest.
+        with app.app_context():
+            assert client.post(f'{url}/recheck').status_code == 500
+
+    status = client.get(url).json
+    assert status['status'] == before['status'] == 'IMPORTED'
+    for field in ('currentVersionId', 'versions', 'approvals', 'history'):
+        assert status[field] == before[field]
+    assert RoomBookingOccupant.query.filter_by(room_booking_id=room_id).count() == 2
+
+    # Discard the response as a client might after a connection loss.
+    client.post(f'{url}/recheck').close()
+    saved = client.get(url).json
+    assert saved['version'] == before['version'] + 1
+    assert any(event['type'] == 'RECHECKED' for event in saved['history'])
+    assert not saved['preview']['planStale']
+    assert client.post(f'{url}/recheck').status_code == 200
+    assert client.get(url).json['currentVersionId'] == saved['currentVersionId']
+    assert Athlete.query.count() == 2 and ImportRun.query.count() == 1
+    assert RoomBookingOccupant.query.filter_by(room_booking_id=room_id).count() == 2
+
+
 def test_confirm_stale_after_approval_and_new_version(events):
     a,_=events;first=upload(a);run(first,a);current=upload(a);assert review(current,a).status_code==200
     p=Athlete.query.first();p.internal_note='edited after approval';db.session.commit()
@@ -330,6 +368,12 @@ def test_aus_fixture_actual_session_performance(events,monkeypatch):
         assert Athlete.query.count()==58
         print('AUS HTTP SQL counts: preview=',preview_count,'repeat preview=',repeat_preview_count,'confirm=',confirm_count)
         assert preview_count<80 and repeat_preview_count<80 and confirm_count<160
+        statements.clear()
+        checked = app.test_client().post(f"/api/import/sessions/{again.json['session']['id']}/recheck?eventId={a.id}")
+        assert checked.status_code == 200, checked.json
+        assert len(checked.json['preview']['people']) == 58
+        assert len(statements) < 105  # Baseline: 178 queries for the same recheck.
+
     finally:sql_event.remove(db.engine,'before_cursor_execute',counted)
 
 

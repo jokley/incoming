@@ -42,9 +42,18 @@ export function sharedConflictEvidence(raw: unknown): string[] {
     details.nextAction && `Nächster Schritt: ${details.nextAction}`].filter((line): line is string => typeof line === 'string' && Boolean(line));
 }
 
-export function requireSuccessfulApiResponse(response: Pick<Response,'ok'|'statusText'> & { status?: number }, body: unknown): void {
-  if (!response.ok && response.status === 413) throw new Error('Die Datei überschreitet die Uploadgrenze des Servers oder eines vorgeschalteten Proxys (HTTP 413).');
-  if (!response.ok) throw apiResponseError(body, `API Error: ${response.statusText}`);
+export const recheckConnectionMessage = 'Importprüfung konnte nicht abgeschlossen werden. Bitte den aktuellen Importstatus neu laden und prüfen, bevor Sie die Aktion erneut ausführen.';
+
+export function requireSuccessfulApiResponse(response: Pick<Response,'ok'|'statusText'> & { status?: number }, body: unknown, connectionMessage?: string): void {
+  if (response.ok) return;
+  if (response.status === 413) throw new Error('Die Datei überschreitet die Uploadgrenze des Servers oder eines vorgeschalteten Proxys (HTTP 413).');
+  if ((!body || typeof body !== 'object') && [502, 503, 504].includes(response.status ?? 0)) {
+    throw new Error(connectionMessage ?? 'Der Server ist vorübergehend nicht erreichbar. Bitte den aktuellen Status prüfen.');
+  }
+  if (typeof body === 'string' && body.trimStart().startsWith('<')) {
+    throw new Error(connectionMessage ?? 'Der Server konnte die Anfrage nicht abschließen. Bitte den aktuellen Status prüfen.');
+  }
+  throw apiResponseError(body, `API Error: ${response.statusText}`);
 }
 
 export function requireImportConfirmation(body: unknown): FisImportConfirmResult {

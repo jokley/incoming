@@ -3341,8 +3341,9 @@ def decide_import_approval(session_id, approval_id):
     return jsonify(_current_session_payload(session, include_preview=True))
 
 
-def reconcile_single_room_tasks(session):
-    preview = _current_session_preview(session)
+def reconcile_single_room_tasks(session, preview=None):
+    if preview is None:
+        preview = _current_session_preview(session)
     for item in list(session.current_approvals):
         details = json.loads(item.quota_details_json or '{}')
         if item.decision == 'PENDING' and (details.get('singleRoomCandidates') or 'Single Rooms' in item.description):
@@ -3585,7 +3586,10 @@ def recheck_import_session(session_id):
     data=request.get_json(silent=True) or {}
     if ('officialFieldReview' in data or 'staySectionsPersonKey' in data) and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
         return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
+    from imports.read_context import ImportReadContext
+    from imports.workflow import review_approvals
     source_version=None
+    read_context=None
     composed=None
     if data.get('sourceVersionIds') is not None:
         from imports.workflow import submission_heads, merge_submission_previews
@@ -3594,11 +3598,9 @@ def recheck_import_session(session_id):
         if not isinstance(identities,list) or not identities or len(set(map(str,identities)))!=len(identities) or any(str(i) not in heads for i in identities):
             return jsonify(error='STALE_PREVIEW',message='Nur aktuelle Teilmeldungen dieser Nation auswählen.'),409
         versions=[heads[str(i)] for i in identities]
-        read_context = None
+        read_context = ImportReadContext(session.event_id)
         if 'officialFieldReview' in data or 'staySectionsPersonKey' in data:
             from imports.official_links import record_field_review
-            from imports.read_context import ImportReadContext
-            read_context = ImportReadContext(session.event_id)
             command = data.get('officialFieldReview', {})
             previous = load_version_preview(session.current_version)
             if (not isinstance(command, dict) or len(versions) != 2 or not previous.get('submissionSources')
@@ -3654,21 +3656,27 @@ def recheck_import_session(session_id):
         preview=fork_review_version(session,preview,current_user().username,source_version=source_version,
             preserve_overrides=bool(source_version and (composed or source_version.id not in imported_submission_ids(session))))
     session.status='PROFESSIONALLY_REVIEWED'
-    preview=refresh_plan(session,preview)
-    # Existing quota applicability checks remain authoritative. Regenerate pending tasks.
-    reconcile_single_room_tasks(session)
-    refresh_plan(session)
+    read_context = read_context or ImportReadContext(session.event_id)
+    preview = refresh_plan(session, preview, read_context=read_context)
+    # The existing checks already ran on this snapshot. Only a change to the
+    # approvals requires rebuilding the preview and its plan evidence.
+    reconcile_single_room_tasks(session, preview)
+    if {a.id for a in review_approvals(session, preview)} != set(preview['_currentApprovalIds']):
+        preview = refresh_plan(session, preview, read_context=read_context)
     if source_version and not session.current_approvals:
         session.status='PROFESSIONALLY_REVIEWED'
     from import_control import build_import_control, record_clarification_corrections
-    from imports.read_context import ImportReadContext
-    control = build_import_control(preview, ImportReadContext(session.event_id))
+    control = build_import_control(preview, read_context)
     record_clarification_corrections(session, preview, control, current_user().username)
 
     db.session.add(ImportSessionEvent(session_id=session.id,version_id=session.current_version_id,event_type='RECHECKED',
         title='Geparste Meldung erneut geprüft',description='Aktueller Datenstand, keine Personenänderung. Excel wird nicht erneut geparst.',username=current_user().username))
+    db.session.flush()
+    db.session.expire(session, ['history'])
+    response = jsonify(_current_session_payload(session, include_preview=True, read_context=read_context,
+                                               share_detail_context=True))
     db.session.commit()
-    return jsonify(_current_session_payload(session,include_preview=True))
+    return response
 
 
 @app.route('/api/import/sessions/<int:session_id>/history', methods=['POST'])
