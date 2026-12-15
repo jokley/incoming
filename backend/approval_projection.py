@@ -41,17 +41,17 @@ class ApprovalReadProjection:
             self.evidence[key] = historical_approval_evidence(approval)
         return self.evidence[key]
 
-    def event_matches(self, approval, owner):
+    def event_matches(self, approval, owner, *, require_current_rules=True):
         from quota_history import approval_event_matches
         from models import db, Event, ImportSession, ImportSessionVersion
-        key = (id(approval), owner)
+        key = (id(approval), owner, require_current_rules)
         if key not in self.events:
             # Session identity-map uses weak references. Retain these read objects
             # so subsequent decisions do not refetch the same owner/version.
             self.references.extend([db.session.get(Event, owner) if owner else None,
                 db.session.get(ImportSession, approval.session_id),
                 db.session.get(ImportSessionVersion, approval.version_id) if approval.version_id else None])
-            self.events[key] = approval_event_matches(approval, owner)
+            self.events[key] = approval_event_matches(approval, owner, require_current_rules=require_current_rules)
         return self.events[key]
 
     def roster_for(self, person):

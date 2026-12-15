@@ -3447,10 +3447,13 @@ def approve_import_session(session_id):
     session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     data = request.get_json(silent=True) or {}
     accept_open = data.get('acceptOpenDecisions') is True
+    review = None
     if session.current_version and (json.loads(session.current_version.preview_json or '{}').get('_workflow') or {}).get('plan'):
-        try:require_review(session, accept_open_decisions=accept_open)
+        try:review=require_review(session, accept_open_decisions=accept_open)
         except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
-    preview = _current_session_preview(session)
+    from imports.read_context import ImportReadContext
+    read_context = ImportReadContext(session.event_id) if 'takeoverDigest' in data else None
+    preview = _current_session_preview(session, read_context=read_context)
     if preview.get('errors'):
         return jsonify({'error': 'Blockierende Fehler müssen zuerst behoben werden.',
                         'validationErrors': preview['errors']}), 409
@@ -3461,7 +3464,7 @@ def approve_import_session(session_id):
         return jsonify({'error': 'Alle erforderlichen Entscheidungen müssen getroffen werden.'}), 409
     if session.status in {'IMPORTED', 'REPLACED', 'ARCHIVED'}:
         return jsonify({'error': 'Diese Session kann nicht mehr freigegeben werden.'}), 409
-    try:stored,workflow,plan=require_review(session, accept_open_decisions=accept_open)
+    try:stored,workflow,plan=review or require_review(session, accept_open_decisions=accept_open)
     except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
     if data.get('planDigest')!=plan['digest'] or data.get('snapshotScope',plan['snapshotScope'])!=plan['snapshotScope']:
         return jsonify(error='IMPORT_SCOPE_CONFIRMATION_REQUIRED',message='Aktuellen Ersetzungsbereich und Änderungsplan bestätigen.'),409
@@ -3469,9 +3472,8 @@ def approve_import_session(session_id):
         if str(data.get('expectedVersionId')) != str(session.current_version_id):
             return jsonify(error='STALE_PREVIEW', message='Die Importversion wurde geändert.'), 409
         from imports.change_plan import build_plan
-        from imports.read_context import ImportReadContext
         try:
-            plan = build_plan(stored, ImportReadContext(session.event_id), version=session.current_version,
+            plan = build_plan(stored, read_context, version=session.current_version,
                               preserve_protected_removals=True)
         except ImportValidationError as exc:
             return jsonify(exc.to_dict()), 409
@@ -3498,7 +3500,7 @@ def approve_import_session(session_id):
                      else 'Technische und fachliche Prüfung abgeschlossen.'),
         username=current_user().username))
     db.session.commit()
-    return jsonify(_current_session_payload(session, include_preview=True))
+    return jsonify(_current_session_payload(session, include_preview=True, share_detail_context=True))
 
 
 @app.route('/api/import/sessions/<int:session_id>/import', methods=['POST'])

@@ -2429,7 +2429,9 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             db.joinedload(ImportApproval.session).selectinload(ImportSession.versions)).all()} if requested_ids else {}
     if set(scoped_decisions) != requested_ids:
         raise ImportValidationError('IMPORT_EVENT_MISMATCH', 'Genehmigung fehlt oder gehört zu einem anderen Event.')
+    approval_projection = ApprovalReadProjection()
     resolved_decisions = {}
+    confirmed_preserved = {}
     current_roster = [preview_approval_person(p, competitions_by_id=read_context.competitions_by_id) for p in preview.get('evaluationPeople',preview.get('people', []))]
     unresolved_decisions = []
     for person in preview.get('people', []):
@@ -2438,11 +2440,14 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             continue
         decision_id = approved_extra_single_room_decisions[key]
         decision = scoped_decisions.get(decision_id)
-        if decision_id is not None and (not decision or not approval_event_matches(decision, read_context.event_id)):
+        if decision_id is not None and (not decision or not approval_projection.event_matches(decision, read_context.event_id)):
             raise ImportValidationError('IMPORT_EVENT_MISMATCH', 'Genehmigung gehört zu einem anderen Event.')
-        applicable = quota_keys(person, preview.get('people', [])) & applicable_approval_groups(decision, preview_approval_person(person, competitions_by_id=read_context.competitions_by_id if read_context is not None else None), key, current_roster)
-        if applicable:
+        current = preview_approval_person(person, competitions_by_id=read_context.competitions_by_id)
+        groups = applicable_approval_groups(decision, current, key, current_roster,
+                                            _projection=approval_projection)
+        if quota_keys(person, preview['people']) & groups:
             resolved_decisions[key] = decision_id
+            confirmed_preserved[key] = {'groups': groups}
         else:
             unresolved_decisions.append(decision_id)
     if unresolved_decisions:
@@ -2455,13 +2460,6 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
         room_by_person[room.get('person1Key')] = room
         if room.get('person2Key'):
             room_by_person[room.get('person2Key')] = room
-    confirmed_preserved = {}
-    for person in preview['people']:
-        key = person.get('matchKey')
-        if key in approved_extra_single_room_decisions:
-            decision = db.session.get(ImportApproval, approved_extra_single_room_decisions[key])
-            groups = applicable_approval_groups(decision, preview_approval_person(person, competitions_by_id=read_context.competitions_by_id if read_context is not None else None), key, current_roster)
-            confirmed_preserved[key] = {'groups': groups}
     # New approvals can free normal slots for other people. Re-run the same
     # matcher over the distinct request/retained demand, with validated evidence.
     request_records = []
@@ -2493,7 +2491,7 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             athlete = _find_existing_athlete(person, athlete_maps)
             operational_decision=None
             if athlete and athlete.single_room_decision_id and applicable_approval_groups(athlete.single_room_decision,
-                    preview_approval_person(person,competitions_by_id=read_context.competitions_by_id),person.get('matchKey'),current_roster,preserve_historical_rule=True):
+                    preview_approval_person(person,competitions_by_id=read_context.competitions_by_id),person.get('matchKey'),current_roster, preserve_historical_rule=True, _projection=approval_projection):
                 operational_decision=(athlete.single_room_status,athlete.single_room_entitlement,athlete.single_room_decision_id)
             existing_before = _snapshot_roomlist_fields(athlete) if athlete else None
             identity_before = (athlete.fis_code, athlete.competitor_id, athlete.lastname,

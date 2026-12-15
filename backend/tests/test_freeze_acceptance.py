@@ -184,6 +184,13 @@ def test_reimport_preserves_existing_ez_price_decision_without_covering_new_quot
     assert activate(a,lambda c:c['officials'].update(allowance=3)).status_code==200
     assert not applicable_approval_groups(decision,official)
     assert applicable_approval_groups(decision,official,preserve_historical_rule=True)
+    from approval_projection import ApprovalReadProjection
+    projection = ApprovalReadProjection()
+    roster = people[0]
+    assert not applicable_approval_groups(decision, official, roster=roster, _projection=projection)
+    assert applicable_approval_groups(decision, official, roster=roster, preserve_historical_rule=True,
+                                      _projection=projection)
+    assert not applicable_approval_groups(decision, official, roster=roster, _projection=projection)
     def person(p):
         return dict(matchKey=p.fis_code,fisCode=p.fis_code,firstname=p.firstname,lastname=p.lastname,nationCode='LAT',gender='M',function=p.function,competitionIds=[str(comp.id)],quotaDisciplines=[comp.quota_discipline],athleteQuotaFamilies=['Snowboard'],arrivalDate=p.arrival_date,departureDate=p.departure_date)
     PREVIEW_STORE['freeze-historical-price']=dict(createdAt=datetime.utcnow(),eventId=a.id,errors=[],warnings=[],people=[person(p) for p in people[0]],rooms=[{'person1Key':p.fis_code,'person2Key':None,'roomType':'Single' if p==official else 'Double shared'} for p in people[0]])

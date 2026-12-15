@@ -171,7 +171,7 @@ def applicable_approval_groups(approval, person, person_key=None, roster=None, *
     if details.get('decisionKind') == 'ATHLETE_QUOTA':
         return set()
     owner = getattr(person, 'event_id', None)
-    valid_event = (_projection.event_matches(approval, owner) if _projection else
+    valid_event = (_projection.event_matches(approval, owner, require_current_rules=not preserve_historical_rule) if _projection else
                    approval_event_matches(approval, owner, require_current_rules=not preserve_historical_rule))
     if not valid_event:
         return set()
