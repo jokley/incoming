@@ -459,6 +459,14 @@ def apply_operative_accommodation(preview, people, rooms, context):
         filling_missing_dates = bool(values) and all(
             field in {'arrivalDate', 'departureDate'} and not source.get(field) for field in values)
         if paired and 'sharedWithName' not in values and not filling_missing_dates:
+            # Replaying a saved stay without changing either operational date
+            # needs no new partner decision. Keep the shared source room as-is.
+            if (existing and not staged and values and values.keys() <= {'arrivalDate', 'departureDate'}
+                    and operative_value('arrivalDate', person.get('arrivalDate')) == existing.arrival_date
+                    and operative_value('departureDate', person.get('departureDate')) == existing.departure_date
+                    and existing.arrival_date and existing.departure_date
+                    and existing.arrival_date < existing.departure_date):
+                continue
             # Keep the original pairing intact. Never create a solo projection
             # by editing one member of a shared accommodation request.
             if staged or deviations:
