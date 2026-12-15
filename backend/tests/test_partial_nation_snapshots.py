@@ -946,3 +946,68 @@ def test_official_function_and_stay_saved_together_with_email_reason(owner):
     assert run(repeated, owner)['summary']['peopleCreated'] == 0
     assert db.session.get(Athlete, athlete_id).function == 'NSA Team Coach'
     assert db.session.get(Athlete, athlete_id).arrival_date.isoformat() == '2027-03-05'
+
+
+def test_partner_review_allows_import_and_identical_reimport(owner):
+    sb, fs = rows('SB'), shared_fs()
+    for data, wish in [(sb, 'Partner One'), (fs, 'Partner Two')]:
+        data[0].update(Shared_with_name=wish, Arrival_date=None, Departure_date=None)
+    workbooks = {}
+    upload(owner, 'SB', sb, workbooks=workbooks)
+    draft = upload(owner, 'FS', fs, workbooks=workbooks)
+    combined = compose(draft, owner)
+    assert combined.status_code == 200, combined.json
+    preview = combined.json['preview']
+    assert any(e.get('details', {}).get('conflictKind') == 'PARTNER_WISH' for e in preview['errors'])
+    sid = combined.json['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+    key = sb[0]['Fiscode']
+    response = client.patch(f'{path}/accommodation-requirements/{key}', json={
+        'operativeAccommodation': {'sharedWithName': ''},
+        'versionId': combined.json['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+    })
+    assert response.status_code == 200, response.json
+    checked = client.post(f'{path}/recheck', json={'sourceVersionIds': list(preview['submissionSources'].values())})
+    assert checked.status_code == 200, checked.json
+    assert not checked.json['preview']['errors'], checked.json['preview']['errors']
+    assert any(w['code'] == 'ROOM_PARTNER_REVIEW_OPEN' for w in checked.json['preview']['warnings'])
+    run({'session': checked.json}, owner)
+    assert Athlete.query.count() == 10
+    person = Athlete.query.filter_by(fis_code=key).one()
+    assert person.shared_with_name is None and person.arrival_date is None
+    booked = booking([person])
+    booked_id = booked.id
+    upload(owner, 'SB', workbooks=workbooks)
+    draft = upload(owner, 'FS', workbooks=workbooks)
+    combined = compose(draft, owner)
+    assert combined.status_code == 200, combined.json
+    assert not combined.json['preview']['errors'], combined.json['preview']['errors']
+    run({'session': combined.json}, owner)
+    assert person.shared_with_name is None
+    assert db.session.get(type(booked), booked_id) is not None
+    assert {occupant.athlete_id for occupant in booked.occupants} == {person.id}
+
+
+def test_correct_missing_dates_and_partner_wish_before_import(owner):
+    sb = rows('SB')
+    sb[0].update(Arrival_date=None, Departure_date=None, Shared_with_name='Unclear')
+    draft = upload(owner, 'SB', sb)
+    sid = draft['session']['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+    preview = client.get(path).json['preview']
+    corrected = client.patch(f"{path}/accommodation-requirements/{sb[0]['Fiscode']}", json={
+        'operativeAccommodation': {'arrivalDate': '2027-03-05', 'departureDate': '2027-03-10',
+                                   'sharedWithName': f"Partial, {sb[1]['Firstname']}"},
+        'versionId': draft['session']['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+    })
+    assert corrected.status_code == 200, corrected.json
+    checked = client.post(f'{path}/recheck', json={})
+    assert checked.status_code == 200, checked.json
+    run({'session': checked.json}, owner)
+    person = Athlete.query.filter_by(fis_code=sb[0]['Fiscode']).one()
+    assert person.arrival_date.isoformat() == '2027-03-05'
+    assert person.departure_date.isoformat() == '2027-03-10'
+    assert person.shared_with_name == f"Partial, {sb[1]['Firstname']}"
+    assert Athlete.query.count() == len(sb)
