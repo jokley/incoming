@@ -12,6 +12,7 @@ from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import func
 
 from accommodation_rates import apply_preview_rates, resolve_rate
+from approval_projection import ApprovalReadProjection
 from quota_history import approval_event_matches, applicable_approval_groups, historical_approval_groups, preview_approval_person, quota_person
 from quota_service import evaluate_athlete_quota_usage, normalize_gender, quota_keys, has_quota_membership, quota_gender_errors, allocate_single_rooms, person_identity
 from models import Athlete, Competition, Event, AccommodationEvent, FisRoomAssignment, ImportRun, ImportSession, ImportSessionEvent, ImportSessionVersion, ImportApproval, RoomAssignment, RoomBooking, RoomBookingOccupant, db
@@ -1146,7 +1147,8 @@ def preserved_single_room_approvals(people, rooms, *, read_context=None):
         RoomBooking.effective_counts_as_single.is_(True),
         RoomBooking.event_id == (read_context.event_id if read_context else import_event_id())).distinct()}
     current_roster = [preview_approval_person(p, competitions_by_id=read_context.competitions_by_id if read_context is not None else None) for p in people]
-    for person in people:
+    approvals = ApprovalReadProjection()
+    for person, current in zip(people, current_roster):
         person['unresolvedHistoricalApprovalIds'] = []
         if person.get('singleRoomQuotaExemptReason'):
             continue
@@ -1168,7 +1170,7 @@ def preserved_single_room_approvals(people, rooms, *, read_context=None):
             continue
         incoming_groups = quota_keys(person, people)
         matching_groups = incoming_groups & applicable_approval_groups(
-            existing.single_room_decision, preview_approval_person(person, competitions_by_id=read_context.competitions_by_id if read_context is not None else None), person.get('matchKey'), current_roster)
+            existing.single_room_decision, current, person.get('matchKey'), current_roster, _projection=approvals)
         if not matching_groups and existing.single_room_decision_id:
             person['unresolvedHistoricalApprovalIds'] = [existing.single_room_decision_id]
         if matching_groups:
@@ -2131,15 +2133,12 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
             db.joinedload(ImportApproval.session).selectinload(ImportSession.versions)).all() if decision_ids else []
     if {d.id for d in decisions} != decision_ids:
         raise ImportValidationError('IMPORT_EVENT_MISMATCH', 'Genehmigungen fehlen oder gehören zu einem anderen Event.')
+    approvals = ApprovalReadProjection()
+    approved_decisions = [decision for decision in decisions if decision.decision == 'APPROVED']
     for person, current in zip(people, roster):
         person.pop('_reviewApproval', None)
-        for decision in decisions:
-            if not decision or decision.decision != 'APPROVED':
-                continue
-            details = json.loads(decision.quota_details_json or '{}')
-            if not approval_event_matches(decision, preview.get('eventId')):
-                continue
-            groups = applicable_approval_groups(decision, current, person.get('matchKey'), roster)
+        for decision in approved_decisions:
+            groups = applicable_approval_groups(decision, current, person.get('matchKey'), roster, _projection=approvals)
             if groups:
                 person['_reviewApproval'] = {'decisionId': decision.id, 'groups': [list(g) for g in groups]}
     quota_checks = []

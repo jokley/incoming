@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { requireSuccessfulApiResponse, requireImportConfirmation, importConfirmationMessage, archiveImportSessionChecked, importErrorMessage } from './importConfirmation.ts';
+import { requireSuccessfulApiResponse, requireImportConfirmation, importConfirmationMessage, archiveImportSessionChecked, importErrorMessage, recheckConnectionMessage } from './importConfirmation.ts';
 
 test('HTTP 400/500 exposes the backend error and never renders success counters', async () => {
   for (const status of [400,500]) {
@@ -102,6 +102,14 @@ test('HTTP 413 explains the upload limit instead of exposing nginx HTML', () => 
   assert.throws(() => requireSuccessfulApiResponse(new Response('', {status:413}),
     '<html><h1>413 Request Entity Too Large</h1><hr>nginx</html>'),
     error => error instanceof Error && error.message.includes('HTTP 413') && !error.message.includes('<html>'));
+});
+
+test('gateway errors tell the operator to check the persisted import status before retrying', () => {
+  for (const status of [502, 504]) {
+    assert.throws(() => requireSuccessfulApiResponse(new Response(null, {status}),
+      '<html><h1>Gateway error</h1></html>', recheckConnectionMessage),
+      {message: recheckConnectionMessage});
+  }
 });
 
 test('shared conflicts identify the person, source values and next step', () => {

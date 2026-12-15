@@ -5,7 +5,7 @@ x-test-env: &test-env
 
 services:
   backend:
-    image: ghcr.io/jokley/incoming-backend:dev-${INCOMING_IMAGE_VERSION:-unset}
+    image: ghcr.io/jokley/incoming-backend:${INCOMING_TEST_IMAGE_BRANCH:-dev}-${INCOMING_IMAGE_VERSION:-unset}
     container_name: incoming-test-backend
     depends_on: !override
       postgres: {condition: service_healthy}
@@ -39,7 +39,7 @@ services:
       retries: 5
 
   backup:
-    image: ghcr.io/jokley/incoming-backup:dev-${INCOMING_IMAGE_VERSION:-unset}
+    image: ghcr.io/jokley/incoming-backup:${INCOMING_TEST_IMAGE_BRANCH:-dev}-${INCOMING_IMAGE_VERSION:-unset}
     <<: *test-env
     environment: !reset {}
     container_name: incoming-test-backup
@@ -63,7 +63,7 @@ services:
 
   # The existing opt-in ETL tool must not inherit a PROD snapshot or report mount.
   etl:
-    image: ghcr.io/jokley/incoming-backend:dev-${INCOMING_IMAGE_VERSION:-unset}
+    image: ghcr.io/jokley/incoming-backend:${INCOMING_TEST_IMAGE_BRANCH:-dev}-${INCOMING_IMAGE_VERSION:-unset}
     container_name: incoming-test-etl
     depends_on: !override
       postgres: {condition: service_healthy}
@@ -74,7 +74,7 @@ services:
       incoming-test-net: {}
 
   frontend:
-    image: ghcr.io/jokley/incoming-frontend:dev-${INCOMING_IMAGE_VERSION:-unset}
+    image: ghcr.io/jokley/incoming-frontend:${INCOMING_TEST_IMAGE_BRANCH:-dev}-${INCOMING_IMAGE_VERSION:-unset}
     container_name: incoming-test-frontend
     env_file: !reset []
     environment: !override {}

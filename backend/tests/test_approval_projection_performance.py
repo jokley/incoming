@@ -102,6 +102,24 @@ def test_multiple_events_nations_and_changed_evidence_match_canonical(population
     assert not ApprovalReadProjection().groups(decisions[0],people[0][1])
 
 
+def test_explicit_import_roster_caches_only_its_own_cohort(population):
+    _, _, people, decisions = population
+    roster = people[0]
+    decision = decisions[0]
+    projection = ApprovalReadProjection()
+    for person in roster[:20]:
+        assert applicable_approval_groups(decision, person, person.fis_code, roster, _projection=projection) == (
+            applicable_approval_groups(decision, person, person.fis_code, roster))
+    assert len(projection.cohorts) == 1
+
+    # A missing approved member invalidates the whole group in the new roster.
+    incomplete = roster[1:]
+    person = incomplete[0]
+    assert not applicable_approval_groups(decision, person, person.fis_code, incomplete, _projection=projection)
+    assert applicable_approval_groups(decision, person, person.fis_code, roster, _projection=projection)
+    assert len(projection.cohorts) == 2
+
+
 def test_unapproved_decisions_keep_the_canonical_short_circuit():
     from types import SimpleNamespace
     decision=SimpleNamespace(decision='PENDING',quota_details_json='not JSON')

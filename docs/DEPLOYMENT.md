@@ -9,9 +9,9 @@ dieser Multiarch-Version verwenden. Der Backup-Dienst benötigt die Migrationen
 für Restore-Vorgänge aus demselben Quellstand.
 
 PRs gegen `dev` oder `main` validieren die Builds mit lesendem Repository-Token.
-Pushes auf `dev` und `main` in `jokley/incoming` veröffentlichen jedes Image
+Pushes auf `dev`, `feature/workspace-v2` und `main` in `jokley/incoming` veröffentlichen jedes Image
 nach erfolgreichem Build beider Architekturen. Erst nach allen drei Publikationen
-erscheint die gemeinsame Release-Version in der Zusammenfassung. Der Workflow kann auf diesen beiden
+erscheint die gemeinsame Release-Version in der Zusammenfassung. Der Workflow kann auf diesen
 Branches auch manuell gestartet werden, sobald er auf dem Default-Branch
 verfügbar ist. Dokumentationsänderungen ohne Build-/Compose-Bezug überspringen
 die automatischen Builds. Für eine Veröffentlichung eines solchen Stands
@@ -20,11 +20,11 @@ GitHub-Actions-Cache. Beim Frontend liegt `pnpm install --frozen-lockfile` vor
 dem Kopieren der Quellen und wird bei unverändertem Manifest und Lockfile
 wiederverwendet.
 
-| Image | TEST-Tag | PROD-Tag |
-| --- | --- | --- |
-| `ghcr.io/jokley/incoming-frontend` | `dev-<VERSION>` | `main-<VERSION>` |
-| `ghcr.io/jokley/incoming-backend` | `dev-<VERSION>` | `main-<VERSION>` |
-| `ghcr.io/jokley/incoming-backup` | `dev-<VERSION>` | `main-<VERSION>` |
+| Image | TEST (`test`) | TEST (`feature`) | PROD |
+| --- | --- | --- | --- |
+| `ghcr.io/jokley/incoming-frontend` | `dev-<VERSION>` | `feature-workspace-v2-<VERSION>` | `main-<VERSION>` |
+| `ghcr.io/jokley/incoming-backend` | `dev-<VERSION>` | `feature-workspace-v2-<VERSION>` | `main-<VERSION>` |
+| `ghcr.io/jokley/incoming-backup` | `dev-<VERSION>` | `feature-workspace-v2-<VERSION>` | `main-<VERSION>` |
 
 `VERSION` besteht aus vollständigem Git-Commit-SHA, Actions-Run-ID und
 Versuchsnummer. Den Wert für `INCOMING_IMAGE_VERSION` aus der Zusammenfassung
@@ -74,14 +74,17 @@ Bei einem API-Limit kann optional ein GitHub-Token mit lesendem Actions-Zugriff
 
 ```bash
 ./deploy.sh test
-./deploy.sh prod
+./deploy.sh feature
 ./deploy.sh test "$PREVIOUS_TEST_VERSION"
+./deploy.sh feature "$PREVIOUS_FEATURE_VERSION"
+./deploy.sh prod
 ./deploy.sh prod "$PREVIOUS_PROD_VERSION"
 ```
 
 Der jeweilige Checkout muss das Skript und die passende Compose-Konfiguration
 bereits enthalten. Der Aufruf wählt ohne Versionsangabe die neueste erfolgreiche
-Veröffentlichung auf `dev` für TEST oder `main` für PROD. Er lädt alle drei
+Veröffentlichung auf `dev` für `test`, `feature/workspace-v2` für `feature`
+oder `main` für `prod`. Er lädt alle drei
 Images genau dieses Builds, bevor er Container ändert. Eine explizite Version
 muss ebenfalls zu einem erfolgreichen Lauf des passenden Branches gehören.
 Für Rollbacks den Wert im Format `SHA-RUN_ID-RUN_ATTEMPT` ohne Präfix übergeben.
@@ -92,6 +95,26 @@ die Labels von PostgreSQL als Quelle. Vorhandene Overrides müssen an den
 hinterlegten Pfaden lesbar sein. Abweichende Images, Datenbankziele oder
 Volume-Zuordnungen führen zum Abbruch. TEST bleibt an das Projekt
 `incoming-test` und die beiden TEST-/Basisdateien gebunden.
+
+Beide TEST-Modi laufen in `/home/Projects/incoming-test` und verwenden dasselbe
+Projekt, dieselben Volumes, denselben Nginx-Zugang, dieselbe Sperre und dasselbe
+Protokoll. Die Workflow-Erweiterung muss auch auf `feature/workspace-v2`
+enthalten sein, bevor dieser Branch einen passenden Image-Satz veröffentlicht.
+GitHub Actions veröffentlicht Images. TEST wird mit dem Skript manuell umgeschaltet.
+
+Vor dem Containerwechsel liest das Skript die aktuelle TEST-Revision und prüft
+den Migrationsgraphen des Zielimages. Derselbe Stand und ein Upgrade-Pfad zum
+Ziel sind zulässig. Bei unbekannter, uneindeutiger oder neuerer Revision endet
+der Rollout vor dem ersten Containerwechsel. Eine erforderliche
+Vorwärtsmigration läuft wie bisher beim Start des Backends.
+
+### Release-Test für Workspace 2.0
+
+1. Workspace 2.0 nach `dev` integrieren.
+2. TEST bewusst aus einem aktuellen PROD-Backup wiederherstellen.
+3. Den neuen `dev`-Stand mit `./deploy.sh test` deployen und die Migration prüfen.
+4. Fachfunktionen, Quoten und Buchungen auf TEST kontrollieren.
+5. Erst danach über `main` für PROD freigeben.
 
 Vor PROD muss ein erfolgreiches Backup der letzten 48 Stunden vorliegen.
 Das Skript prüft den Restore-Status, die tatsächliche Dump-Datei und ihre

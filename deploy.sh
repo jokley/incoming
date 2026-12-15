@@ -3,12 +3,14 @@ set -Eeuo pipefail
 
 fail() { printf 'Deployment abgebrochen. %s\n' "$*" >&2; exit 1; }
 
-[[ $# -ge 1 && $# -le 2 ]] || fail 'Aufruf: ./deploy.sh test|prod [VERSION]'
+[[ $# -ge 1 && $# -le 2 ]] || fail 'Aufruf: ./deploy.sh test|feature|prod [VERSION]'
 environment=$1
 case "$environment" in
-  test) branch=dev; prefix=incoming-test; gateway=incoming-test-nginx; env_file=incoming.test.env ;;
-  prod) branch=main; prefix=freestyle-wm; gateway=incoming-nginx; env_file=incoming.env ;;
-  *) fail 'Umgebung muss test oder prod sein.' ;;
+  test|feature)
+    stack=test; prefix=incoming-test; gateway=incoming-test-nginx; env_file=incoming.test.env
+    if [[ $environment == feature ]]; then branch=feature/workspace-v2; else branch=dev; fi ;;
+  prod) stack=prod; branch=main; prefix=freestyle-wm; gateway=incoming-nginx; env_file=incoming.env ;;
+  *) fail 'Umgebung muss test, feature oder prod sein.' ;;
 esac
 requested=${2-}
 if [[ $# -eq 2 && ! $requested =~ ^[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*$ ]]; then
@@ -19,9 +21,9 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 root=$(pwd -P)
 [[ -r $env_file ]] || fail "Runtime-Datei $env_file fehlt."
 command -v flock >/dev/null || fail 'flock fehlt.'
-lock=$(git rev-parse --git-path "incoming-deploy-$environment.lock")
+lock=$(git rev-parse --git-path "incoming-deploy-$stack.lock")
 exec 9>"$lock"
-flock -n 9 || fail "Ein Deployment für $environment läuft bereits."
+flock -n 9 || fail "Ein Deployment für $stack läuft bereits."
 
 label() {
   docker inspect --type container --format "{{index .Config.Labels \"com.docker.compose.$2\"}}" "$1"
@@ -33,7 +35,7 @@ project=$(label "$postgres" project) || fail "Bestehender PostgreSQL-Container $
 [[ $(label "$postgres" service) == postgres && $(label "$postgres" project.working_dir) == "$root" ]] ||
   fail 'PostgreSQL gehört zu einem anderen Compose-Checkout.'
 compose_files=(-f "$root/docker-compose.yml")
-if [[ $environment == test ]]; then
+if [[ $stack == test ]]; then
   [[ $project == incoming-test ]] || fail 'Der TEST-Container gehört nicht zum Projekt incoming-test.'
   compose_files+=(-f "$root/docker-compose.test.yml")
 else
@@ -129,7 +131,9 @@ if not release or not re.fullmatch(r"[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*", rele
 print(release)
 PY
 ) || fail 'Release konnte nicht bestätigt werden.'
+image_branch=${branch//\//-}
 export INCOMING_IMAGE_VERSION=$release_version
+export INCOMING_TEST_IMAGE_BRANCH=$image_branch
 printf 'Deployment %s verwendet %s-%s im Projekt %s.\n' "$environment" "$branch" "$release_version" "$project"
 
 backup=$(compose ps --all -q backup)
@@ -153,13 +157,13 @@ import json
 import sys
 from urllib.parse import unquote, urlsplit
 
-branch, version, postgres, db_volume, backup_volume = sys.argv[1:]
+image_branch, version, postgres, db_volume, backup_volume = sys.argv[1:]
 try:
     config = json.load(sys.stdin)
     services, volumes = config["services"], config["volumes"]
     for service in ("frontend", "backend", "backup"):
         spec = services[service]
-        if spec["image"] != f"ghcr.io/jokley/incoming-{service}:{branch}-{version}" or spec.get("build"):
+        if spec["image"] != f"ghcr.io/jokley/incoming-{service}:{image_branch}-{version}" or spec.get("build"):
             sys.exit(f"Compose verwendet ein abweichendes Image oder einen lokalen Build für {service}.")
     if services["postgres"]["container_name"] != postgres:
         sys.exit("Compose verweist auf einen anderen PostgreSQL-Container.")
@@ -172,7 +176,7 @@ try:
         if (mount["type"] != "volume" or volumes[mount["source"]]["name"] != expected
                 or bool(mount.get("read_only")) != readonly):
             sys.exit(f"Compose würde ein abweichendes Volume für {service} verwenden.")
-    if branch == "main" and {db_volume, backup_volume} & {"incoming-test-postgres-data", "incoming-test-postgres-backups"}:
+    if image_branch == "main" and {db_volume, backup_volume} & {"incoming-test-postgres-data", "incoming-test-postgres-backups"}:
         sys.exit("PROD darf keine TEST-Volumes verwenden.")
     db_env = services["postgres"]["environment"]
     backend_env = services["backend"]["environment"]
@@ -183,7 +187,7 @@ try:
             or unquote(database.path.lstrip("/")) != db_env["POSTGRES_DB"]
             or backup_env.get("POSTGRES_DB") != db_env["POSTGRES_DB"]):
         sys.exit("Backend und Backup müssen auf die PostgreSQL-Datenbank dieses Projekts zeigen.")
-    if branch == "main" and any(net.get("name") in {"dev-net", "incoming-test-net"}
+    if image_branch == "main" and any(net.get("name") in {"dev-net", "incoming-test-net"}
                                 for net in config["networks"].values()):
         sys.exit("PROD darf keine TEST-Netze verwenden.")
     for service in ("postgres", "backup", "backend", "frontend"):
@@ -191,7 +195,7 @@ try:
             sys.exit(f"Compose-Healthcheck für {service} fehlt.")
 except (KeyError, ValueError, TypeError):
     sys.exit("Compose-Konfiguration konnte nicht vollständig geprüft werden.")
-' "$branch" "$release_version" "$postgres" "$db_volume" "$backup_volume"
+' "$image_branch" "$release_version" "$postgres" "$db_volume" "$backup_volume"
 
 check_health() {
   [[ $(docker inspect --type container --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$1") == healthy ]] ||
@@ -204,6 +208,32 @@ if [[ -n $running_backend &&
   fail 'Das bisherige Backend startet noch. Laufende Migration erst abschließen lassen.'
 fi
 compose pull frontend backend backup
+
+if [[ $stack == test ]]; then
+  revision=$(compose exec -T postgres sh -eu -c '
+    PGOPTIONS="-c default_transaction_read_only=on" psql -XAt -v ON_ERROR_STOP=1 \
+      -h /var/run/postgresql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version_num FROM alembic_version"
+  ') || fail 'Der aktuelle Alembic-Stand von TEST konnte nicht gelesen werden.'
+  [[ $revision =~ ^[a-zA-Z0-9_]+$ ]] ||
+    fail 'TEST hat keinen eindeutigen Alembic-Stand. Schema vor dem Deployment prüfen.'
+
+  # Read only the target image's migration graph. Bypass its normal startup
+  # and keep the disposable check container off all networks.
+  docker run --rm -i --network none --pull never --entrypoint python \
+    "ghcr.io/jokley/incoming-backend:$image_branch-$release_version" - "$revision" <<'PY' ||
+import sys
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+current = sys.argv[1]
+graph = ScriptDirectory.from_config(Config("/app/alembic.ini"))
+target = graph.get_current_head()
+if not target or not any(node.revision == current for node in graph.walk_revisions("base", target)):
+    sys.exit(f"TEST-Schema {current} ist mit dem Zielstand {target} nicht kompatibel.")
+print(f"TEST-Schema geprüft: {current} → {target}")
+PY
+    fail 'Alembic-Prüfung fehlgeschlagen. Abwärtsmigration und Restore sind separate Vorgänge.'
+fi
 
 if [[ $environment == prod ]]; then
   check_health "$backup"
@@ -239,7 +269,7 @@ print(f"PROD-Backup geprüft ({created.isoformat()}).")
 PY
 fi
 
-history=$(git rev-parse --git-path "incoming-deploy-$environment.log")
+history=$(git rev-parse --git-path "incoming-deploy-$stack.log")
 umask 077
 {
   printf '\n%s %s Ziel %s-%s\n' "$(date -u +%FT%TZ)" "$project" "$branch" "$release_version"

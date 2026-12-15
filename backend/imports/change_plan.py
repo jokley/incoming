@@ -89,6 +89,7 @@ def input_fingerprint(preview):
 def build_plan(preview, read_context, *, version=None):
     """The sole source of person/membership/deletion sets for review and apply."""
     from excel_import import _apply_person_record
+    from approval_projection import ApprovalReadProjection
     from quota_history import applicable_approval_groups, preview_approval_person
     event_id = read_context.event_id
     nations = {p.get('nationCode') for p in preview['people'] if p.get('nationCode')}
@@ -126,7 +127,8 @@ def build_plan(preview, read_context, *, version=None):
     reviewed_officials = None
     matched = set()
     roster=[preview_approval_person(p,competitions_by_id=read_context.competitions_by_id) for p in preview['people']]
-    for p in preview['people']:
+    approvals_projection = ApprovalReadProjection()
+    for p, current in zip(preview['people'], roster):
         existing = _find_existing_athlete(p, read_context.athlete_maps)
         incoming = {int(i) for i in p.get('competitionIds', [])}
         identity = {'personKey':p['matchKey'], 'personId':existing.id if existing else None,
@@ -151,8 +153,11 @@ def build_plan(preview, read_context, *, version=None):
         clone.accommodation_requirement_source=p['accommodationRequirementSource']
         changes = [{'field':k,'old':v,'new':getattr(clone,k)} for k,v in old[existing.id].items()
             if k not in {'athletes_last_seen_at','roomlist_last_seen_at'} and getattr(clone,k)!=v]
+        approval_groups = applicable_approval_groups(
+            existing.single_room_decision, current, p['matchKey'], roster,
+            _projection=approvals_projection) if existing.single_room_decision_id else set()
         identity.update(changes=changes, approvalId=existing.single_room_decision_id,
-            approvalApplicability='APPLICABLE' if existing.single_room_decision_id and applicable_approval_groups(existing.single_room_decision,preview_approval_person(p,competitions_by_id=read_context.competitions_by_id),p['matchKey'],roster) else 'REVIEW_REQUIRED' if existing.single_room_decision_id else 'NONE')
+            approvalApplicability='APPLICABLE' if approval_groups else 'REVIEW_REQUIRED' if existing.single_room_decision_id else 'NONE')
         was_reviewed = False
         if version and any(c['field'] in {'arrival_date', 'departure_date', 'function'} for c in changes):
             if reviewed_officials is None:

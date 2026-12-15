@@ -1,7 +1,7 @@
-"""Request-local acceleration of read-only approval projections.
+"""Reuse approval evidence within one stable roster and decision snapshot.
 
 The canonical validation remains in quota_history. Nothing is shared between
-requests, and write/reimport paths never use this context.
+requests. Import calculations create their own projection before evaluating a roster.
 """
 import json
 from collections import defaultdict
