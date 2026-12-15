@@ -58,7 +58,7 @@ function importScopeLabel(preview: FisImportPreview | null): string {
 }
 
 /** Opening an up-to-date joint review must preserve its approvals and version. */
-export function nationReviewSelection(session: ImportSession, force = false) {
+export function nationReviewSelection(session: import('../data/importSessions').ImportRecheckContext, force = false) {
   if (closedImportStatuses.has(session.status)) return undefined;
   const sources = session.submissions ?? [];
   if (!sources.length || session.preview?.replacementScope?.kind === 'FULL_NATION') return undefined; // Historical FULL_NATION reviews retain their scope.
@@ -273,8 +273,8 @@ export function DataImport() {
     setConfirming(true);setError(null);
     try {
       // Another browser may have uploaded a correction since this view was opened.
-      const current=await api.getImportSession(selected.id, 'workspace');
-      const selection=nationReviewSelection(current,true);
+      const current = await api.getImportRecheckContext(selected.id);
+      const selection = { ...nationReviewSelection(current, true), expectedVersionId: current.currentVersionId };
       const updated=await api.recheckImportSession(selected.id,selection);
       if (person) {
         const people = updated.preview?.people ?? [];

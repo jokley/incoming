@@ -157,7 +157,7 @@ class ImportSession(db.Model):
             # Kept as a derived field for API compatibility; it is never stored on the session.
             'version': current.version if current else 0, 'status': self.status,
             'currentVersionId': str(current.id) if current else None,
-            'currentVersion': current.to_dict() if current else None,
+            'currentVersion': current.to_dict(preview=preview) if current else None,
             'uploadedBy': current.uploaded_by if current else '',
             'uploadedAt': latest_upload.isoformat() + 'Z',
             'approvedAt': self.approved_at.isoformat() + 'Z' if self.approved_at else None,
@@ -170,6 +170,7 @@ class ImportSession(db.Model):
                          [{'id': str(version.id), 'version': version.version} for version in self.versions]),
             'history': [event.to_dict() for event in self.history] if include_history else [],
         }
+        heads = None
         if include_preview:
             result['preview'] = preview
             from imports.workflow import submission_heads, merge_submission_previews
@@ -192,7 +193,7 @@ class ImportSession(db.Model):
                 except ImportValidationError as exc:
                     result['submissionTotal']={'people':None,'conflict':str(exc)}
         from imports.workflow import submission_summary
-        result['submissions'] = submission_summary(self)
+        result['submissions'] = submission_summary(self, heads=heads)
         return result
 
 
@@ -212,8 +213,9 @@ class ImportSessionVersion(db.Model):
     __table_args__ = (db.UniqueConstraint('session_id', 'version', name='uq_import_session_version'),)
     session = db.relationship('ImportSession', back_populates='versions', foreign_keys=[session_id])
 
-    def to_dict(self):
-        preview = json.loads(self.preview_json) if self.preview_json else {}
+    def to_dict(self, *, preview=None):
+        if preview is None:
+            preview = json.loads(self.preview_json) if self.preview_json else {}
         return {'id': str(self.id), 'version': self.version, 'uploadedBy': self.uploaded_by,
                 'entriesFile': self.entries_filename, 'roomFile': self.room_filename,
                 'sourceHash': self.source_hash,

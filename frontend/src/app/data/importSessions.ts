@@ -48,6 +48,13 @@ export interface ImportSession {
   history: Array<{id:string;versionId?:string|null;type:string;title:string;description?:string;user:string;timestamp:string;decisionId?:string|null}>;
 }
 
+export interface ImportRecheckContext {
+  status: ImportSessionStatus;
+  currentVersionId?: string | null;
+  submissions?: Array<Pick<NonNullable<ImportSession['submissions']>[number], 'family' | 'versionId'>>;
+  preview?: Pick<FisImportPreview, 'replacementScope' | 'submissionSources' | 'planStale' | 'quotaRulesChanged'> | null;
+}
+
 export const completedImportStatuses = new Set<ImportSessionStatus>(['IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED']);
 
 export const closedImportStatuses = new Set<string>(['ARCHIVED', 'CANCELLED']);

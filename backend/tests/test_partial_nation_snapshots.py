@@ -583,6 +583,39 @@ def test_detail_reuses_same_read_context_without_changing_review(owner, monkeypa
     assert db.session.get(type(retained), retained.id) is not None
 
 
+def test_compact_recheck_context_matches_workspace_and_rejects_stale_version(owner, monkeypatch):
+    first = upload(owner, 'SB')
+    upload(owner, 'FS')
+    sid = first['session']['id']
+    client = app.test_client()
+    path = f'/api/import/sessions/{sid}'
+    workspace = client.get(f'{path}?view=workspace').json
+
+    def unexpected_workspace(*args, **kwargs):
+        pytest.fail('Compact recheck context rebuilt the workspace')
+
+    with monkeypatch.context() as patch:
+        patch.setattr('app._current_session_payload', unexpected_workspace)
+        context = client.get(f'{path}?view=recheck-context')
+    assert context.status_code == 200
+    assert context.json == {
+        'status': workspace['status'], 'currentVersionId': workspace['currentVersionId'],
+        'submissions': [{key: item[key] for key in ('family', 'versionId')} for item in workspace['submissions']],
+        'preview': {'replacementScope': workspace['preview']['replacementScope']},
+    }
+
+    corrected = rows('FS')
+    corrected[0]['Departure_date'] = '23.03.2027'
+    newer = upload(owner, 'FS', corrected)
+    response = client.post(f'{path}/recheck', json={'expectedVersionId': context.json['currentVersionId']})
+    assert response.status_code == 409 and response.json['error'] == 'STALE_PREVIEW'
+    current = client.get(f'{path}?view=recheck-context').json
+    assert current['currentVersionId'] == newer['session']['currentVersionId']
+    response = client.post(f'{path}/recheck', json={'expectedVersionId': current['currentVersionId'],
+        'sourceVersionIds': [source['versionId'] for source in current['submissions']]})
+    assert response.status_code == 200, response.json
+
+
 def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(owner):
     sb, fs = rows('SB'), rows('FS')
     for row in sb + fs:

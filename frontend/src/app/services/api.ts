@@ -1012,6 +1012,9 @@ class ApiService {
   async getImportSession(id: string, view?: 'workspace'): Promise<ImportSession> {
     return this.request(`/import/sessions/${id}${view ? '?view=' + view : ''}`);
   }
+  async getImportRecheckContext(id: string): Promise<import('../data/importSessions').ImportRecheckContext> {
+    return this.request(`/import/sessions/${id}?view=recheck-context`);
+  }
   async getImportSessionHistory(id: string): Promise<Pick<ImportSession, 'history'>> {
     return this.request(`/import/sessions/${id}?view=history`);
   }
@@ -1037,7 +1040,7 @@ class ApiService {
     });
   }
   async approveImportSession(id: string, review?: {planDigest:string;snapshotScope:'FULL_NATION'|'SPORT_FAMILY';confirmDestructiveChanges:boolean;nnPlanning?:import('../types').NNPlanningChoice[]}): Promise<ImportSession> { return this.request(`/import/sessions/${id}/approve`, { method: 'POST', body: JSON.stringify(review) }); }
-  async recheckImportSession(id:string,selection?:{sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
+  async recheckImportSession(id:string,selection?:{expectedVersionId?:string|null;sourceVersionId?:string;sourceVersionIds?:string[]; versionId?:string; planDigest?:string; reason?:string; staySectionsPersonKey?:string; staySections?:import('../types').OperativeStaySegment[]; officialFieldReview?: {fields:import('../types').SharedOfficialDecision[];personKey:string}}):Promise<ImportSession> {
     try {
       return await this.request(`/import/sessions/${id}/recheck`, { method: 'POST', body: JSON.stringify(selection ?? {}) });
     } catch (error) {

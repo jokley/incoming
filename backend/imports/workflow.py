@@ -52,8 +52,9 @@ def imported_submission_ids(session, preview_for=lambda version: json.loads(vers
     return imported
 
 
-def submission_summary(session):
-    heads = submission_heads(session)
+def submission_summary(session, *, heads=None):
+    if heads is None:
+        heads = submission_heads(session)
     imported=imported_submission_ids(session)
     result = []
     for family, version in sorted(heads.items()):
