@@ -37,6 +37,15 @@ test('actual API facade applies context to JSON, multipart, globals and download
   const multipart = calls[personCallCount-1]!;
   assert.equal(new Headers(multipart.init?.headers).has('Content-Type'), false);
   assert.equal((multipart.init!.body as FormData).get('eventId'), '7');
+  const object = { objectType: 'athletes', objectId: '42' };
+  const auditStart = calls.length;
+  await api.getAuditEvents(1, { ...object, perPage: 1, latestOnly: true });
+  await api.getAuditEvents(1, { ...object, perPage: 25 });
+  await api.getAuditEvents(2, { ...object, perPage: 25 });
+  assert.deepEqual(calls.slice(auditStart).map(call => new URL(call.url, 'https://example.test').search),
+    ['?page=1&perPage=1&objectType=athletes&objectId=42&latestOnly=true',
+      '?page=1&perPage=25&objectType=athletes&objectId=42',
+      '?page=2&perPage=25&objectType=athletes&objectId=42']);
   const before = calls.length;
   await assert.rejects(api.previewFisImport([], true, undefined, '8'), /übereinstimmen/);
   assert.equal(calls.length, before);

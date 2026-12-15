@@ -129,5 +129,53 @@ class IdentityAuditReadRoutesTest(unittest.TestCase):
                 self.assertEqual(self.audit(query), {'items': items, 'page': page,
                     'perPage': per_page, 'total': 3, 'pages': pages})
 
+    def test_object_history_keeps_indirect_legacy_and_multiple_person_matches(self):
+        import json
+        with app.app_context():
+            owner = app.config['OPERATIONAL_EVENT_ID']
+            def add(name, kind, path, *, entity_id=None, refs=None, changes=None, event=owner):
+                db.session.add(AuditEvent(created_at=datetime(2027, 3, 1), username='tester',
+                    action='update', request_id=name, entity_type=kind, entity_id=entity_id,
+                    method='PATCH', path=path, entity_refs_json=event_audit_refs(refs or {}, event),
+                    changes_json=json.dumps(changes) if changes is not None else None))
+
+            for index in range(55):
+                add(f'unrelated-{index}', 'hotels', '/api/hotels/7', entity_id='7')
+            add('direct', 'athletes', '/api/athletes/42', entity_id='42')
+            add('second-person', 'assignments', '/api/assignments/7', refs={'personId': 7, 'personId2': '42'})
+            add('third-person', 'assignments', '/api/assignments/7', refs={'personId3': 42})
+            add('fourth-person', 'assignments', '/api/assignments/7', refs={'personId4': '42'})
+            add('import', 'import', '/api/import/sessions/9/approvals/8',
+                refs={'decisionId': '8'}, changes={'athleteIds': [42, '43']})
+            add('old-assignment', 'assignments', '/api/assignments/occupants/42?detail=yes', entity_id='9')
+            add('old-person', 'athletes', '/api/athletes/42')
+            add('substring', 'assignments', '/api/assignments/142', changes={'athleteIds': '42'})
+            add('direct-other', 'athletes', '/api/athletes/42', entity_id='7')
+            add('foreign', 'athletes', '/api/athletes/42', entity_id='42', event=owner + 1)
+            db.session.commit()
+
+        filters = {'objectType': 'athletes', 'objectId': '42'}
+        first = self.audit({**filters, 'perPage': 4})
+        second = self.audit({**filters, 'perPage': 4, 'page': 2})
+        self.assertEqual(first['total'], 7)
+        expected = ['old-person', 'old-assignment', 'import', 'fourth-person',
+                    'third-person', 'second-person', 'direct']
+        self.assertEqual([row['requestId'] for row in first['items'] + second['items']], expected)
+        self.assertEqual(self.audit({'objectType': 'import', 'objectId': '8'})['items'][0]['requestId'], 'import')
+        latest = self.audit({**filters, 'perPage': 1, 'latestOnly': 'true'})
+        self.assertEqual(latest['items'], first['items'][:1])
+        self.assertEqual(latest['pages'], 1)
+        # Reconstruct the old full-history fetch from the same HTTP route.
+        full = [self.client.get('/api/audit-events', query_string={'page': page},
+                               headers=self.headers).data for page in (1, 2)]
+        compact = self.client.get('/api/audit-events',
+            query_string={**filters, 'perPage': 1, 'latestOnly': 'true'}, headers=self.headers).data
+        self.assertLess(len(compact), sum(map(len, full)))
+        print('Audit fixture old/new requests and HTTP body bytes:', len(full), 1,
+              sum(map(len, full)), len(compact))
+        denied = self.client.get('/api/audit-events', query_string=filters, headers={
+            **self.headers, 'X-Authenticated-Groups': 'incoming-viewer'})
+        self.assertEqual(denied.status_code, 403)
+
     def test_audit_empty_result(self):
         self.assertEqual(self.audit(), {'items': [], 'page': 1, 'perPage': 50, 'total': 0, 'pages': 0})

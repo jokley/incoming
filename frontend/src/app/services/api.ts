@@ -176,8 +176,15 @@ class ApiService {
     return this.request<AuthenticatedUser>('/auth/me');
   }
 
-  async getAuditEvents(page = 1): Promise<{ items: AuditEvent[]; total: number; pages: number }> {
-    return this.request(`/audit-events?page=${page}`);
+  async getAuditEvents(page = 1, options?: { perPage?: number; objectType?: string; objectId?: string; latestOnly?: boolean; signal?: AbortSignal }): Promise<{ items: AuditEvent[]; total: number; pages: number }> {
+    const params = new URLSearchParams({ page: String(page) });
+    if (options?.perPage) params.set('perPage', String(options.perPage));
+    if (options?.objectType && options.objectId) {
+      params.set('objectType', options.objectType);
+      params.set('objectId', options.objectId);
+    }
+    if (options?.latestOnly) params.set('latestOnly', 'true');
+    return this.request(`/audit-events?${params}`, { signal: options?.signal });
   }
 
   async previewCleanup(scope: string = 'activities', nation?: string): Promise<CleanupPreview> {
