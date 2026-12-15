@@ -2727,6 +2727,9 @@ def _current_session_payload(session, include_preview=False, *, read_context=Non
                     if key:
                         rooms_by_key.setdefault(key, []).append(room)
             for person in preview.get('people', []):
+                for field in ('arrivalDate', 'departureDate'):
+                    if isinstance(person.get(field), date):
+                        person[field] = person[field].isoformat()
                 requests = accommodation_requests_from_preview(person, preview, session.current_version, source_cache,
                     people_by_row=people_by_row, related_rooms=rooms_by_key.get(person['matchKey'], []))
                 person['reportedAccommodationRequests'] = requests
