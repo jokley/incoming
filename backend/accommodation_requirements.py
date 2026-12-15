@@ -325,7 +325,7 @@ def accommodation_room_requests(people, rooms):
     return [room for room in rooms if required & {room.get('person1Key'), room.get('person2Key')}]
 
 
-OPERATIVE_FIELDS = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date', 'roomType': 'room_type'}
+OPERATIVE_FIELDS = {'arrivalDate': 'arrival_date', 'departureDate': 'departure_date', 'roomType': 'room_type', 'sharedWithName': 'shared_with_name'}
 OPERATIVE_AUDIT_CATEGORY = 'Operative Unterkunft'
 OPERATIVE_ROOM_TYPES = {
     'single': 'Single', 'ez': 'Single', 'ez / du': 'Single',
@@ -337,6 +337,8 @@ OPERATIVE_ROOM_TYPES = {
 
 def operative_value(field, value):
     from datetime import date
+    if field == 'sharedWithName':
+        return ' '.join(value.split()) if isinstance(value, str) and len(value) <= 200 else None
     if field == 'roomType':
         return OPERATIVE_ROOM_TYPES.get(' '.join(value.casefold().split())) if isinstance(value, str) else None
     if isinstance(value, date):
@@ -356,8 +358,14 @@ def operative_source_values(person):
 def operative_source_evidence(person, rooms):
     fields = {'arrivalDate': 'checkInDate', 'departureDate': 'checkOutDate', 'roomType': 'roomType'}
     entry = person.get('operativeAccommodationSource') or operative_source_values(person)
-    return {field: sorted({str(value) for value in [entry[field], *(room.get(room_field) for room in rooms)]
-                           if value is not None}) for field, room_field in fields.items()}
+    evidence = {field: sorted({str(value) for value in [entry[field], *(room.get(room_field) for room in rooms)]
+                               if value is not None}) for field, room_field in fields.items()}
+    key = person['matchKey']
+    partners = [entry.get('sharedWithName'), *person.get('sourcePartnerWishes', [])]
+    partners.extend((room.get('person2Name') or room.get('sharedWithRawName'))
+                    if room.get('person1Key') == key else room.get('person1Name') for room in rooms)
+    evidence['sharedWithName'] = sorted({str(name) for name in partners if name})
+    return evidence
 
 
 def record_operative_accommodation(athlete, changes, username, *, revision=None, reason=''):
@@ -408,6 +416,12 @@ def apply_operative_accommodation(preview, people, rooms, context):
         source = person.setdefault('operativeAccommodationSource', operative_source_values(person))
         related = by_person.get(key, [])
         evidence = operative_source_evidence(person, related)
+        partner = decisions.get('sharedWithName')
+        if partner and partner.get('sourceEvidence') != evidence['sharedWithName']:
+            # A source submission is reviewed again in the composed draft, but
+            # staging it must preserve the already imported manual wish.
+            if preview.get('submissionSources') or 'sharedWithName' in staged:
+                decisions.pop('sharedWithName')
         values = {}
         deviations = {}
         for field, decision in decisions.items():
@@ -425,12 +439,26 @@ def apply_operative_accommodation(preview, people, rooms, context):
         person['operativeAccommodationFields'] = sorted(values)
         person.setdefault('_operativeAccommodationOriginal', {}).update({field: person.get(field) for field in values})
         person.update(values)
+        if 'sharedWithName' in values:
+            person['operativePartnerReviewOpen'] = not values['sharedWithName']
+            # The correction is a wish only. Keep the original FIS room evidence.
+            if existing and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+                             or existing.fis_room_assignments_as_person2):
+                person['sharedWithName'] = existing.shared_with_name
+            else:
+                person['sharedWithName'] = values['sharedWithName'] or None
+            for room in related:
+                adjusted[id(room)] = {**room, 'sourceOnlyPartner': True}
+            if values.keys() == {'sharedWithName'}:
+                continue
         if person['accommodationRequirement'] in NO_BOOKABLE_DEMAND:
             continue
         paired = (any(r.get('person2Key') or r.get('sharedWithRawName') for r in related)
                   or bool(person.get('sharedWithName'))
                   or bool(staged.get('roomType') and existing and existing.shared_with_name))
-        if paired:
+        filling_missing_dates = bool(values) and all(
+            field in {'arrivalDate', 'departureDate'} and not source.get(field) for field in values)
+        if paired and 'sharedWithName' not in values and not filling_missing_dates:
             # Keep the original pairing intact. Never create a solo projection
             # by editing one member of a shared accommodation request.
             if staged or deviations:
@@ -445,6 +473,10 @@ def apply_operative_accommodation(preview, people, rooms, context):
                 'message': 'Bitte eine gültige Anreise und eine spätere Abreise eingeben.',
                 'details': {'personKey': key, 'field': 'arrivalDate' if not start else 'departureDate'}})
             continue
+        if paired and filling_missing_dates:
+            # One person's missing dates can be filled without changing the
+            # Room List's shared request or the other person's dates.
+            continue
         if 'roomType' in values and len(related) > 1:
             issues.append({'code': 'OPERATIVE_ACCOMMODATION_PARTNER',
                 'message': 'Für diese Person sind mehrere Zimmerwünsche gemeldet. Bitte zuerst den Aufenthalt klären.',
@@ -454,7 +486,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
             person['operativeStayReviewed'] = True
         if len(related) == 1:
             room = related[0]
-            operative_room = dict(room)
+            operative_room = dict(adjusted.get(id(room), room))
             if 'arrivalDate' in values:
                 operative_room['checkInDate'] = start
             if 'departureDate' in values:

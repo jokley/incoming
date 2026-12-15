@@ -2860,8 +2860,9 @@ def stage_accommodation_requirement(session_id, person_key):
             return jsonify(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'), 409
         if not data.get('versionId') or not data.get('planDigest'):
             return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
-        if existing and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
-                         or existing.fis_room_assignments_as_person2):
+        if existing and (set(operative) != {'sharedWithName'} or operative['sharedWithName'] != '') and (
+                existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+                or existing.fis_room_assignments_as_person2):
             return jsonify(message='Für diese Person bestehen Unterkunftszuweisungen.',
                            field=next(iter(operative))), 409
         if existing and existing.operative_stay_segments:
@@ -2880,9 +2881,10 @@ def stage_accommodation_requirement(session_id, person_key):
         for key, raw_value in operative.items():
             value = operative_value(key, raw_value)
             if value is None:
-                return jsonify(message='Bitte einen gültigen Zimmertyp auswählen.' if key == 'roomType'
-                               else 'Bitte ein gültiges Datum eingeben.', field=key), 400
-            if value != operative_value(key, old[key]):
+                message = {'roomType': 'Bitte einen gültigen Zimmertyp auswählen.',
+                           'sharedWithName': 'Bitte einen Zimmerpartnerwunsch mit höchstens 200 Zeichen angeben.'}
+                return jsonify(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key), 400
+            if key == 'sharedWithName' or value != operative_value(key, old[key]):
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))

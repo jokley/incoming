@@ -2053,6 +2053,7 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
             person.update(person.pop('_staySectionOriginal'))
         person.pop('operativeStaySegments', None)
         person.pop('operativeStayReviewed', None)
+        person.pop('operativePartnerReviewOpen', None)
         person['fisCode'] = canonical_fis_code(person.get('fisCode')) or None
     people, rooms = preview.get('people', []), preview.get('rooms', [])
     validate_people_identities(people, read_context.athlete_maps)
@@ -2165,6 +2166,10 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         for issue in shared_issues:
             if section_resolves(issue, section_reviews):
                 continue
+            if issue.get('details', {}).get('conflictKind') == 'PARTNER_WISH' and any(
+                    person['matchKey'] == issue['details']['personKey']
+                    and 'sharedWithName' in person.get('operativeAccommodationFields', ()) for person in people):
+                continue
             key = (issue.get('details') or {}).get('personKey')
             if key in shared_keys:
                 continue
@@ -2172,7 +2177,13 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
             if command.get('sharedRequirementDecision') and is_shared_requirement_conflict(issue):
                 continue
             preview['errors'].append(issue)
-    preview['warnings'] = [w for w in preview.get('warnings', []) if w.get('code') != 'ACCOMMODATION_DEFERRED']
+    preview['warnings'] = [w for w in preview.get('warnings', [])
+                           if w.get('code') not in {'ACCOMMODATION_DEFERRED', 'ROOM_PARTNER_REVIEW_OPEN'}]
+    preview['warnings'].extend(
+        {'code': 'ROOM_PARTNER_REVIEW_OPEN', 'message': 'Abweichenden Zimmerpartnerwunsch später klären.',
+         'details': {'personKey': person['matchKey']}}
+        for person in people if person.get('operativePartnerReviewOpen'))
+
     open_keys = {p['matchKey'] for p in people if p['accommodationRequirement'] == 'UNRESOLVED'}
     shared_open_keys = set()
     for warning in preview['warnings']:
@@ -2265,6 +2276,8 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
             athlete.room_type = person.get('roomType')
         if not person.get('sourceOnlyPartner') and (not preserve_missing_roomlist or person.get('sharedWithName')):
             athlete.shared_with_name = person.get('sharedWithName')
+    if not segmented and 'sharedWithName' in person.get('operativeAccommodationFields', ()):
+        athlete.shared_with_name = person.get('sharedWithName')
     if not segmented and person.get('operativeStaySegments'):
         athlete.operative_stay_segments = person['operativeStaySegments']
     athlete.late_checkout = person.get('lateCheckout', False)
