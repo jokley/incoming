@@ -15,7 +15,7 @@ import { AccommodationRateProvenance } from './AthleteTariffSelection';
 import { QuotaOverviewDialog, AthleteQuotaPreviewStatus } from './QuotaOverviewDialog';
 import {stayWindowRowText,stayWindowNights} from '../services/stayWindow';
 import { ImportChangePlan } from './ImportChangePlan';
-import { canConfirmReview, importReviewRequest } from '../services/importReview';
+import { importReviewRequest } from '../services/importReview';
 import { FisDeviationBadge } from './AccommodationRequirementField';
 import { requirementLabel } from '../services/accommodationRequirement';
 import type { SingleRoomQuotaExemptReason } from '../types';
@@ -25,7 +25,7 @@ import { Tooltip, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { AlertTriangle, CheckCircle, Crown, FileCheck2, FileText, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
 
 import { api } from '../services/api';
-import { canonicalSessionState, currentPreviewDetail } from '../services/importPreview';
+import { currentPreviewDetail } from '../services/importPreview';
 import { archiveImportSessionChecked, importConfirmationMessage, importErrorMessage } from '../services/importConfirmation';
 import { competitionDisplayName, competitionSearchText, competitionSummary, competitionMembershipList, previewEventGroupLabel, sportAreaLabel, sportAreaValue } from '../services/competitionPresentation';
 import type { FisImportIssue, FisImportPreview, ImportChange } from '../types';
@@ -126,8 +126,7 @@ export function DataImport() {
   useEffect(()=>{setQuestion(null);},[selected?.id,selected?.currentVersionId]);
   const openQuestion=(action:'OPEN'|'REPLY'|'RESOLVE',item?:NationClarification)=>setQuestion({action,item});
   const [savingTask, setSavingTask] = useState(false);
-  const [destructiveConfirmed,setDestructiveConfirmed]=useState(false);
-  useEffect(()=>{setDestructiveConfirmed(false);},[preview?.changePlan?.digest]);
+  const [takeover, setTakeover] = useState<(Awaited<ReturnType<typeof api.getImportTakeover>> & {sessionId: string}) | null>(null);
   const { eventId } = useActiveEvent();
   useActiveEventBlocker(Boolean(selected || preview || files.length || loading || confirming || savingTask), 'Bitte den laufenden Import-Review zuerst abschließen oder verlassen.');
 
@@ -266,8 +265,63 @@ export function DataImport() {
   };
   const abortSession = async () => { if (!selected) return; setConfirming(true); setError(null); try { const restored=await api.cancelImportSession(selected.id,selected.currentVersionId); const keep=restored.status!=='CANCELLED'||Boolean(restored.submissions?.length);setSelected(keep?restored:null); setPreview(null);
       if(keep)setPreview(restored.preview??null);updateQueue(restored); setFiles([]); setSuccess('Aktuelle Prüfversion abgebrochen. Frühere Imports, Personen und Genehmigungen bleiben erhalten.'); } catch(e) { setError(e instanceof Error ? e.message : 'Importsession konnte nicht abgebrochen werden'); } finally { setConfirming(false); } };
-  const approve = async (acceptOpenDecisions = false) => { if (!selected || !canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)) return; setConfirming(true); setError(null); try { const updated = canonicalSessionState(await api.approveImportSession(selected.id, {...importReviewRequest(preview?.changePlan,destructiveConfirmed,preview?.planStale), acceptOpenDecisions})); setSelected(updated.selected); setPreview(updated.preview); if (updated.selected) updateQueue(updated.selected); } catch(e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Freigabe fehlgeschlagen'); } finally { setConfirming(false); } };
-  const confirm = async () => { if (!selected || selected.status !== 'APPROVED') return; setConfirming(true); setError(null); setSuccess(null); try { const result = await api.importSession(selected.id,selected.currentVersionId); setSuccess(importConfirmationMessage(result)); const updated = await api.getImportSession(selected.id, 'workspace'); setSelected(updated); setPreview(updated.preview ?? null); updateQueue(updated);  } catch (e) { if(e && typeof e==='object' && 'error' in e && ['STALE_PREVIEW','QUOTA_RULES_CHANGED'].includes(String(e.error)))setPreview(p=>p?{...p,planStale:true}:p); reportImportError(e,'Import fehlgeschlagen'); } finally { setConfirming(false); } };
+  const openTakeover = async () => {
+    if (!selected || confirming) return;
+    setConfirming(true);
+    setError(null);
+    try {
+      const prepared = await api.getImportTakeover(selected.id);
+      if (prepared.versionId !== selected.currentVersionId || prepared.reviewedDigest !== preview?.changePlan?.digest) {
+        setPreview(current => current ? {...current, planStale: true} : current);
+        throw new Error('Der Prüfstand wurde geändert. Bitte erneut prüfen.');
+      }
+      setTakeover({...prepared, sessionId: selected.id});
+    } catch (error) {
+      reportImportError(error, 'Übernahme konnte nicht vorbereitet werden');
+    } finally {
+      setConfirming(false);
+    }
+  };
+
+  const confirmTakeover = async () => {
+    if (!takeover || selected?.id !== takeover.sessionId || confirming) return;
+    setConfirming(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const approved = await api.approveImportSession(takeover.sessionId, {
+        ...importReviewRequest(takeover.plan, takeover.plan.requiresDestructiveConfirmation),
+        planDigest: takeover.reviewedDigest, takeoverDigest: takeover.plan.digest,
+        expectedVersionId: takeover.versionId, acceptOpenDecisions: true,
+      });
+      setSelected(approved);
+      setPreview(approved.preview ?? null);
+      updateQueue(approved);
+      const result = await api.importSession(takeover.sessionId, takeover.versionId, takeover.plan.digest);
+      setTakeover(null);
+      setSuccess(importConfirmationMessage(result));
+      const imported = {...approved, status: 'IMPORTED' as const};
+      setSelected(imported);
+      updateQueue(imported);
+      try {
+        const updated = await api.getImportSession(takeover.sessionId, 'workspace');
+        setSelected(updated);
+        setPreview(updated.preview ?? null);
+        updateQueue(updated);
+      } catch {
+        setError('Der Import ist abgeschlossen. Die aktualisierte Ansicht konnte nicht geladen werden.');
+      }
+    } catch (error) {
+      setTakeover(null);
+      if (error && typeof error === 'object' && 'error' in error
+          && ['STALE_PREVIEW', 'QUOTA_RULES_CHANGED'].includes(String(error.error))) {
+        setPreview(current => current ? {...current, planStale: true} : current);
+      }
+      reportImportError(error, 'Import fehlgeschlagen');
+    } finally {
+      setConfirming(false);
+    }
+  };
   const recheck = async (person?: FisImportPreviewPersonWithKey) => {
     if(!selected)return;
     setConfirming(true);setError(null);
@@ -605,14 +659,14 @@ export function DataImport() {
                   {row.family} · Zeile {row.row}{row.previousRow != null ? ` / ${row.previousRow}` : ''} · {row.reason}
                 </p>)}
               </details>}
-              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2 max-w-lg"><UploadCard files={files} onChange={handleFiles}/></div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onApprove={acceptOpen => void approve(acceptOpen)} onImport={confirm} onOpenQuestions={()=>showQuestion()} reviewConfirmed={canConfirmReview(preview?.changePlan,destructiveConfirmed,preview?.planStale)}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
+              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2 max-w-lg"><UploadCard files={files} onChange={handleFiles}/></div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onImport={() => void openTakeover()} onOpenQuestions={()=>showQuestion()}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
                 <OpsButton onClick={abortSession} disabled={!importAllowed||confirming||loading} className="border-transparent bg-transparent px-2 text-[var(--ops-text-muted)] shadow-none hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface)]"><XCircle className="mr-2 inline h-4 w-4"/>Aktuelle Prüfung abbrechen</OpsButton>
               </div></details>} />
               {preview?.cancelledPeople?.length? <details className="rounded-xl border border-[var(--ops-border)] p-3 text-sm"><summary>{preview.cancelledPeople.length} stornierte Meldung(en) · im betroffenen Sportbereich inaktiv</summary><p className="mt-2 text-xs">Bestehende Personen und Competition-Zuordnungen werden ausschließlich über den geprüften Änderungsplan entfernt. Andere Sportbereiche bleiben geschützt.</p><ul className="mt-2 space-y-1">{preview.cancelledPeople.map((p,index)=><li key={index}>{p.firstname} {p.lastname} · {p.sourceFamily?sportAreaLabel(p.sourceFamily):'Nationsmeldung'} · Present = CANCELLED · Entry-Zeile {p.rowNumber}</li>)}</ul></details>:null}
-              <details key={preview?.changePlan?.digest ?? 'no-plan'} open={Boolean(preview?.planStale||preview?.changePlan?.requiresDestructiveConfirmation)}
+              <details key={preview?.changePlan?.digest ?? 'no-plan'} open={Boolean(preview?.planStale)}
                 className="border-t border-[var(--ops-divider)] pt-2">
                 <summary className="cursor-pointer text-sm font-semibold">Änderungsplan ansehen</summary>
-              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} editable={selected.status!=='IMPORTED' && selected.status!=='APPROVED'} destructiveConfirmed={destructiveConfirmed} onDestructive={setDestructiveConfirmed} busy={confirming || loading}/>
+              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} busy={confirming || loading}/>
               </details>
 
               {workspace==='Import' && previewPanel}
@@ -687,6 +741,17 @@ export function DataImport() {
         ? () => recheck(activePerson) : undefined}
       onSave={(correction,reason,advance)=>savePersonCorrection(activePerson.matchKey,correction,reason,advance)}
       onClose={()=>setPersonKey(null)} />}
+    {takeover && selected?.id === takeover.sessionId && <EnterpriseDialog open title="Import bestätigen" size="medium"
+      busy={confirming} onClose={() => setTakeover(null)} actions={<>
+        <OpsButton disabled={confirming} onClick={() => setTakeover(null)}>Abbrechen</OpsButton>
+        <OpsButton disabled={confirming} onClick={() => void confirmTakeover()}>Übernahme bestätigen</OpsButton>
+      </>}>
+      <ImportTakeoverSummary plan={takeover.plan}
+        hasOpenDecisions={selected.approvals.some(item => item.decision !== 'APPROVED')
+          || Boolean(selected.nationClarifications?.items.some(item => item.state === 'OPEN'))
+          || Boolean(preview?.people.some(person => person.accommodationRequirement === 'UNRESOLVED'))
+          || Boolean(preview?.warnings.some(issue => issue.code === 'ROOM_PARTNER_NOT_FOUND'))} />
+    </EnterpriseDialog>}
     {closingSession&&<EnterpriseDialog open title="Importsession schließen?" size="medium" onClose={()=>{if(!confirming)setClosingSession(null);}} actions={<><OpsButton disabled={confirming} onClick={()=>setClosingSession(null)}>Abbrechen</OpsButton><OpsButton disabled={confirming} onClick={()=>void closeSession()}>Importsession schließen</OpsButton></>}>
       <p className="text-sm">Der aktuelle Importworkflow und alle offenen Prüfungen dieser Nation werden beendet. Die Nationsmeldung verschwindet aus der aktiven Importwarteschlange. Bereits importierte Personen, Zimmer und Genehmigungen bleiben unverändert.</p>
       <p className="mt-3 font-bold">{closingSession.nation}</p>{closeError&&<p role="alert" className="mt-3 text-[var(--ops-error)]">{closeError}</p>}
@@ -751,40 +816,53 @@ function Workflow({session,upload,action,actionStep,secondaryAction}:{session:Im
 
 function primaryActionStep(session:ImportSession, files:File[], preview:FisImportPreview|null):WorkflowStep['id'] {
   if(files.length||(session.submissions?.length??0)>1&&nationReviewSelection({...session,preview:preview??undefined})||!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan||preview.errors.length)return 'validation';
-  if(session.approvals.some(approval=>approval.decision==='PENDING')) return 'decision';
-  if(['APPROVED','IMPORTED'].includes(session.status)) return 'import';
-  if(session.nationClarifications?.items.some(item=>item.required&&item.state==='OPEN'&&item.relevant!==false)) return 'decision';
-  if(['DRAFT','WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status)) return 'validation';
-  return 'approval';
+  return 'import';
 }
 
-export function SessionPrimaryAction({canWrite=true,session,preview,files,loading,confirming,onPreview,onRecheck,onOpenTask,onApprove,onImport,onOpenQuestions,reviewConfirmed}:{canWrite?:boolean;reviewConfirmed:boolean;session:ImportSession;preview:FisImportPreview|null;files:File[];loading:boolean;confirming:boolean;onPreview:()=>void;onRecheck:()=>void;onOpenTask:(task:OperationsTask)=>void;onApprove:(acceptOpen?:boolean)=>void;onImport:()=>void;onOpenQuestions?:()=>void}) {
-  const pending=session.approvals.map(approval=>buildOperationsTask(session,approval)).filter(task=>task.approval.decision==='PENDING');
-  const needsFiles=['DRAFT','WAITING_FOR_NATION','NATION_CLARIFICATION','RECHECK_REQUIRED'].includes(session.status);
-  const canApprove=!session.nationClarifications?.items.some(i=>i.required&&i.state==='OPEN'&&i.relevant!==false)&&Boolean(preview?.isValid)&&session.approvals.every(a=>a.decision==='APPROVED')&&['PROFESSIONALLY_REVIEWED','READY_FOR_IMPORT','WAITING_FOR_NATION','NATION_CLARIFICATION','NEW_LIST_RECEIVED','EXCEPTION_APPROVED'].includes(session.status);
-  if(files.length) return <OpsButton onClick={onPreview} disabled={!canWrite||files.length<2||loading||confirming}>Dateien prüfen</OpsButton>;
-  const multipleSources=(session.submissions?.length??0)>1;
-  const hasSharedHousingConflict=preview?.errors.some(issue=>issue.code==='IMPORT_SHARED_ACCOMMODATION_CONFLICT');
-  const needsJointReview=multipleSources&&
-    (hasSharedHousingConflict||Boolean(nationReviewSelection({...session,preview:preview??undefined})));
-  if(session.status==='IMPORTED'&&!hasOpenSubmissions(session)&&!pending.length&&!preview?.planStale&&!preview?.quotaRulesChanged) return null;
-  if(needsJointReview)return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Gemeinsame Prüfung fortsetzen</OpsButton>;
-  if(!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan) return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Prüfung fortsetzen</OpsButton>;
-  if(preview.errors.length) return <OpsButton disabled={!canWrite||loading||confirming} onClick={()=>document.getElementById('fis-files-input')?.click()}>Dateien aktualisieren</OpsButton>;
-  if(session.status==='APPROVED') return <OpsButton onClick={onImport} disabled={!canWrite||loading||confirming || preview?.planStale} className="border-[var(--ops-tone-success-border)] bg-[var(--ops-tone-success-surface)]"><CheckCircle className="mr-2 inline h-4 w-4"/>Sichere Personen importieren</OpsButton>;
-  if(session.status==='IMPORTED') return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming}>Erneut prüfen</OpsButton>;
-  const openQuestion = session.nationClarifications?.items.some(i => i.required && i.state === 'OPEN' && i.relevant !== false);
-  if (pending.length || openQuestion) return <div className="flex flex-wrap gap-2">
-    {pending.length > 0 && <OpsButton disabled={!canWrite || loading || confirming}
-      onClick={() => onOpenTask(pending[0])}>Entscheidungen bearbeiten</OpsButton>}
-    {openQuestion && <OpsButton disabled={!canWrite || loading || confirming}
-      onClick={onOpenQuestions ?? (() => document.getElementById('nation-clarifications')?.scrollIntoView({ block: 'center' }))}>Rückfrage klären</OpsButton>}
-    <OpsButton disabled={!canWrite || loading || confirming || !reviewConfirmed}
-      onClick={() => onApprove(true)}>Mit offenen Entscheidungen freigeben</OpsButton>
-  </div>;
-  if(needsFiles) return <OpsButton onClick={onRecheck} disabled={!canWrite||loading||confirming||Boolean(preview.errors.length)}>Prüfung fortsetzen</OpsButton>;
-  return <OpsButton onClick={() => onApprove()} disabled={!canWrite||loading||confirming||!canApprove || !reviewConfirmed}>Freigeben</OpsButton>;
+function importPersonCount(plan: NonNullable<FisImportPreview['changePlan']>) {
+  return plan.people.create.length + plan.people.update.length;
+}
 
+export function ImportTakeoverSummary({plan, hasOpenDecisions}: {
+  plan: NonNullable<FisImportPreview['changePlan']>; hasOpenDecisions: boolean;
+}) {
+  return <div className="space-y-2 text-sm">
+    <p>{plan.nation} · {plan.people.create.length} neu · {plan.people.update.length} aktualisiert · {plan.people.unchanged.length} unverändert</p>
+    {plan.people.remove.length > 0 && <p>{plan.people.remove.length} Personen werden entfernt.</p>}
+    {plan.memberships.remove.length > 0 && <><p><strong>{plan.memberships.remove.length} Competition-Zuordnungen werden entfernt.</strong></p>
+      <details open={plan.memberships.remove.length <= 10}><summary>Betroffene Competition-Zuordnungen</summary><ul>
+        {plan.memberships.remove.map((item, index) => <li key={index}>{item.name ?? item.personKey ?? item.personId} · {item.competitionName ?? `Competition ${item.competitionId}`}</li>)}
+      </ul></details></>}
+    {plan.operations.bookingIds.length > 0 && <p>{plan.operations.bookingIds.length} betroffene Buchungen.</p>}
+    {plan.people.withheld?.length ? <><p><strong>{plan.people.withheld.length} Datensätze werden zurückgestellt.</strong></p>
+      <ul>{plan.people.withheld.map((item, index) => <li key={index}>{item.name ?? [item.person?.firstname, item.person?.lastname].filter(Boolean).join(' ')} · {item.reason}</li>)}</ul></> : null}
+    {hasOpenDecisions && <p>Offene Entscheidungen bleiben zur Bearbeitung sichtbar.</p>}
+  </div>;
+}
+
+export function SessionPrimaryAction({canWrite=true,session,preview,files,loading,confirming,onPreview,onRecheck,onOpenTask,onImport,onOpenQuestions}:{
+  canWrite?:boolean;session:ImportSession;preview:FisImportPreview|null;files:File[];loading:boolean;confirming:boolean;onPreview:()=>void;onRecheck:()=>void;onOpenTask:(task:OperationsTask)=>void;onImport:()=>void;onOpenQuestions?:()=>void;
+}) {
+  const pending = session.approvals.find(approval => approval.decision === 'PENDING');
+  const disabled = !canWrite || loading || confirming;
+  if (files.length) return <OpsButton onClick={onPreview} disabled={disabled || files.length < 2}>Dateien prüfen</OpsButton>;
+  const needsJointReview = (session.submissions?.length ?? 0) > 1 && (
+    preview?.errors.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT')
+    || nationReviewSelection({...session, preview:preview ?? undefined}));
+  if (session.status === 'IMPORTED' && !hasOpenSubmissions(session) && !pending && !preview?.planStale && !preview?.quotaRulesChanged) return null;
+  if (needsJointReview) return <OpsButton onClick={onRecheck} disabled={disabled}>Gemeinsame Prüfung fortsetzen</OpsButton>;
+  if (!preview?.changePlan || preview.planStale || preview.quotaRulesChanged) return <OpsButton onClick={onRecheck} disabled={disabled}>Prüfung fortsetzen</OpsButton>;
+  if (session.status === 'IMPORTED') return <OpsButton onClick={onRecheck} disabled={disabled}>Erneut prüfen</OpsButton>;
+  const openQuestion = session.nationClarifications?.items.some(i => i.required && i.state === 'OPEN' && i.relevant !== false);
+  return <div className="flex flex-wrap items-center gap-2">
+    <OpsButton className="border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)]" onClick={onImport} disabled={disabled || preview.errors.length > 0}>
+      Importieren ({importPersonCount(preview.changePlan)} Personen)
+    </OpsButton>
+    {preview.errors.length > 0 && <span role="status">Bitte die blockierenden Fehler im Prüfstand bearbeiten.</span>}
+    {pending && <OpsButton disabled={disabled} onClick={() => onOpenTask(buildOperationsTask(session, pending))}>Entscheidungen bearbeiten</OpsButton>}
+    {openQuestion && <OpsButton disabled={disabled} onClick={onOpenQuestions
+      ?? (() => document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'}))}>Rückfrage klären</OpsButton>}
+  </div>;
 }
 
 function CompletedDecisions({session,onOpen,grouped=false}:{grouped?:boolean;session:ImportSession;onOpen:(task:OperationsTask)=>void}) {

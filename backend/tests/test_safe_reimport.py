@@ -146,6 +146,50 @@ def test_explicit_deletion_retains_shared_booking_and_other_event(events):
     assert json.loads(evidence.description)['removedPeople'][0]['before']['accommodation_rate_category']=='SPECIAL'
 
 
+@pytest.mark.parametrize('protect_booking', [False, True])
+def test_takeover_confirms_four_competition_removals_and_keeps_protected_booking(events, protect_booking):
+    event, _ = events
+    kept = ('9300953', '9300954', '9300955', '9300956')
+    missing = '9300957'
+    initial = upload(event, kept + ((missing,) if protect_booking else ()),
+                     changed=lambda rows: [row.update(WSC_PSL_M_6177='YES') for row in rows])
+    run(initial, event)
+    if protect_booking:
+        protected = Athlete.query.filter_by(fis_code=missing).one()
+        booking_id = booking([protected]).id
+        person_id = protected.id
+    draft = upload(event, kept + ('9300958',), changed=lambda rows: rows[-1].update(Firstname='New Person'))
+    path = f"/api/import/sessions/{draft['session']['id']}"
+    client = app.test_client()
+    prepared = client.get(f'{path}?view=takeover')
+    assert prepared.status_code == 200, prepared.json
+    plan = prepared.json['plan']
+    assert len(plan['memberships']['remove']) == 4
+    assert all('Parallel Slalom' in item['competitionName'] for item in plan['memberships']['remove'])
+    assert len(plan['people']['create']) == 1
+    assert len(plan['people']['update']) == 4
+    assert plan['people']['remove'] == []
+    assert plan['operations']['bookingIds'] == []
+    assert len(plan['people'].get('withheld', [])) == int(protect_booking)
+    consent = {'planDigest': prepared.json['reviewedDigest'], 'takeoverDigest': plan['digest'],
+               'expectedVersionId': prepared.json['versionId'], 'snapshotScope': plan['snapshotScope'],
+               'acceptOpenDecisions': True}
+    assert client.post(f'{path}/approve', json=consent).json['error'] == 'IMPORT_DELETION_CONFIRMATION_REQUIRED'
+    approved = client.post(f'{path}/approve', json={**consent, 'confirmDestructiveChanges': True})
+    assert approved.status_code == 200, approved.json
+    version = {'versionId': prepared.json['versionId']}
+    assert client.post(f'{path}/import', json={**version, 'planDigest': 'wrong'}).status_code == 409
+    completed = client.post(f'{path}/import', json={**version, 'planDigest': plan['digest']})
+    assert completed.status_code == 200, completed.json
+    assert completed.json['summary']['membershipsRemoved'] == 4
+    assert completed.json['summary']['peopleWithheld'] == int(protect_booking)
+    assert completed.json['summary']['bookingsAffected'] == 0
+    assert Athlete.query.filter(Athlete.fis_code.in_(kept)).count() == 4
+    if protect_booking:
+        assert db.session.get(Athlete, person_id) is not None
+        assert RoomBookingOccupant.query.filter_by(room_booking_id=booking_id, athlete_id=person_id).count() == 1
+
+
 def test_empty_booking_only_deleted_as_reviewed(events):
     a,_=events;run(upload(a),a)
     removed=Athlete.query.filter_by(fis_code='9300954').one();b=booking([removed],True);bid=b.id

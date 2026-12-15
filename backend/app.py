@@ -2767,6 +2767,18 @@ def get_import_session(session_id):
     configured_event_id()
     session = ImportSession.query.get_or_404(session_id)
     view = request.args.get('view')
+    if view == 'takeover':
+        if session.status in {'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'}:
+            return jsonify(error='IMPORT_REVIEW_REQUIRED', message='Bitte zuerst einen aktuellen Prüfstand öffnen.'), 409
+        from imports.change_plan import build_plan
+        from imports.read_context import ImportReadContext
+        try:
+            preview, _, reviewed = require_review(session, accept_open_decisions=True)
+            plan = build_plan(preview, ImportReadContext(session.event_id), version=session.current_version,
+                              preserve_protected_removals=True)
+        except ImportValidationError as exc:
+            return jsonify(exc.to_dict()), 409
+        return jsonify(plan=plan, reviewedDigest=reviewed['digest'], versionId=str(session.current_version_id))
     if view == 'history':
         return jsonify(history=[event.to_dict() for event in session.history])
     if view == 'recheck-context':
@@ -3453,6 +3465,19 @@ def approve_import_session(session_id):
     except ImportValidationError as exc:return jsonify({**exc.to_dict(),'validationErrors':[{'code':exc.code,'message':str(exc)}]}),409
     if data.get('planDigest')!=plan['digest'] or data.get('snapshotScope',plan['snapshotScope'])!=plan['snapshotScope']:
         return jsonify(error='IMPORT_SCOPE_CONFIRMATION_REQUIRED',message='Aktuellen Ersetzungsbereich und Änderungsplan bestätigen.'),409
+    if 'takeoverDigest' in data:
+        if str(data.get('expectedVersionId')) != str(session.current_version_id):
+            return jsonify(error='STALE_PREVIEW', message='Die Importversion wurde geändert.'), 409
+        from imports.change_plan import build_plan
+        from imports.read_context import ImportReadContext
+        try:
+            plan = build_plan(stored, ImportReadContext(session.event_id), version=session.current_version,
+                              preserve_protected_removals=True)
+        except ImportValidationError as exc:
+            return jsonify(exc.to_dict()), 409
+        if data['takeoverDigest'] != plan['digest']:
+            return jsonify(error='STALE_PREVIEW', message='Der Übernahmeumfang hat sich geändert.'), 409
+        workflow['plan'] = plan
     if plan['requiresDestructiveConfirmation'] and data.get('confirmDestructiveChanges') is not True:
         return jsonify(error='IMPORT_DELETION_CONFIRMATION_REQUIRED',message='Entfernungen einschließlich Buchungsfolgen ausdrücklich bestätigen.'),409
     from arrival_planning import import_projection,prepare_import_decisions
@@ -3496,6 +3521,8 @@ def import_approved_session(session_id):
         return jsonify(error='Die Session muss vor dem Import explizit freigegeben werden.'),409
     try:
         preview,workflow,plan=require_review(session,approved=True)
+        if data.get('planDigest') is not None and data['planDigest'] != plan['digest']:
+            raise ImportValidationError('STALE_PREVIEW', 'Der bestätigte Übernahmeumfang hat sich geändert.')
         requirements = quota_requirement_errors(preview, session.current_approvals,
                                                require_approved=workflow.get('acceptOpenDecisions') is not True)
         if preview.get('errors') or requirements:

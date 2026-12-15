@@ -101,23 +101,38 @@ test('legacy reviews and deliberate full replacement retain their scope',()=>{
  assert.equal(nationReviewSelection({...sourceSession,submissions:[]}),undefined);
  assert.equal(nationReviewSelection({...sourceSession,preview:{replacementScope:{kind:'FULL_NATION'}}}),undefined);
 });
+const importPlan = {digest:'current', people:{create:[{name:'Neu'}], update:Array.from({length:135},(_, index)=>({personId:index + 1})), unchanged:[], remove:[]},
+ memberships:{remove:Array.from({length:4},(_, index)=>({personId:index + 1, competitionId:7}))}, operations:{bookingIds:[]}};
+
+test('CAN-style takeover shows four removals and no booking warning or checkbox', async () => {
+ const {ImportTakeoverSummary} = await server.ssrLoadModule('/src/app/components/DataImport.tsx');
+ const summary = renderToStaticMarkup(createElement(ImportTakeoverSummary,{plan:importPlan,hasOpenDecisions:true}));
+ assert.match(summary,/1 neu · 135 aktualisiert/);
+ assert.match(summary,/4 Competition-Zuordnungen werden entfernt/);
+ assert.doesNotMatch(summary,/Buchung|checkbox/);
+ const protectedSummary = renderToStaticMarkup(createElement(ImportTakeoverSummary,{plan:{...importPlan,
+   people:{...importPlan.people,withheld:[{personId:7,name:'Geschützt',reason:'Bestehende Buchung bleibt erhalten.'}]}},hasOpenDecisions:false}));
+ assert.match(protectedSummary,/1 Datensätze werden zurückgestellt/);
+ assert.match(protectedSummary,/Geschützt/);
+});
+
 test('exactly one next action; stale approval never offers import',()=>{
  const cases=[
   {files:[{},{}],label:'Dateien prüfen',status:'APPROVED'},
   {stale:true,label:'Prüfung fortsetzen',status:'APPROVED'},
   {missing:true,label:'Prüfung fortsetzen',status:'APPROVED'},
   {quotaChanged:true,label:'Prüfung fortsetzen',status:'APPROVED'},
-  {label:'Freigeben',status:'PROFESSIONALLY_REVIEWED'},
-  {label:'Sichere Personen importieren',status:'APPROVED'},
+  {label:'Importieren (136 Personen)',status:'PROFESSIONALLY_REVIEWED'},
+  {label:'Importieren (136 Personen)',status:'APPROVED'},
   {label:'Gemeinsame Prüfung fortsetzen',status:'IMPORTED',joint:true},
   {label:'Gemeinsame Prüfung fortsetzen',status:'APPROVED',joint:true},
   {label:'Gemeinsame Prüfung fortsetzen',status:'DRAFT',joint:true,sharedConflict:true},
   {label:null,status:'IMPORTED',completed:true},
-  {label:'Dateien aktualisieren',status:'PROFESSIONALLY_REVIEWED',invalid:true},
+  {label:'Importieren (136 Personen)',status:'PROFESSIONALLY_REVIEWED',invalid:true},
   {label:'Entscheidungen bearbeiten',status:'WAITING_FOR_NATION',pending:true},
  ];
  for(const item of cases){
-  const props={session:{...sourceSession,status:item.status,submissions:item.completed?[]:item.joint?sourceSession.submissions:[{status:'DRAFT'}],approvals:item.pending?[{decision:'PENDING',description:'EZ prüfen',type:'QUOTA_SINGLE_ROOMS_EXCEEDED',quotaDetails:{}}]:[]},preview:item.missing?null:{...preview,isValid:!(item.invalid||item.sharedConflict),errors:item.sharedConflict?[{code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT'}]:item.invalid?[{code:'ENTRY_INVALID_ARRIVAL_DATE'}]:[],submissionSources:item.sharedConflict?{Snowboard:1,Freestyle:2}:undefined,changePlan:{digest:'current'},planStale:item.stale,quotaRulesChanged:item.quotaChanged},files:item.files??[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}};
+  const props={session:{...sourceSession,status:item.status,submissions:item.completed?[]:item.joint?sourceSession.submissions:[{status:'DRAFT'}],approvals:item.pending?[{decision:'PENDING',description:'EZ prüfen',type:'QUOTA_SINGLE_ROOMS_EXCEEDED',quotaDetails:{}}]:[]},preview:item.missing?null:{...preview,isValid:!(item.invalid||item.sharedConflict),errors:item.sharedConflict?[{code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT'}]:item.invalid?[{code:'ENTRY_INVALID_ARRIVAL_DATE'}]:[],submissionSources:item.sharedConflict?{Snowboard:1,Freestyle:2}:undefined,changePlan:importPlan,planStale:item.stale,quotaRulesChanged:item.quotaChanged},files:item.files??[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}};
   const html=renderToStaticMarkup(createElement(PrimaryAction,props));
   assert.equal((html.match(/<button/g)||[]).length,item.completed?0:item.pending?2:1,item.label??'completed');if(item.label)assert.ok(html.includes(item.label),item.label);
   if(item.stale||item.missing||item.quotaChanged)assert.ok(!html.includes('Importieren'));
@@ -125,12 +140,12 @@ test('exactly one next action; stale approval never offers import',()=>{
 });
 
 test('mandatory questions guide only the relevant review; unrelated and optional questions preserve release',()=>{
- const data={...preview,isValid:true,errors:[],changePlan:{digest:'current'}};
- for(const [required,relevant,expected] of [[true,true,'Rückfrage klären'],[true,false,'Freigeben'],[false,true,'Freigeben']] as const){
+ const data={...preview,isValid:true,errors:[],changePlan:importPlan};
+ for(const [required,relevant,expected] of [[true,true,'Rückfrage klären'],[true,false,'Importieren'],[false,true,'Importieren']] as const){
   const session={...sourceSession,status:'PROFESSIONALLY_REVIEWED',approvals:[],submissions:[],nationClarifications:{subjects:[],items:[{id:'q',required,relevant,state:'OPEN'}]}};
   const output=renderToStaticMarkup(createElement(PrimaryAction,{session,preview:data,files:[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}}));
   assert.ok(output.includes(expected));assert.ok(!output.includes('disabled=""'));assert.equal((output.match(/<button/g)||[]).length,required&&relevant?2:1);
-  assert.equal(output.includes('Mit offenen Entscheidungen freigeben'),required&&relevant);
+  assert.ok(output.includes('Importieren (136 Personen)'));
  }
 });
 
@@ -163,7 +178,7 @@ test('queue groups the current draft with the last import and only shows actiona
 test('read-only users can inspect the import but cannot upload, recheck, release or confirm',()=>{
  for(const status of ['DRAFT','PROFESSIONALLY_REVIEWED','APPROVED','IMPORTED']){
   const session={...sourceSession,status,approvals:[]};
-  const html=renderToStaticMarkup(createElement(PrimaryAction,{canWrite:false,session,preview:{...preview,isValid:true,errors:[],changePlan:{digest:'current'}},files:[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}}));
+  const html=renderToStaticMarkup(createElement(PrimaryAction,{canWrite:false,session,preview:{...preview,isValid:true,errors:[],changePlan:importPlan},files:[],loading:false,confirming:false,reviewConfirmed:true,onPreview:()=>{},onRecheck:()=>{},onOpenTask:()=>{},onApprove:()=>{},onImport:()=>{}}));
   assert.match(html,/disabled=""/);
  }
 });
