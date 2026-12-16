@@ -2139,9 +2139,16 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
             all_person_bookings.setdefault(membership.athlete_id, []).append(booking)
     coverage_by_id = {str(a.id): athlete_accommodation_coverage(a, all_person_bookings.get(a.id, [])) for a in athletes}
     allowance_contexts = {(r['nationCode'], r['discipline'], r['gender']) for r in rows}
+    contexts_by_person = {}
+    people_by_context = {}
+    for person in roster:
+        contexts = quota_keys(person, allowance_contexts=allowance_contexts)
+        contexts_by_person[person['personId']] = contexts
+        for key in contexts:
+            people_by_context.setdefault(key, []).append(person)
     for row in rows:
         key = (row['nationCode'], row['discipline'], row['gender'])
-        context_people = [p for p in roster if key in quota_keys(p, allowance_contexts=allowance_contexts)]
+        context_people = people_by_context.get(key, [])
         row.update(accommodation_metrics(context_people, coverage_by_id))
         row['functionGroups'] = function_groups(context_people, booking_by_athlete)
         row['specialRateCount'] = sum(p['accommodationRateCategory'] == 'SPECIAL' for group in row['functionGroups'] for p in group['people'])
@@ -2179,7 +2186,7 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
                     continue
                 if personal_gender and normalize_gender(athlete.gender) != normalize_gender(personal_gender):
                     continue
-                contexts = quota_keys(person, allowance_contexts=allowance_contexts)
+                contexts = contexts_by_person[athlete.id]
                 allocation = allocations.get(athlete.id)
                 contextless = bool(allocation and allocation['status'] == 'PENDING' and allocation['context'] is None)
                 matches = ((not sport_family or sport_family in families) and
@@ -3745,23 +3752,24 @@ def recheck_import_session(session_id):
     session.status='PROFESSIONALLY_REVIEWED'
     read_context = read_context or ImportReadContext(session.event_id)
     preview = refresh_plan(session, preview, read_context=read_context)
-    # The existing checks already ran on this snapshot. Only a change to the
-    # approvals requires rebuilding the preview and its plan evidence.
+    # This only replaces pending tasks. Approved evidence and the booking
+    # snapshot already informed the preview, but the plan needs the new task IDs.
     reconcile_single_room_tasks(session, preview)
     if {a.id for a in review_approvals(session, preview)} != set(preview['_currentApprovalIds']):
-        preview = refresh_plan(session, preview, read_context=read_context)
+        preview = refresh_plan(session, preview, read_context=read_context, recalculate=False)
     if source_version and not session.current_approvals:
         session.status='PROFESSIONALLY_REVIEWED'
     from import_control import build_import_control, record_clarification_corrections
-    control = build_import_control(preview, read_context)
-    record_clarification_corrections(session, preview, control, current_user().username)
+    if any(entry.event_type == 'NATION_QUESTION' for entry in session.history):
+        control = build_import_control(preview, read_context)
+        record_clarification_corrections(session, preview, control, current_user().username)
 
     db.session.add(ImportSessionEvent(session_id=session.id,version_id=session.current_version_id,event_type='RECHECKED',
         title='Geparste Meldung erneut geprüft',description='Aktueller Datenstand, keine Personenänderung. Excel wird nicht erneut geparst.',username=current_user().username))
     db.session.flush()
     db.session.expire(session, ['history'])
     response = jsonify(_current_session_payload(session, include_preview=True, read_context=read_context,
-                                               share_detail_context=True))
+                                               share_detail_context=True, freshly_planned=True))
     db.session.commit()
     return response
 

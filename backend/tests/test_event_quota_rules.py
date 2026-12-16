@@ -2,6 +2,7 @@
 import json
 from copy import deepcopy
 from datetime import datetime
+from types import SimpleNamespace
 import pytest
 from test_import_event_identity import events
 from test_safe_reimport import upload,review,run
@@ -145,6 +146,34 @@ def test_boundary_counts_distinct_and_tariffs_irrelevant(m,f,status):
     row=evaluate_athlete_quota_usage(people+deepcopy(people),config)[0]
     assert row['athleteQuotaUsed']==m+f and row['athleteQuotaStatus']==status
     assert people==before
+
+
+def test_athlete_quota_groups_memberships_and_decodes_approval_once(monkeypatch):
+    import athlete_quota
+
+    rules = standard_rules()
+    person = dict(personId=1, nationCode='JPN', gender='W', function='Athlete',
+                  athleteQuotaFamilies=['Snowboard', 'Freestyle'], competitionIds=['2', '1'])
+    people = [person, deepcopy(person), {**person, 'personId': 2, 'nationCode': 'AUT'}]
+    original_rows = athlete_quota.quota_rows(people, rules, 1, revision=2)
+    evidence = next(row['evidence'] for row in original_rows
+                    if row['nationCode'] == 'JPN' and row['topLevelDiscipline'] == 'Freestyle')
+    approval = SimpleNamespace(id=5, decision='APPROVED', quota_details_json=json.dumps({
+        **evidence, 'approvedExtent': {'total': 1}}))
+    reads = []
+
+    def decode(payload):
+        reads.append(payload)
+        return json.loads(payload)
+
+    monkeypatch.setattr(athlete_quota, 'json', SimpleNamespace(loads=decode))
+    rows = athlete_quota.quota_rows(people, rules, 1, [approval], revision=2)
+
+    assert len(rows) == 4 and all(row['athleteQuotaUsed'] == 1 for row in rows)
+    assert [row['evidence'] for row in rows] == [row['evidence'] for row in original_rows]
+    assert [row['approvalIds'] for row in rows if row['approvalIds']] == [[5]]
+    assert next(row for row in rows if row['approvalIds'])['evidence'] == evidence
+    assert reads == [approval.quota_details_json]
 
 
 @pytest.mark.parametrize('extent',[{'total':-1,'M':0,'F':0},{'total':True,'M':0,'F':0},{'total':5,'M':0,'F':0},{'total':0,'M':0,'F':0},{'total':1}])

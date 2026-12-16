@@ -690,7 +690,9 @@ def test_compact_recheck_context_matches_workspace_and_rejects_stale_version(own
     assert response.status_code == 200, response.json
 
 
-def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(owner):
+def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(owner, monkeypatch):
+    import excel_import
+
     sb, fs = rows('SB'), rows('FS')
     for row in sb + fs:
         row['Room_type'] = 'Double alone'
@@ -710,8 +712,21 @@ def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(ow
     before = corrected.json['preview']
     source_ids = before['submissionSources'].values()
     sources = {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids}
-    repeated = compose({'session': corrected.json}, owner)
+    recalculate = excel_import.recalculate_fis_import_preview
+    recalculations = []
+
+    def count_recalculation(*args, **kwargs):
+        recalculations.append(True)
+        return recalculate(*args, **kwargs)
+
+    with monkeypatch.context() as measured:
+        measured.setattr(excel_import, 'recalculate_fis_import_preview', count_recalculation)
+        repeated = client.post(f'/api/import/sessions/{sid}/recheck', json={
+            'sourceVersionIds': [str(source_id) for source_id in source_ids],
+            'expectedVersionId': corrected.json['currentVersionId'],
+        })
     assert repeated.status_code == 200, repeated.json
+    assert len(recalculations) == 1
     after = repeated.json['preview']
     for field in ('accommodationRateOverrides', 'operativeAccommodationOverrides'):
         assert key in before[field] and after[field] == before[field]

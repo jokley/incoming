@@ -1,10 +1,10 @@
 import { listDisciplines, listGenderOptions, listSportAreas } from '../services/competitionPresentation';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { Check, Minus, NotebookPen } from 'lucide-react';
 import { api } from '../services/api';
-import type { Athlete, Hotel, RoomBooking } from '../types';
-import type { OfficialQuotaUsage } from '../services/fisRules';
+import { useVisibleRead } from '../services/useVisibleRead';
+import type { Hotel, RoomBooking } from '../types';
 import { ContentCard, EmptyState, ErrorState, LoadingState, PageHeader, SortableTableHead, SplitPageLayout, StatusChip, sortTableRows, type SortState } from '../design-system';
 import { createContingentRows, createHotelContactRows, summarizeHotelContactRows, createListRows, filterContingentRows, filterListRows, groupListRows, formatListDates, type ContingentFilters, type ContingentRow, type HotelContactRow, type ListFilters, type ListKind, type ListRow } from '../lists/listEngine';
 import { contingentExportColumns, defaultPersonExportKeys, exportContingentsExcel, exportExcel, exportHotelOverviewExcel, hotelExportColumns, personExportColumns } from '../lists/listExports';
@@ -106,4 +106,45 @@ function TableTitle({title,count}:{title:string;count:string}) { return <div cla
 function Empty(){return <div className="p-5"><EmptyState title="Keine Einträge" description="Passen Sie Suche oder Filter an."/></div>;}
 
 type Entity='persons'|'hotels'|'contingents';
-export function Lists(){const navigate=useNavigate();const[params,setParams]=useSearchParams();const legacyKind=params.get('kind');const initialEntity:Entity=legacyKind==='hotelContacts'?'hotels':legacyKind==='contingents'?'contingents':(params.get('entity') as Entity)||'persons';const entity:Entity=['persons','hotels','contingents'].includes(initialEntity)?initialEntity:'persons';const[data,setData]=useState<{athletes:Athlete[];bookings:RoomBooking[];hotels:Hotel[];quotaUsage:OfficialQuotaUsage[]}|null>(null);const[error,setError]=useState(false);useEffect(()=>{let generation=0;const load=()=>{const current=++generation;Promise.all([api.getAthletes(),api.getRoomAssignments(),api.getHotels(),api.getOfficialQuotaUsage()]).then(([athletes,bookings,hotels,quotaUsage])=>{if(current===generation){setData({athletes,bookings,hotels,quotaUsage});setError(false);}}).catch(()=>{if(current===generation)setError(true);});};const visible=()=>{if(document.visibilityState==='visible')load();};load();window.addEventListener('focus',load);document.addEventListener('visibilitychange',visible);return()=>{generation++;window.removeEventListener('focus',load);document.removeEventListener('visibilitychange',visible);};},[]);const rows=useMemo(()=>data?createListRows(data.athletes,data.bookings,data.hotels,data.quotaUsage):[],[data]);const grouping=params.get('group')||params.get('groupBy');const group=grouping==='nation'?'nations':grouping==='hotel'?'hotels':'none';const seeded:Partial<ListFilters>={hotel:params.getAll('hotel'),nation:params.get('nation')||'',status:params.get('status') as ListFilters['status']||'',hint:params.get('hint') as ListFilters['hint']||'',movement:params.get('movement') as ListFilters['movement']||'',period:params.get('period') as ListFilters['period']||'',assignedOnly:params.get('assignedOnly')==='true'};const change=(next:Entity)=>{setParams({entity:next});};return <SplitPageLayout density="compact"><PageHeader className="px-4 py-2 [&_h1]:text-lg [&_p]:text-[11px]" eyebrow="Operations Center" title="Übersichten" subtitle="Suchen, filtern, gruppieren und exportieren – Bearbeitung erfolgt im zuständigen Fachmodul." meta={<StatusChip tone="neutral">Read-only</StatusChip>}/><div className="flex gap-1 border-b border-[var(--ops-divider)]" role="tablist" aria-label="Entität wählen">{([['persons','Personen'],['hotels','Hotels'],['contingents','Kontingente']] as const).map(([id,label])=><button key={id} role="tab" aria-selected={entity===id} onClick={()=>change(id)} className={`border-b-2 px-4 py-2 text-xs font-bold ${entity===id?'border-[var(--ops-primary)] text-[var(--ops-primary)]':'border-transparent text-[var(--ops-text-muted)] hover:text-[var(--ops-text)]'}`}>{label}</button>)}</div>{error&&<ErrorState title="Listen konnten nicht geladen werden" description="Bitte laden Sie die Seite erneut."/>}{!data&&!error?<LoadingState label="Übersichten werden geladen…"/>:data&&<>{entity==='persons'?<PersonsList key={`persons-${params.toString()}`} rows={rows} initialGroup={group} initialFilters={seeded} navigate={navigate}/>:entity==='hotels'?<HotelsList hotels={data.hotels} bookings={data.bookings} navigate={navigate}/>:<ContingentsList hotels={data.hotels} navigate={navigate}/>}</>}</SplitPageLayout>;}
+const readListHotels = () => api.getHotels();
+const readListBookings = () => api.getRoomAssignments();
+const readListAthletes = () => api.getAthletes();
+const readListQuotas = () => api.getOfficialQuotaUsage();
+
+export function Lists() {
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const legacyKind = params.get('kind');
+  const requested = legacyKind === 'hotelContacts' ? 'hotels' : legacyKind === 'contingents' ? 'contingents' : params.get('entity');
+  const entity: Entity = requested === 'hotels' || requested === 'contingents' ? requested : 'persons';
+  const persons = entity === 'persons';
+  const hotels = useVisibleRead(readListHotels, true);
+  const bookings = useVisibleRead(readListBookings, entity !== 'contingents');
+  const athletes = useVisibleRead(readListAthletes, persons);
+  const quotas = useVisibleRead(readListQuotas, persons);
+  const error = hotels.error || bookings.error || athletes.error || quotas.error;
+  const rows = useMemo(() => persons && athletes.data && bookings.data && hotels.data && quotas.data
+    ? createListRows(athletes.data, bookings.data, hotels.data, quotas.data) : [],
+  [persons, athletes.data, bookings.data, hotels.data, quotas.data]);
+  const grouping = params.get('group') || params.get('groupBy');
+  const group = grouping === 'nation' ? 'nations' : grouping === 'hotel' ? 'hotels' : 'none';
+  const seeded: Partial<ListFilters> = {
+    hotel: params.getAll('hotel'), nation: params.get('nation') || '', status: params.get('status') as ListFilters['status'] || '',
+    hint: params.get('hint') as ListFilters['hint'] || '', movement: params.get('movement') as ListFilters['movement'] || '',
+    period: params.get('period') as ListFilters['period'] || '', assignedOnly: params.get('assignedOnly') === 'true',
+  };
+  const ready = hotels.data && (entity === 'contingents' || bookings.data && (!persons || athletes.data && quotas.data));
+  return <SplitPageLayout density="compact">
+    <PageHeader className="px-4 py-2 [&_h1]:text-lg [&_p]:text-[11px]" eyebrow="Operations Center" title="Übersichten" subtitle="Suchen, filtern, gruppieren und exportieren – Bearbeitung erfolgt im zuständigen Fachmodul." meta={<StatusChip tone="neutral">Read-only</StatusChip>}/>
+    <div className="flex gap-1 border-b border-[var(--ops-divider)]" role="tablist" aria-label="Entität wählen">
+      {([['persons','Personen'],['hotels','Hotels'],['contingents','Kontingente']] as const).map(([id,label])=><button key={id} role="tab" aria-selected={entity===id} onClick={()=>setParams({entity:id})} className={`border-b-2 px-4 py-2 text-xs font-bold ${entity===id?'border-[var(--ops-primary)] text-[var(--ops-primary)]':'border-transparent text-[var(--ops-text-muted)] hover:text-[var(--ops-text)]'}`}>{label}</button>)}
+    </div>
+    {error && <ErrorState title="Listen konnten nicht geladen werden" description="Bitte laden Sie die Seite erneut."/>}
+    {!ready && !error && <LoadingState label="Übersichten werden geladen…"/>}
+    {ready && hotels.data && (persons
+      ? <PersonsList key={`persons-${params.toString()}`} rows={rows} initialGroup={group} initialFilters={seeded} navigate={navigate}/>
+      : entity === 'hotels'
+        ? <HotelsList hotels={hotels.data} bookings={bookings.data ?? []} navigate={navigate}/>
+        : <ContingentsList hotels={hotels.data} navigate={navigate}/>)}
+  </SplitPageLayout>;
+}

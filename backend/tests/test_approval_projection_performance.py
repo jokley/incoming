@@ -84,6 +84,27 @@ def test_300_people_20_selected_exact_json_and_query_budget(population,monkeypat
     assert not any(sql.lstrip().upper().startswith(('INSERT ', 'UPDATE ', 'DELETE ')) for sql in count)
 
 
+@pytest.mark.parametrize('suffix', ['', '?includeUnallocated=true&includePeople=true'])
+def test_official_quota_response_resolves_contexts_once_per_person(population, monkeypatch, suffix):
+    import app as routes
+
+    _, _, (jpn, fin, _), _ = population
+    expected_ids = {person.id for person in jpn + fin}
+    calls = []
+    quota_keys = routes.quota_keys
+
+    def record(person, *, allowance_contexts):
+        calls.append(person['personId'])
+        return quota_keys(person, allowance_contexts=allowance_contexts)
+
+    monkeypatch.setattr(routes, 'quota_keys', record)
+    response = app.test_client().get('/api/fis/official-quotas' + suffix)
+
+    assert response.status_code == 200
+    assert len(calls) == len(expected_ids)
+    assert set(calls) == expected_ids
+
+
 def test_booking_overview_preserves_fields_needed_by_the_frontend(population):
     client = app.test_client()
     full = client.get('/api/room-bookings/grouped')
