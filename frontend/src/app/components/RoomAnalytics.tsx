@@ -410,7 +410,7 @@ export function RoomAnalytics() {
     </>}/>
     {error && <ErrorState title="Daten nicht verfügbar" description="Analytics-Daten konnten nicht geladen werden."/>}
     <SplitPaneLayout sidebar={<Navigation active={active} onSelect={select}/>}>
-      <div role="tabpanel">{loading && !error ? <div className="flex h-64 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600"/></div>
+      <div role="tabpanel">{loading ? !error && <div className="flex h-64 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600"/></div>
         : active === 'capacity' ? <CapacityView data={data}/>
           : active === 'hotels' ? <HotelsView data={data}/>
             : <NationsView data={data} source={nationSource} setSource={setNationSource}/>}</div>

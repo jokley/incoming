@@ -31,6 +31,7 @@ test('lists and analytics request only visible data and respect event switches',
     id, name: 'Test ' + id, active: true, year: 2027, canRead: true, canWrite: true, planningPeriods: [],
   }));
   let hotelRevision = 1;
+  let failRoster = false;
   await page.route('**/api/**', async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.slice(4);
@@ -42,7 +43,7 @@ test('lists and analytics request only visible data and respect event switches',
       '/active-event-context': { events, selectedEventId: '1', switchingAllowed: true },
       '/hotels': [{ id: 'h', name: `Hotel ${event} v${hotelRevision}`, roomInventories: [] }],
     };
-    await route.fulfill({ json: data[path] ?? [] });
+    await route.fulfill({ status: failRoster && path === '/athletes' ? 503 : 200, json: data[path] ?? [] });
   });
   const paths = () => reads.splice(0).map(read => read.path).sort();
 
@@ -82,4 +83,9 @@ test('lists and analytics request only visible data and respect event switches',
   await page.evaluate(() => Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }));
   await page.clock.fastForward(31_000);
   assert.deepEqual(paths(), []);
+
+  failRoster = true;
+  await page.goto(origin + '/analytics');
+  await page.getByText('Analytics-Daten konnten nicht geladen werden.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Kontingentverlauf', { exact: true }).count(), 0);
 });
