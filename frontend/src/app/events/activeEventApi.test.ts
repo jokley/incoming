@@ -23,6 +23,7 @@ test('actual API facade applies context to JSON, multipart, globals and download
     () => api.getOfficialQuotaOverview({nationCode:'AUT',discipline:'Ski Cross',gender:'M'}),
     () => api.getAuditEvents(), () => api.previewFisImport([], true, undefined, '7')]) await call();
   assert.ok(calls.slice(2).every(c => new Headers(c.init?.headers).get('X-Championship-Event-ID') === '7'));
+  assert.ok(calls.some(call => call.url.endsWith('/import/sessions?view=summary')));
   const overviewCall=calls.find(c=>c.url.includes('includeUnallocated=true'));
   assert.ok(overviewCall);
   assert.match(overviewCall.url,/nationCode=AUT/);

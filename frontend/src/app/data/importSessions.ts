@@ -48,6 +48,8 @@ export interface ImportSession {
   history: Array<{id:string;versionId?:string|null;type:string;title:string;description?:string;user:string;timestamp:string;decisionId?:string|null}>;
 }
 
+export type ImportSessionSummary = Pick<ImportSession, 'id' | 'nation' | 'discipline' | 'status' | 'version'>;
+
 export interface ImportRecheckContext {
   status: ImportSessionStatus;
   currentVersionId?: string | null;

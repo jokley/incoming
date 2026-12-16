@@ -24,7 +24,7 @@ import type {
 import type { ChampionshipEvent, EventCompetitionMapping } from '../types';
 import type { AuthenticatedUser, AuditEvent } from '../types';
 import type { OfficialQuotaUsage, OfficialQuotaOverview } from './fisRules';
-import type { ImportApproval, ImportDecision, ImportSession } from '../data/importSessions';
+import type { ImportApproval, ImportDecision, ImportSession, ImportSessionSummary } from '../data/importSessions';
 import { finishAssignmentRequest, isMeasuredAssignmentRequest, startAssignmentMeasurement } from './assignmentPerformance';
 import { downloadResponse } from './download';
 import { requireSuccessfulApiResponse, requireImportConfirmation, recheckConnectionMessage } from './importConfirmation';
@@ -1003,7 +1003,7 @@ class ApiService {
     return this.request('/import/fis/preview', { method: 'POST', body: formData });
   }
 
-  async getImportSessions(): Promise<ImportSession[]> { return this.request('/import/sessions'); }
+  async getImportSessions(): Promise<ImportSessionSummary[]> { return this.request('/import/sessions?view=summary'); }
   async getImportQueue(decisionId?: string | null): Promise<import('../data/importSessions').ImportQueueSession[]> {
     const query = new URLSearchParams({view: 'queue'});
     if (decisionId) query.set('decisionId', decisionId);

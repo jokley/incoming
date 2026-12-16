@@ -200,10 +200,22 @@ def test_dashboard_session_summary_never_recalculates_nations(inventory, monkeyp
         raise AssertionError('Summary reads must not reevaluate imported nations')
     monkeypatch.setattr('app.recalculate_fis_import_preview',forbidden)
     before=snapshot(ImportApproval)+snapshot(ImportSessionVersion)+snapshot(Athlete)
-    response=app.test_client().get('/api/import/sessions')
+    statements = []
+    def collect(*args):
+        statements.append(args[2].lower())
+
+    engine = db.engine
+    sql_event.listen(engine, 'before_cursor_execute', collect)
+    try:
+        response = app.test_client().get('/api/import/sessions?view=summary')
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', collect)
     assert response.status_code==200,response.json
     assert [r['id'] for r in response.json]==[str(own.id)]
-    assert response.json[0]['status']=='IMPORTED'
+    assert response.json == [dict(id=str(own.id), nation=own.nation, discipline=own.discipline,
+                                  status='IMPORTED', version=own.current_version.version)]
+    assert not any('preview_json' in sql or 'import_session_event' in sql or 'import_approval' in sql
+                   for sql in statements)
     assert snapshot(ImportApproval)+snapshot(ImportSessionVersion)+snapshot(Athlete)==before
 
 
