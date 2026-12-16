@@ -148,11 +148,12 @@ def import_queue_rows(event_id, decision_id=None):
     return result
 
 
-def merge_submission_previews(versions, *, consistency_only=False, read_context=None, read_only=False, allow_unresolved=None):
+def merge_submission_previews(versions, *, consistency_only=False, read_context=None, read_only=False, allow_unresolved=None, copy_result=True):
     """Compose parsed sources; reuse the existing exact identity matcher.
 
     No live writes, quota decisions or date/room guessing happen here. Source
     provenance survives canonical person/room keys and overlapping row numbers.
+    Callers using copy_result=False must treat the returned preview as read-only.
     """
     from types import SimpleNamespace
     from .identity import _build_existing_athlete_maps, _find_existing_athlete
@@ -167,7 +168,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     cache_key = (tuple(sorted((v.id, v.preview_json) for v in versions)), consistency_only,
                  read_only, allow_unresolved)
     if cache_key in context.merged_previews:
-        return deepcopy(context.merged_previews[cache_key])
+        cached = context.merged_previews[cache_key]
+        return deepcopy(cached) if copy_result else cached
     sources = [(v, load_version_preview(v, read_context=context)) for v in sorted(
         versions,key=lambda v:(json.loads(v.preview_json).get('replacementScope',{}).get('family',''),v.id))]
     withheld = []
@@ -721,7 +723,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     result['summary']['people']['total']=len(people)
     result.pop('_workflow',None)
     result.pop('reviewSourceVersionId',None)
-    context.merged_previews[cache_key] = deepcopy(result)
+    context.merged_previews[cache_key] = deepcopy(result) if copy_result else result
     return result
 
 
@@ -792,14 +794,13 @@ def review_approvals(session, preview):
 
 
 def restore_preview(value):
-    preview=deepcopy(value)
     def convert(item):
         if isinstance(item,list):return [convert(v) for v in item]
         if not isinstance(item,dict):return item
         result={}
         for k,v in item.items():
             if k in {'staySectionProposals', 'staySectionReviews', 'operativeStaySegments', 'withheldPeople'}:
-                result[k] = v
+                result[k] = deepcopy(v)
                 continue
             if isinstance(v,str) and v and k in DATE_FIELDS:
                 v=date.fromisoformat(v[:10])
@@ -809,11 +810,11 @@ def restore_preview(value):
             result[k]=v
         return result
     # Workflow evidence is serialized JSON; do not re-type historical plan snapshots.
-    workflow=preview.pop('_workflow',None)
-    preview=convert(preview)
+    workflow=value.get('_workflow')
+    preview=convert({key: item for key, item in value.items() if key != '_workflow'})
     if isinstance(preview.get('createdAt'),str):
         preview['createdAt']=datetime.fromisoformat(preview['createdAt'].replace('Z','+00:00')).replace(tzinfo=None)
-    if workflow:preview['_workflow']=workflow
+    if workflow:preview['_workflow']=deepcopy(workflow)
     return preview
 
 

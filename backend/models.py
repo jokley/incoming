@@ -182,7 +182,7 @@ class ImportSession(db.Model):
                     from imports.identity import _find_existing_athlete
                     from competitions import competition_athlete_family
                     context=read_context or ImportReadContext(self.event_id)
-                    combined=merge_submission_previews(list(heads.values()),read_context=context)
+                    combined=merge_submission_previews(list(heads.values()),read_context=context,copy_result=False)
                     people=combined['people']
                     matched={a.id for p in people if (a:=_find_existing_athlete(p,context.athlete_maps))}
                     retained=[a for a in context.athletes if a.nation_code==self.nation and a.id not in matched
