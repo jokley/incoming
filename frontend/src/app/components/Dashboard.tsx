@@ -16,7 +16,7 @@ import LogoutRoundedIcon from '@mui/icons-material/LogoutRounded';
 import { api } from '../services/api';
 import { describeAuditEvent } from '../services/auditActivity';
 import { athleteWorkCategory } from '../services/workflowStatus';
-import type { ImportSession } from '../data/importSessions';
+import type { ImportSessionSummary } from '../data/importSessions';
 import type { Athlete, AuditEvent, Event, Hotel as HotelType, RoomBooking, RoomType } from '../types';
 import { buildCapacityTimeline, buildHotelRiskRows, capacitySummary, type DemandSource } from '../services/planningCalculations';
 import {
@@ -104,7 +104,7 @@ export function Dashboard() {
   const [events, setEvents] = useState<Event[]>([]);
   const [assignments, setAssignments] = useState<RoomBooking[]>([]);
   const [auditEvents, setAuditEvents] = useState<AuditEvent[]>([]);
-  const [importSessions, setImportSessions] = useState<ImportSession[]>([]);
+  const [importSessions, setImportSessions] = useState<ImportSessionSummary[]>([]);
   const [demandSource, setDemandSource] = useState<DemandSource>('live');
   const [loading, setLoading] = useState(true);
   const [athleteQuotaStatus,setAthleteQuotaStatus]=useState('Athletenquote wird geladen …');

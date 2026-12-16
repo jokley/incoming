@@ -1,5 +1,5 @@
 import type { Athlete, AuditEvent, Event, Hotel, RoomType } from '../types';
-import type { ImportSession } from '../data/importSessions';
+import type { ImportSessionSummary } from '../data/importSessions';
 
 export interface AuditActivity {
   category: 'Import' | 'Disposition' | 'Hotels' | 'Stammdaten' | 'Entscheidungen';
@@ -15,7 +15,7 @@ export interface AuditActivityContext {
   hotels?: Hotel[];
   roomTypes?: RoomType[];
   events?: Event[];
-  importSessions?: ImportSession[];
+  importSessions?: ImportSessionSummary[];
 }
 
 export type AssignmentWorkspaceRefs = {
@@ -136,7 +136,7 @@ export function describeAuditEvent(event: AuditEvent, context: AuditActivityCont
     const sessionId = event.path.includes('/sessions/') ? ids[0] : undefined;
     const session = context.importSessions?.find(item => item.id === sessionId);
     const sessionLabel = session ? [session.nation, session.discipline].filter(Boolean).join(' – ') : '';
-    const version = session?.currentVersion?.version;
+    const version = session?.version;
     const isApproval = event.path.includes('/approvals/');
     const approvedPeople = Array.isArray(changes.approvedPersonKeys)
       ? changes.approvedPersonKeys.map(key => String(key).split('|').filter(Boolean).slice(-2).join(' ')).filter(Boolean).join(', ')

@@ -2619,9 +2619,18 @@ def confirm_previewed_fis_import():
 @app.route('/api/import/sessions', methods=['GET'])
 def list_import_sessions():
     configured_event_id()  # Operational history cannot select an event without deployment configuration.
-    if has_request_context() and request.args.get('view') == 'queue':
+    view = request.args.get('view') if has_request_context() else None
+    if view == 'queue':
         from imports.workflow import import_queue_rows
         return jsonify(import_queue_rows(import_event_id(), request.args.get('decisionId', type=int)))
+    if view == 'summary':
+        rows = (db.session.query(ImportSession.id, ImportSession.nation, ImportSession.discipline,
+                                 ImportSession.status, ImportSessionVersion.version)
+                .outerjoin(ImportSession.current_version)
+                .filter(ImportSession.event_id == import_event_id())
+                .order_by(ImportSession.created_at.desc()).all())
+        return jsonify([dict(id=str(row.id), nation=row.nation, discipline=row.discipline,
+                             status=row.status, version=row.version or 0) for row in rows])
     from sqlalchemy.orm import selectinload
     sessions = ImportSession.query.filter_by(event_id=import_event_id()).options(
         selectinload(ImportSession.current_version), selectinload(ImportSession.versions),
