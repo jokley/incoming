@@ -68,8 +68,9 @@ export function PersonControlDetails({person, preview, control, findings, requir
         : messages(requirementIssues)}
       {sectionFields ?? <div className="grid items-start gap-3 sm:grid-cols-2">
         {roomType ?? <dl><Fact label="Zimmertyp">{value(person.roomType)}{messages(typeIssues)}</Fact></dl>}
-        <dl className="min-w-0"><Fact label="Zimmerpartnerwunsch">{partners.join(', ') || value(person.sharedWithName)}{partnerIssues.some(i=>i.kind==='error')
-          ? <p className="text-sm text-[var(--ops-warning)]">Die Zimmerpartnerwünsche widersprechen sich.</p> : messages(partnerIssues)}</Fact></dl>
+        {requirement ? messages(partnerIssues) : <dl className="min-w-0">
+          <Fact label="Zimmerpartnerwunsch">{partners.join(', ') || value(person.sharedWithName)}{messages(partnerIssues)}</Fact>
+        </dl>}
       </div>}
       {suggestions && otherIssues.length
         ? <p className="text-sm text-[var(--ops-warning)]">Weitere Prüfpunkte stehen in den Details.</p>
@@ -258,8 +259,8 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
     || person.accommodationRateApprovalId != null || Boolean(person.accommodationRateApprovalIds?.length)
     || ['NO_DISPO', 'NO_ROOM', 'UNRESOLVED'].includes(person.accommodationRequirement ?? '');
   return <EnterpriseDialog open title={`${person.firstname} ${person.lastname}`} size="medium" busy={busy} onClose={onClose}
-    actions={<EnterpriseDialogActions cancelLabel="Schließen" submitLabel={blocked ? 'Speichern & weiter' : 'Speichern'}
-      busy={busy} submitDisabled={!canSave} onCancel={onClose} onSubmit={() => void save(blocked)}
+    actions={<EnterpriseDialogActions cancelLabel="Schließen" submitLabel="Speichern & weiter"
+      busy={busy} submitDisabled={!canSave} onCancel={onClose} onSubmit={() => void save(true)}
       secondary={correction && <OpsButton disabled={busy} onClick={() => choose(null)}>Änderung verwerfen</OpsButton>}/>}>
     {reviewNeeded && <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" role="status">
       <span>{reviewNeeded}</span>
@@ -362,12 +363,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
         <FisDeviationBadge person={person} field="roomType"/>
       </div>}
       requirement={<>
-        {!sections && <div className="space-y-2">
-          <TextField fullWidth size="small" label="Zimmerpartnerwunsch"
+        {!sections && requirement.accommodationRequirement !== 'NO_ROOM' && <div className="space-y-2">
+          <TextField fullWidth size="small" label="Zimmerpartnerwunsch" slotProps={{inputLabel: {shrink: true}, htmlInput: {maxLength: 200, list: 'import-room-partner-options'}}}
             value={operative.sharedWithName ?? person.sharedWithName ?? ''}
             disabled={!allowOperative} error={errorField === 'sharedWithName'}
             helperText={errorField === 'sharedWithName' ? error : undefined}
-            slotProps={{htmlInput: {maxLength: 200, list: 'import-room-partner-options'}}}
             onChange={event => editOperative('sharedWithName', event.target.value)}/>
           <datalist id="import-room-partner-options">
             {preview.people.filter(candidate => candidate.matchKey !== person.matchKey).map(candidate =>

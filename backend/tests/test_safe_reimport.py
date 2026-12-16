@@ -944,9 +944,7 @@ def test_requirement_patch_reuses_calculated_preview_and_rolls_back_failed_plan(
             target = next(p for p in result.json['preview']['people'] if p['fisCode'] == '9300953')
             assert target['accommodationRequirement'] == requirement
         assert plan_calculation.call_count == 0
-        # Each PATCH calculates the saved preview once and also updates the
-        # raw compatibility cache when present. The response reuses its plan.
-        assert route_calculation.call_count == (4 if warm_cache else 2)
+        assert route_calculation.call_count == 2
 
     session = db.session.get(ImportSession, int(sid))
     pending = ImportApproval(session_id=session.id, version_id=session.current_version_id,
@@ -957,7 +955,7 @@ def test_requirement_patch_reuses_calculated_preview_and_rolls_back_failed_plan(
     with patch.object(imports, 'recalculate_fis_import_preview', wraps=recalculate) as plan_calculation:
         result = client.patch(endpoint, json={'accommodationRequirement': 'REQUIRED'})
         assert result.status_code == 200, result.json
-        assert plan_calculation.call_count == 1
+        assert plan_calculation.call_count == 0
     assert result.json['approvals'] == []
     saved = session.current_version.preview_json
     raw_before = PREVIEW_STORE.get(token)

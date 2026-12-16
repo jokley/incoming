@@ -2168,7 +2168,9 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
                 continue
             if issue.get('details', {}).get('conflictKind') == 'PARTNER_WISH' and any(
                     person['matchKey'] == issue['details']['personKey']
-                    and 'sharedWithName' in person.get('operativeAccommodationFields', ()) for person in people):
+                    and (person.get('accommodationRequirement') == 'NO_ROOM'
+                         and person.get('accommodationRequirementSource') == 'MANUAL'
+                         or 'sharedWithName' in person.get('operativeAccommodationFields', ())) for person in people):
                 continue
             key = (issue.get('details') or {}).get('personKey')
             if key in shared_keys:
