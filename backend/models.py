@@ -1002,7 +1002,7 @@ class RoomBooking(db.Model):
                      (count == 1) & (func.coalesce(capacity == 1, False) | cls.counts_as_single.is_(True))),
                     else_=cls.counts_as_single)
 
-    def to_dict(self, *, accommodation_decisions=None):
+    def to_dict(self, *, accommodation_decisions=None, occupant_athletes=None):
         from accommodation_scope import validate_serialized_ownership
         validate_serialized_ownership(self)
         return {
@@ -1015,7 +1015,8 @@ class RoomBooking(db.Model):
             'checkInDate': self.check_in_date.isoformat() if self.check_in_date else None,
             'checkOutDate': self.check_out_date.isoformat() if self.check_out_date else None,
             'countsAsSingle': self.effective_counts_as_single,
-            'occupants': [occupant.to_dict(accommodation_decisions=accommodation_decisions) for occupant in self.occupants]
+            'occupants': [occupant.to_dict(accommodation_decisions=accommodation_decisions,
+                                           occupant_athletes=occupant_athletes) for occupant in self.occupants]
         }
 
 
@@ -1033,13 +1034,14 @@ class RoomBookingOccupant(db.Model):
 
     athlete = db.relationship('Athlete', backref='room_booking_memberships')
 
-    def to_dict(self, *, accommodation_decisions=None):
+    def to_dict(self, *, accommodation_decisions=None, occupant_athletes=None):
         from accommodation_scope import validate_serialized_ownership
         from accommodation_coverage import operative_stay_segment
         validate_serialized_ownership(self)
-        athlete = {**self.athlete.to_dict(), **((accommodation_decisions or {}).get(self.athlete_id, {}))}
+        athlete = (dict(occupant_athletes[self.athlete_id]) if occupant_athletes is not None
+                   else {**self.athlete.to_dict(), **((accommodation_decisions or {}).get(self.athlete_id, {}))})
         booking = self.room_booking
-        if athlete['operativeStaySegments'] and booking.check_in_date and booking.check_out_date:
+        if self.athlete.operative_stay_segments and booking.check_in_date and booking.check_out_date:
             segment = operative_stay_segment(self.athlete, booking.check_in_date, booking.check_out_date)
             if segment and segment.get('accommodationRateCategory'):
                 athlete.update(accommodationRateCategory=segment['accommodationRateCategory'], accommodationRateSource='MANUAL')

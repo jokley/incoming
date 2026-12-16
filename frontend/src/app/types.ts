@@ -321,7 +321,9 @@ export interface RoomAssignment {
 export interface RoomBookingOccupant {
   id: string;
   roomBookingId: string;
-  athlete: Athlete;
+  athlete: Pick<Athlete, 'id' | 'firstname' | 'lastname' | 'nationCode' | 'gender' | 'function'
+    | 'single_room_status' | 'singleRoomQuotaExemptReason' | 'approvedQuotaDisciplines' | 'approvedQuotaContexts'
+    | 'accommodationRateCategory' | 'stayWindow'> & { competitions?: Pick<Competition, 'quotaDiscipline'>[] };
   role?: string | null;
 }
 
