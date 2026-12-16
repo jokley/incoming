@@ -578,11 +578,16 @@ class ApiService {
   // ATHLETES
   // ============================================================================
 
-  async getAthletes(): Promise<Athlete[]> {
+  async getAthletes(view: 'overview' | 'planning' = 'overview'): Promise<Athlete[]> {
     if (USE_MOCK_DATA) {
       return Promise.resolve(mockAthletes);
     }
-    return this.request<Athlete[]>('/athletes');
+    return this.request<Athlete[]>(`/athletes?view=${view}`);
+  }
+
+  async getAthleteDirectory(): Promise<Pick<Athlete, 'id' | 'firstname' | 'lastname'>[]> {
+    if (USE_MOCK_DATA) return mockAthletes;
+    return this.request('/athletes?view=directory');
   }
 
   async getArrivalPlanning(nationCode?:string):Promise<import('../types').ArrivalPlanningOverview> {

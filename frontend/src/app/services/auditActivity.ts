@@ -11,7 +11,7 @@ export interface AuditActivity {
 }
 
 export interface AuditActivityContext {
-  athletes?: Athlete[];
+  athletes?: Pick<Athlete, 'id' | 'firstname' | 'lastname'>[];
   hotels?: Hotel[];
   roomTypes?: RoomType[];
   events?: Event[];
@@ -56,7 +56,7 @@ function pathIds(path: string): string[] {
   return path.split('/').filter(part => /^\d+$/.test(part));
 }
 
-function personName(athlete: Athlete): string {
+function personName(athlete: Pick<Athlete, 'firstname' | 'lastname'>): string {
   return `${athlete.firstname} ${athlete.lastname}`.trim();
 }
 
@@ -109,7 +109,7 @@ export function describeAuditEvent(event: AuditEvent, context: AuditActivityCont
   const occupantId = event.path.includes('/occupants/') ? ids.at(-1) : undefined;
   const people = [...athleteIds, ...(occupantId ? [occupantId] : [])]
     .map(athleteId => context.athletes?.find(athlete => athlete.id === athleteId))
-    .filter((athlete): athlete is Athlete => Boolean(athlete));
+    .filter(athlete => athlete !== undefined);
   const peopleLabel = people.map(personName).join(', ');
 
   if (event.entityType === 'assignments') {

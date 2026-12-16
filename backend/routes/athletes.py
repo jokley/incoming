@@ -16,27 +16,77 @@ from accommodation_coverage import athlete_accommodation_coverage
 athletes = Blueprint('athletes', __name__)
 
 
+# Columns read by the operational lists and the projections they share.
+_OVERVIEW_FIELDS = {
+    'fisCode': 'fis_code', 'firstname': 'firstname', 'lastname': 'lastname', 'nationCode': 'nation_code',
+    'gender': 'gender', 'function': 'function', 'discipline': 'discipline', 'roomType': 'room_type',
+    'sharedWithName': 'shared_with_name', 'firstMeal': 'first_meal', 'lastMeal': 'last_meal',
+    'specialMeal': 'special_meal', 'lateCheckout': 'late_checkout', 'additionalItems': 'additional_items',
+    'internalNote': 'internal_note', 'operativeStaySegments': 'operative_stay_segments',
+    'singleRoomQuotaExemptReason': 'single_room_quota_exempt_reason',
+    'single_room_decision_id': 'single_room_decision_id',
+}
+
+
 @athletes.route('/api/athletes', methods=['GET'])
 @athletes.route('/api/athletes/', methods=['GET'])
 @athletes.route('/athletes', methods=['GET'])
 @athletes.route('/athletes/', methods=['GET'])
 def get_athletes():
-    schedule = load_stay_schedule(accommodation_event_id())
-    athletes = event_query(Athlete).options(db.selectinload(Athlete.competitions)).all()
+    from sqlalchemy.orm import load_only
 
-    # One PostgreSQL DISTINCT ON query replaces the two latest-run lookups,
-    # keeping the total read budget unchanged after adding the event schedule.
-    latest = {row.import_type: row.started_at for row in event_query(ImportRun)
-        .filter(ImportRun.import_type.in_(['athletes','roomlist']))
-        .order_by(ImportRun.import_type,ImportRun.started_at.desc())
-        .distinct(ImportRun.import_type).all()}
-    latest_athletes_at = latest.get('athletes')
-    latest_roomlist_at = latest.get('roomlist')
+    view = request.args.get('view')
+    overview = view in {'overview', 'planning'}
+    planning = view == 'planning'
+    directory = view == 'directory'
+    fields = {key: _OVERVIEW_FIELDS[key] for key in ('firstname', 'lastname', 'nationCode', 'function',
+        'roomType', 'sharedWithName', 'lateCheckout', 'specialMeal', 'additionalItems')} if planning else _OVERVIEW_FIELDS
+    columns = (Athlete.id, Athlete.fis_code, Athlete.firstname, Athlete.lastname,
+               Athlete.created_at, Athlete.updated_at)
+    query = event_query(Athlete)
+    if directory:
+        query = query.with_entities(*columns)
+    else:
+        memberships = db.selectinload(Athlete.competitions)
+        if overview:
+            from models import Competition
+
+            memberships = memberships.load_only(Competition.name, Competition.display_name, Competition.sport,
+                                                Competition.quota_discipline, raiseload=True)
+            columns += (Athlete.arrival_date, Athlete.departure_date, Athlete.accommodation_requirement,
+                        Athlete.accommodation_requirement_source, Athlete.operative_stay_segments,
+                        Athlete.single_room_status, Athlete.roomlist_changed_at, Athlete.roomlist_change_acknowledged_at,
+                        Athlete.import_change_types_json, Athlete.discipline)
+            if not planning:
+                columns += (Athlete.competitor_id, Athlete.accommodation_rate_category, Athlete.accommodation_rate_source,
+                            Athlete.accommodation_rate_approval_id, Athlete.import_change_details_json)
+            query = query.options(load_only(*columns, *(getattr(Athlete, name) for name in fields.values()), raiseload=True))
+        if not planning:
+            query = query.options(memberships)
+    athletes = query.all()
+
+    # Each public person uses the earliest ID and the newest row for names and fields.
+    people = {}
+    for athlete in athletes:
+        identity = ('fis', athlete.fis_code.strip().upper()) if athlete.fis_code else ('legacy', athlete.id)
+        people.setdefault(identity, []).append(athlete)
+    people = [(max(records, key=lambda row: (row.updated_at or row.created_at or datetime.min, row.id)), records)
+              for records in people.values()]
+    if directory:
+        return jsonify([dict(id=str(min(row.id for row in records)), firstname=person.firstname, lastname=person.lastname)
+                        for person, records in people])
+
+    schedule = None if planning else load_stay_schedule(accommodation_event_id())
+
+    if not overview:
+        latest = {row.import_type: row.started_at for row in event_query(ImportRun)
+            .filter(ImportRun.import_type.in_(['athletes','roomlist']))
+            .order_by(ImportRun.import_type, ImportRun.started_at.desc())
+            .distinct(ImportRun.import_type).all()}
 
     # Assignment summaries belong to the athlete read model.  Eager-loading
     # keeps their query count constant as the number of people and rooms grows.
     booking_rows = event_query(RoomBookingOccupant).options(
-        db.joinedload(RoomBookingOccupant.athlete),
         db.joinedload(RoomBookingOccupant.room_booking).joinedload(RoomBooking.hotel),
         db.joinedload(RoomBookingOccupant.room_booking).joinedload(RoomBooking.room_type),
         db.joinedload(RoomBookingOccupant.room_booking).joinedload(RoomBooking.occupants),
@@ -45,12 +95,12 @@ def get_athletes():
     bookings_by_person = {}
     for occupant in booking_rows:
         booking = occupant.room_booking
-        athlete = occupant.athlete
-        if not booking or not athlete:
+        if not booking:
             continue
-        bookings_by_person.setdefault(athlete.id, []).append(booking)
-        current = assignment_map.get(athlete.id)
-        summary = {
+        bookings_by_person.setdefault(occupant.athlete_id, []).append(booking)
+        if occupant.athlete_id in assignment_map:
+            continue
+        assignment_map[occupant.athlete_id] = {
             'hasAssignment': True,
             'hotelName': booking.hotel.name if booking.hotel else None,
             'hotelId': str(booking.hotel_id) if booking.hotel_id else None,
@@ -61,35 +111,45 @@ def get_athletes():
             'bookingId': str(booking.id),
             'countsAsSingle': booking.effective_counts_as_single,
         }
-        if current is None:
-            assignment_map[athlete.id] = summary
 
-    # Legacy databases may contain one row per import/event.  The public athlete
-    # resource represents people and is therefore grouped by the existing FIS
-    # identity. Rows without a FIS code remain distinct for backwards
-    # compatibility until their authoritative identifier arrives.
-    people = {}
-    for athlete in athletes:
-        identity = ('fis', athlete.fis_code.strip().upper()) if athlete.fis_code else ('legacy', athlete.id)
-        people.setdefault(identity, []).append(athlete)
+    from accommodation_rates import rate_projection
+    from accommodation_requirements import requirement_projection
+    from competitions import quota_disciplines
 
-    accommodation_decisions = fis_accommodation_decisions(athletes)
+    accommodation_decisions = {} if planning else fis_accommodation_decisions(a for a, _ in people)
     result = []
-    for identity, records in people.items():
-        a = max(records, key=lambda row: (row.updated_at or row.created_at or datetime.min, row.id))
-        data = a.to_dict()
+    for a, records in people:
+        if overview:
+            data = {field: getattr(a, column) for field, column in fields.items()}
+            if not planning:
+                data.update(rate_projection(a))
+            data.update(requirement_projection(a),
+                        single_room_status=a.single_room_status or 'NONE',
+                        arrivalDate=a.arrival_date.isoformat() if a.arrival_date else None,
+                        departureDate=a.departure_date.isoformat() if a.departure_date else None,
+                        importChangeTypes=json.loads(a.import_change_types_json or '[]'))
+        else:
+            data = a.to_dict()
         record_ids = {record.id for record in records}
         data['id'] = str(min(record_ids))
-        data['sourceRecordIds'] = [str(value) for value in sorted(record_ids)]
-        data['accommodationCoverage'] = athlete_accommodation_coverage(a, [booking for record_id in record_ids for booking in bookings_by_person.get(record_id, [])])
-        competitions = {competition.id: competition for record in records for competition in record.competitions}
+        if not overview:
+            data['sourceRecordIds'] = [str(value) for value in sorted(record_ids)]
         actual_bookings = [booking for record_id in record_ids for booking in bookings_by_person.get(record_id, [])]
-        data['stayWindow'] = (assess_booked_stay(actual_bookings,list(competitions.values()),schedule,a.accommodation_requirement)
-            if actual_bookings else assess_stay(a.arrival_date,a.departure_date,list(competitions.values()),schedule,a.accommodation_requirement))
-        data['competitions'] = [competition.to_dict() for competition in sorted(competitions.values(), key=lambda item: item.name)]
-        data['disciplines'] = [competition.name for competition in sorted(competitions.values(), key=lambda item: item.name)]
-        if not data['disciplines']:
-            data['disciplines'] = sorted({record.discipline for record in records if record.discipline})
+        data['accommodationCoverage'] = athlete_accommodation_coverage(a, actual_bookings)
+        if not planning:
+            if overview:
+                data['quotaDisciplines'] = quota_disciplines(a.competitions)
+            competitions = {competition.id: competition for record in records for competition in record.competitions}
+            if schedule is not None:
+                data['stayWindow'] = (assess_booked_stay(actual_bookings,list(competitions.values()),schedule,a.accommodation_requirement)
+                    if actual_bookings else assess_stay(a.arrival_date,a.departure_date,list(competitions.values()),schedule,a.accommodation_requirement))
+            memberships = sorted(competitions.values(), key=lambda item: item.name)
+            data['competitions'] = ([dict(id=str(c.id), name=c.name, displayName=c.display_name, sport=c.sport,
+                                         quotaDiscipline=c.quota_discipline)
+                                     for c in memberships] if overview else [c.to_dict() for c in memberships])
+            data['disciplines'] = [c.name for c in memberships]
+            if not data['disciplines']:
+                data['disciplines'] = sorted({record.discipline for record in records if record.discipline})
         data['stays'] = [
             {
                 'arrivalDate': record.arrival_date.isoformat() if record.arrival_date else None,
@@ -100,30 +160,18 @@ def get_athletes():
             if record.arrival_date or record.departure_date
         ]
 
-        if latest_athletes_at:
-            data['missingFromLatestAthletesImport'] = (
-                (a.athletes_last_seen_at is None) or (a.athletes_last_seen_at < latest_athletes_at)
-            )
-        else:
-            data['missingFromLatestAthletesImport'] = False
-
-        had_roomlist_data = (
-            a.roomlist_last_seen_at is not None
-            or a.arrival_date is not None
-            or a.departure_date is not None
-            or bool(a.room_type)
-            or bool(a.shared_with_name)
-        )
-
-        if latest_roomlist_at and had_roomlist_data:
-            data['missingFromLatestRoomlistImport'] = (
-                (a.roomlist_last_seen_at is None) or (a.roomlist_last_seen_at < latest_roomlist_at)
-            )
-        else:
-            data['missingFromLatestRoomlistImport'] = False
+        if not overview:
+            latest_athletes_at = latest.get('athletes')
+            latest_roomlist_at = latest.get('roomlist')
+            data['missingFromLatestAthletesImport'] = bool(latest_athletes_at and (
+                a.athletes_last_seen_at is None or a.athletes_last_seen_at < latest_athletes_at))
+            had_roomlist_data = a.roomlist_last_seen_at or a.arrival_date or a.departure_date or a.room_type or a.shared_with_name
+            data['missingFromLatestRoomlistImport'] = bool(latest_roomlist_at and had_roomlist_data and (
+                a.roomlist_last_seen_at is None or a.roomlist_last_seen_at < latest_roomlist_at))
 
         assignments = [assignment_map[value] for value in record_ids if value in assignment_map]
-        data['assignments'] = assignments
+        if not overview:
+            data['assignments'] = assignments
         data['assignment'] = assignments[0] if assignments else {
             'hasAssignment': False,
             'hotelName': None,
@@ -144,7 +192,11 @@ def get_athletes():
         # Reviews are exclusively follow-up work for an existing disposition.
         # Unassigned/new people always stay in the normal assignment queue.
         data['hasPendingRoomlistReview'] = bool(raw_pending_review and data['assignment']['hasAssignment'])
-        data['changeTouchesAssignment'] = data['hasPendingRoomlistReview']
+        if overview:
+            if not planning and data['hasPendingRoomlistReview'] and a.import_change_details_json:
+                data['importChangeDetails'] = json.loads(a.import_change_details_json)
+        else:
+            data['changeTouchesAssignment'] = data['hasPendingRoomlistReview']
         import_types = data.get('importChangeTypes') or []
         # This is the authoritative workflow classification consumed by every
         # client surface. Import presence/change flags are operational history,
