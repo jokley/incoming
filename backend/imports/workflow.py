@@ -828,7 +828,7 @@ def load_version_preview(version, *, read_context=None):
     return preview
 
 
-def refresh_plan(session, preview=None, *, read_context=None, recalculate=True):
+def refresh_plan(session, preview=None, *, read_context=None, recalculate=True, verified_state=None):
     from excel_import import recalculate_fis_import_preview
     version=session.current_version
     if not version:raise ImportValidationError('IMPORT_REVIEW_REQUIRED','Keine aktuelle Importversion.')
@@ -839,7 +839,7 @@ def refresh_plan(session, preview=None, *, read_context=None, recalculate=True):
     from athlete_quota import reconcile_tasks
     reconcile_tasks(session,preview)
     db.session.flush()
-    plan=build_plan(preview,read_context,version=version)
+    plan=build_plan(preview,read_context,version=version,verified_state=verified_state)
     preview['_workflow']={'state':'REVIEW','plan':plan}
     present_plan(preview,plan)
     preview['planStale']=False
