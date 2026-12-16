@@ -2139,9 +2139,16 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
             all_person_bookings.setdefault(membership.athlete_id, []).append(booking)
     coverage_by_id = {str(a.id): athlete_accommodation_coverage(a, all_person_bookings.get(a.id, [])) for a in athletes}
     allowance_contexts = {(r['nationCode'], r['discipline'], r['gender']) for r in rows}
+    contexts_by_person = {}
+    people_by_context = {}
+    for person in roster:
+        contexts = quota_keys(person, allowance_contexts=allowance_contexts)
+        contexts_by_person[person['personId']] = contexts
+        for key in contexts:
+            people_by_context.setdefault(key, []).append(person)
     for row in rows:
         key = (row['nationCode'], row['discipline'], row['gender'])
-        context_people = [p for p in roster if key in quota_keys(p, allowance_contexts=allowance_contexts)]
+        context_people = people_by_context.get(key, [])
         row.update(accommodation_metrics(context_people, coverage_by_id))
         row['functionGroups'] = function_groups(context_people, booking_by_athlete)
         row['specialRateCount'] = sum(p['accommodationRateCategory'] == 'SPECIAL' for group in row['functionGroups'] for p in group['people'])
@@ -2179,7 +2186,7 @@ def _build_official_quota_usage_rows(nation_code=None, discipline=None, gender=N
                     continue
                 if personal_gender and normalize_gender(athlete.gender) != normalize_gender(personal_gender):
                     continue
-                contexts = quota_keys(person, allowance_contexts=allowance_contexts)
+                contexts = contexts_by_person[athlete.id]
                 allocation = allocations.get(athlete.id)
                 contextless = bool(allocation and allocation['status'] == 'PENDING' and allocation['context'] is None)
                 matches = ((not sport_family or sport_family in families) and
