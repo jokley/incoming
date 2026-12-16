@@ -84,6 +84,27 @@ def test_300_people_20_selected_exact_json_and_query_budget(population,monkeypat
     assert not any(sql.lstrip().upper().startswith(('INSERT ', 'UPDATE ', 'DELETE ')) for sql in count)
 
 
+def test_booking_overview_preserves_fields_needed_by_the_frontend(population):
+    client = app.test_client()
+    full = client.get('/api/room-bookings/grouped')
+    overview = client.get('/api/room-bookings/grouped?view=overview')
+    assert full.status_code == overview.status_code == 200
+    assert len(overview.data) < len(full.data)
+    for expected, compact in zip(full.json, overview.json, strict=True):
+        assert {k: v for k, v in compact.items() if k != 'occupants'} == {
+            k: v for k, v in expected.items() if k != 'occupants'}
+        for full_occupant, occupant in zip(expected['occupants'], compact['occupants'], strict=True):
+            athlete = occupant['athlete']
+            reference = full_occupant['athlete']
+            assert 'phone' not in athlete
+            assert athlete['competitions'] == [{'quotaDiscipline': c['quotaDiscipline']}
+                                               for c in reference['competitions']]
+            assert {k: v for k, v in athlete.items() if k != 'competitions'} == {
+                k: reference[k] for k in athlete if k != 'competitions'}
+            assert athlete['approvedQuotaContexts']
+
+
+
 def test_multiple_events_nations_and_changed_evidence_match_canonical(population):
     a,b,people,decisions=population
     for case in ('valid','stale_revision','changed_membership','foreign_event','foreign_nation'):

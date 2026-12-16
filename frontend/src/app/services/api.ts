@@ -646,7 +646,7 @@ class ApiService {
     if (USE_MOCK_DATA) {
       return Promise.resolve(mockRoomBookings);
     }
-    return this.request<RoomBooking[]>('/room-bookings/grouped');
+    return this.request<RoomBooking[]>('/room-bookings/grouped?view=overview');
   }
 
   async createRoomAssignment(data: {
