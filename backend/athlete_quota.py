@@ -6,30 +6,50 @@ from competitions import athlete_top_level_discipline
 
 
 def quota_rows(people, rules, event_id, approvals=(), revision=1):
-    names={str(p.get('matchKey') or p.get('personId')):' '.join(filter(None,[p.get('firstname'),p.get('lastname')])) or p.get('name') for p in people}
     rows=evaluate_athlete_quota_usage(people,rules)
+    if not rows:
+        return rows
+
+    names = {}
+    rosters = {}
+    for person in people:
+        key = str(person.get('matchKey') or person.get('personId'))
+        names[key] = ' '.join(filter(None, [person.get('firstname'), person.get('lastname')])) or person.get('name')
+        if (person.get('function') or '').strip().lower() != 'athlete':
+            continue
+        families = person.get('athleteQuotaFamilies') if 'athleteQuotaFamilies' in person else [
+            athlete_top_level_discipline(group) for group in person.get('quotaDisciplines', [])]
+        gender = normalize_gender(person.get('gender'))
+        member = {'key': key, 'gender': 'F' if gender == 'W' else gender,
+                  'competitions': sorted(str(c) for c in person.get('competitionIds', []))}
+        for family in families:
+            rosters.setdefault((person.get('nationCode'), family), {})[key] = member
+
+    approvals_by_scope = {}
+    for approval in approvals:
+        details = json.loads(approval.quota_details_json or '{}')
+        if approval.decision != 'APPROVED' or details.get('decisionKind') != 'ATHLETE_QUOTA':
+            continue
+        scope = details.get('scopeDigest')
+        if isinstance(scope, str):
+            approvals_by_scope.setdefault(scope, []).append((approval.id, details))
+
+    rules_digest = fingerprint(rules)
     for row in rows:
         family=row['topLevelDiscipline'];nation=row['nationCode']
-        roster={str(p.get('matchKey') or p.get('personId')): {
-            'key':str(p.get('matchKey') or p.get('personId')), 'gender':'F' if normalize_gender(p.get('gender'))=='W' else normalize_gender(p.get('gender')),
-            'competitions':sorted(str(c) for c in p.get('competitionIds',[]))}
-            for p in people if (p.get('function') or '').strip().lower()=='athlete'
-            and p.get('nationCode')==nation and family in p.get('athleteQuotaFamilies', [athlete_top_level_discipline(g) for g in p.get('quotaDisciplines',[])])}
+        roster = rosters.get((nation, family), {})
         required={'total':max(0,row['athleteQuotaUsed']-row['athleteQuotaLimit']),
                   'M':max(0,row['athleteGenderUsed']['M']-row['athleteGenderLimit']),
                   'F':max(0,row['athleteGenderUsed']['F']-row['athleteGenderLimit'])}
         evidence={'decisionKind':'ATHLETE_QUOTA','eventId':event_id,'nationCode':nation,
-                  'family':family,'rulesRevision':revision,'rulesDigest':fingerprint(rules),'rulesSnapshot':rules,
+                  'family':family,'rulesRevision':revision,'rulesDigest':rules_digest,'rulesSnapshot':rules,
                   'rosterDigest':fingerprint(sorted(roster.values(),key=lambda p:p['key'])),
                   'required':required,'candidates':[{'personKey':key,'name':names.get(key) or key,'gender':roster[key]['gender']} for key in sorted(roster)]}
         scope=fingerprint({k:evidence[k] for k in ('eventId','nationCode','family','rulesRevision','rulesDigest','rosterDigest')})
         evidence['scopeDigest']=scope
         covered={k:0 for k in required};ids=[]
-        for approval in approvals:
-            details=json.loads(approval.quota_details_json or '{}')
-            if approval.decision!='APPROVED' or details.get('decisionKind')!='ATHLETE_QUOTA' or details.get('scopeDigest')!=scope:
-                continue
-            ids.append(approval.id)
+        for approval_id, details in approvals_by_scope.get(scope, ()):
+            ids.append(approval_id)
             for key in covered:covered[key]+=details.get('approvedExtent',{}).get(key,0)
         row.update(requiredExtent=required,approvedExtent=covered,
                    uncoveredExtent={k:max(0,required[k]-covered[k]) for k in required},
