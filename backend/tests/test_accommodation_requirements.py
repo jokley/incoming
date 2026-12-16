@@ -193,6 +193,41 @@ def test_no_room_preserves_historical_single_approval_and_special_on_reimport(da
     assert person.accommodation_rate_category=='SPECIAL'
 
 
+def _register_reviewed_import_routes(app, routes):
+    app.add_url_rule('/api/import/sessions/<int:session_id>/approve',
+                     view_func=routes.approve_import_session, methods=['POST'])
+    app.add_url_rule('/api/import/fis/confirm',
+                     view_func=routes.confirm_previewed_fis_import, methods=['POST'])
+
+
+def _confirm_reviewed_import(client, session_id, preview):
+    # Confirmation must use the persisted revision, even without the upload cache.
+    imports.PREVIEW_STORE.clear()
+    plan = preview['changePlan']
+    approved = client.post(f'/api/import/sessions/{session_id}/approve', json={
+        'planDigest': plan['digest'], 'snapshotScope': plan['snapshotScope'], 'acceptOpenDecisions': True,
+    })
+    assert approved.status_code == 200, approved.json
+    response = client.post('/api/import/fis/confirm', json={'previewToken': preview['previewToken']})
+    assert response.status_code == 200, response.json
+
+
+def _confirm_reimport(client, session, preview):
+    from imports.workflow import refresh_plan
+
+    version = ImportSessionVersion(session=session, version=session.current_version.version + 1,
+                                   preview_json=json.dumps(preview), preview_token=preview['previewToken'],
+                                   uploaded_by='reviewer')
+    db.session.add(version)
+    session.current_version = version
+    session.status = 'DRAFT'
+    db.session.flush()
+    db.session.expire(session, ['versions'])
+    reviewed = refresh_plan(session)
+    db.session.commit()
+    _confirm_reviewed_import(client, session.id, reviewed)
+
+
 def test_review_staging_confirmation_release_and_stale_protection(database,monkeypatch):
     import app as routes
     from models import ImportSessionEvent
@@ -200,6 +235,7 @@ def test_review_staging_confirmation_release_and_stale_protection(database,monke
     monkeypatch.setattr(routes,'current_user',lambda:SimpleNamespace(username='reviewer'))
     app.add_url_rule('/requirements/<int:session_id>/<path:person_key>',view_func=routes.stage_accommodation_requirement,methods=['PATCH'])
     app.register_error_handler(RequirementConflict,routes.requirement_conflict_response)
+    _register_reviewed_import_routes(app, routes)
     result=preview('AUS',event,monkeypatch)
     session=ImportSession(nation='AUS',status='DRAFT');db.session.add(session);db.session.flush()
     version=ImportSessionVersion(session_id=session.id,version=1,preview_json=json.dumps(result),preview_token=result['previewToken'],uploaded_by='test');db.session.add(version);db.session.flush();session.current_version=version;db.session.commit()
@@ -210,14 +246,15 @@ def test_review_staging_confirmation_release_and_stale_protection(database,monke
     assert Athlete.query.count()==0
     row=next(p for p in staged.json['preview']['people'] if p['matchKey']==key)
     assert (row['accommodationRequirement'],row['accommodationRequirementSource'])==('REQUIRED','MANUAL')
-    event=ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
-    assert json.loads(event.description)['new']['accommodationRequirementSource']=='MANUAL'
-    # Avoid unrelated existing quota approval gates in this focused confirmation test.
-    version.preview_token='not-linked';db.session.commit()
-    imports.confirm_fis_import(result['previewToken'])
+    audit_event=ImportSessionEvent.query.filter_by(event_type='ACCOMMODATION_REQUIREMENT_MANUAL').one()
+    assert json.loads(audit_event.description)['new']['accommodationRequirementSource']=='MANUAL'
+    _confirm_reviewed_import(client, session.id, staged.json['preview'])
     person=Athlete.query.filter_by(competitor_id=target['competitorId']).one()
     assert requirement_projection(person)=={'accommodationRequirement':'REQUIRED','accommodationRequirementSource':'MANUAL'}
-    new=preview('AUS',db.session.get(__import__('models').Event,int(result['eventId'])),monkeypatch)
+    assert person.accommodation_requirement_import_value == 'NO_ROOM'
+    _confirm_reimport(client, session, preview('AUS', event, monkeypatch))
+    assert requirement_projection(person)=={'accommodationRequirement':'REQUIRED','accommodationRequirementSource':'MANUAL'}
+    new=preview('AUS',event,monkeypatch)
     raw=imports.PREVIEW_STORE[new['previewToken']]
     raw['accommodationRequirementOverrides']={key:{'base':requirement_projection(person),'requirement':None}}
     imports.recalculate_fis_import_preview(raw)
@@ -417,6 +454,7 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     import app as routes
 
     app, event = database
+    _register_reviewed_import_routes(app, routes)
     monkeypatch.setattr(routes, 'current_user', lambda: SimpleNamespace(username='reviewer'))
     app.add_url_rule('/requirements/<int:session_id>/<path:person_key>',
                      view_func=routes.stage_accommodation_requirement, methods=['PATCH'])
@@ -453,12 +491,7 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     stale = client.patch(path, json={**protected, 'operativeAccommodation': {'arrivalDate': '2027-03-09'}})
     assert stale.status_code == 409
 
-    # This fixture exercises the draft route and legacy confirm against the same reviewed values.
-    # Existing quota approval route tests cover the extra approval gate on durable sessions.
-    version.preview_token = 'durable-review'
-    db.session.commit()
-    imports.confirm_fis_import(original['previewToken'], confirmer='reviewer')
-    db.session.commit()
+    _confirm_reviewed_import(client, session.id, stored_preview)
     athlete = Athlete.query.filter_by(competitor_id=target['competitorId']).one()
     assert athlete.arrival_date == date(2027, 3, 8)
     assert athlete.departure_date == date(2027, 3, 20)
@@ -469,6 +502,9 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     same_person = next(p for p in same_raw['people'] if p['matchKey'] == key)
     assert {field for field in changes if not same_person['operativeAccommodationDeviations'][field]['reviewRequired']} == set(changes)
     assert same_person['roomType'] == 'Double alone'
+    _confirm_reimport(client, session, same)
+    assert (athlete.arrival_date, athlete.departure_date, athlete.room_type) == (
+        date(2027, 3, 8), date(2027, 3, 20), 'Double alone')
     # A newly reported source date follows the source path through a fresh parse.
     row = next(r for r in fixture['entries'] if str(r['Competitorid/Staff ID']) == target['competitorId'])
     row.update(Arrival_date='2027-03-13', Departure_date='2027-03-21', Room_type='Apartment')
@@ -504,9 +540,7 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
             room_source['Room_type'] = 'Double alone'
             room_source['Single'] = None
     next_import = imports.create_fis_import_preview('entries', 'rooms', event)
-    imports.confirm_fis_import(next_import['previewToken'], confirmer='reviewer')
-    db.session.commit()
-    db.session.expire_all()
+    _confirm_reimport(client, session, next_import)
     assert athlete.operative_stay_segments == saved
     assert [row['sharedWithName'] for row in saved] == ['Partner Eins', 'Partner Zwei']
     assert athlete.departure_date == date(2027, 3, 20)
