@@ -4,11 +4,13 @@ import { Bar, BarChart, CartesianGrid, ComposedChart, Line, ResponsiveContainer,
 import { ArrowRight, Building2, ChartNoAxesCombined, Flag, Loader2 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { api } from '../services/api';
-import type { ArrivalPlanningOverview, Athlete, Event, Hotel, HotelRoomInventory, RoomBooking } from '../types';
+import { useVisibleRead } from '../services/useVisibleRead';
+import type { Athlete, Event, Hotel, HotelRoomInventory, RoomBooking } from '../types';
 import { ContentCard, DataPanel, EmptyState, ErrorState, MetricCard, PageHeader, SplitPageLayout, SplitPaneLayout, SectionHeader, StatusChip } from '../design-system';
-import { buildCapacityTimeline, buildHotelRiskRows, calculateRoomPlan, eventRoomPlan, bookedNationDemand, concreteRoomDemand, excelDemandRecords, importedDemandRecords, type ExcelDemand, type CapacityDay, type DemandSource } from '../services/planningCalculations';
+import { buildCapacityTimeline, buildHotelRiskRows, calculateRoomPlan, eventRoomPlan, bookedNationDemand, concreteRoomDemand, excelDemandRecords, importedDemandRecords, type CapacityDay, type DemandSource } from '../services/planningCalculations';
 
 type ViewKey = 'capacity' | 'hotels' | 'nations';
+type NationSource = Exclude<DemandSource, 'event'>;
 type AnalyticsData = { hotels: Hotel[]; events: Event[]; athletes: Athlete[]; bookings: RoomBooking[] };
 const sourceLabels = { event: 'Event', excel: 'Excel', import: 'Import', live: 'Live' } as const;
 const isSource = (value: string | null): value is DemandSource => value !== null && Object.hasOwn(sourceLabels, value);
@@ -177,38 +179,20 @@ function CapacityChartTable({ timeline, config, metric, source, knownOnly, onDay
   </div>;
 }
 
+const readExcelDemand = () => api.getImportDemand();
+const readArrivalPlanning = () => api.getArrivalPlanning();
+const readAnalyticsHotels = () => api.getHotels();
+const readAnalyticsEvents = () => api.getEvents();
+const readAnalyticsAthletes = () => api.getAthletes('planning');
+const readAnalyticsBookings = () => api.getRoomAssignments();
+const liveInterval = 30_000;
+// Hotel inventory and event periods can change too, but are slower-moving than bookings.
+const planningInterval = 120_000;
+
 function useDemandSources(source: DemandSource) {
-  const [excel, setExcel] = useState<ExcelDemand[]>();
-  const [imported, setImported] = useState<ArrivalPlanningOverview>();
-  const [forecastError, setForecastError] = useState(false);
-  const detailed = isConcrete(source);
-  useEffect(() => {
-    if (!detailed) return;
-    let current = true;
-    setForecastError(false);
-    const load = async () => {
-      try {
-        if (source === 'excel') {
-          const value = await api.getImportDemand();
-          if (current) setExcel(value);
-        } else {
-          const value = await api.getArrivalPlanning();
-          if (current) setImported(value);
-        }
-        if (current) setForecastError(false);
-      } catch {
-        if (current) {
-          if (source === 'excel') setExcel(undefined);
-          else setImported(undefined);
-          setForecastError(true);
-        }
-      }
-    };
-    void load();
-    const refresh = window.setInterval(() => void load(), 30_000);
-    return () => { current = false; window.clearInterval(refresh); };
-  }, [detailed, source]);
-  return { excel, imported, forecastError };
+  const excel = useVisibleRead(readExcelDemand, source === 'excel', liveInterval);
+  const imported = useVisibleRead(readArrivalPlanning, source === 'import', liveInterval);
+  return { excel: excel.data, imported: imported.data, forecastError: excel.error || imported.error };
 }
 
 function CapacityView({ data }: { data: AnalyticsData }) {
@@ -297,12 +281,10 @@ function HotelsView({ data }: { data: AnalyticsData }) {
   </ViewShell>;
 }
 
-function NationsView({ data }: { data: AnalyticsData }) {
+function NationsView({ data, source, setSource }: {
+  data: AnalyticsData; source: NationSource; setSource: (source: NationSource) => void;
+}) {
   const navigate = useNavigate();
-  const [params] = useSearchParams();
-  const requested = params.get('source');
-  const [source, setSource] = useState<Exclude<DemandSource, 'event'>>(
-    requested === 'excel' || requested === 'live' ? requested : 'import');
   const { excel, imported, forecastError } = useDemandSources(source);
   const projections = useMemo(() => {
     if (source === 'live') return bookedNationDemand(data.bookings).map(row => ({ ...row, status: undefined, importStatus: undefined }));
@@ -394,15 +376,44 @@ function Navigation({ active, onSelect }: { active: ViewKey; onSelect: (key: Vie
 export function RoomAnalytics() {
   const [params, setParams] = useSearchParams();
   const requested = params.get('view');
-  const active: ViewKey = NAV.some(item => item.key === requested) ? requested as ViewKey : 'capacity';
-  const [data, setData] = useState<AnalyticsData>({ hotels: [], events: [], athletes: [], bookings: [] }); const [loading, setLoading] = useState(true); const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    const load = () => Promise.all([api.getHotels(), api.getEvents(), api.getAthletes('planning'), api.getRoomAssignments()]).then(([hotels, events, athletes, bookings]) => { setData({ hotels, events, athletes, bookings }); setError(null); }).catch(() => setError('Analytics-Daten konnten nicht geladen werden.')).finally(() => setLoading(false));
-    void load(); const refresh = window.setInterval(() => void load(), 30_000); return () => window.clearInterval(refresh);
-  }, []);
-  const updated = useMemo(() => new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' }).format(new Date()), [data]);
+  const active: ViewKey = requested === 'hotels' || requested === 'nations' ? requested : 'capacity';
+  const requestedSource = params.get('source');
+  const initialNationSource = requestedSource === 'excel' || requestedSource === 'live' ? requestedSource : 'import';
+  const [nationSource, setNationSource] = useState<NationSource>(initialNationSource);
+  const capacity = active === 'capacity';
+  const hotelsActive = active !== 'nations';
+  const athletesActive = capacity || active === 'nations' && nationSource === 'import';
+  const bookingsActive = hotelsActive || nationSource === 'live';
+  const hotels = useVisibleRead(readAnalyticsHotels, hotelsActive, planningInterval);
+  const events = useVisibleRead(readAnalyticsEvents, capacity, planningInterval);
+  const athletes = useVisibleRead(readAnalyticsAthletes, athletesActive, liveInterval);
+  const bookings = useVisibleRead(readAnalyticsBookings, bookingsActive, liveInterval);
+  const data = useMemo<AnalyticsData>(() => ({
+    hotels: hotels.data ?? [], events: events.data ?? [], athletes: athletes.data ?? [], bookings: bookings.data ?? [],
+  }), [hotels.data, events.data, athletes.data, bookings.data]);
+  const loading = hotelsActive && !hotels.data || capacity && !events.data
+    || athletesActive && !athletes.data || bookingsActive && !bookings.data;
+  const error = hotels.error || events.error || athletes.error || bookings.error;
+  const updatedAt = Math.max(hotelsActive ? hotels.updatedAt ?? 0 : 0, capacity ? events.updatedAt ?? 0 : 0,
+    athletesActive ? athletes.updatedAt ?? 0 : 0, bookingsActive ? bookings.updatedAt ?? 0 : 0);
+  const updated = updatedAt ? new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit' }).format(updatedAt) : null;
   const phase = data.bookings.length ? 'Phase 3 · Betrieb' : data.athletes.length ? 'Phase 2 · Durchführung' : 'Phase 1 · Planung';
-  const select = (view: ViewKey) => setParams(current => { const next = new URLSearchParams(current); next.set('view', view); return next; });
-  if (loading) return <div className="flex h-64 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600"/></div>;
-  return <SplitPageLayout><PageHeader eyebrow="Unterkunftsplanung · Verstehen" title="Analytics" subtitle="Ursachen, Entwicklungen und Kapazitätsrisiken erkennen." meta={<><StatusChip tone={data.bookings.length ? 'primary' : data.athletes.length ? 'info' : 'neutral'}>{phase}</StatusChip><StatusChip tone="success">Live · 30 s</StatusChip><StatusChip tone="neutral">Aktualisiert {updated} Uhr</StatusChip></>}/>{error && <ErrorState title="Daten nicht verfügbar" description={error}/>}<SplitPaneLayout sidebar={<Navigation active={active} onSelect={select}/>}><div role="tabpanel">{active === 'capacity' && <CapacityView data={data}/>} {active === 'hotels' && <HotelsView data={data}/>} {active === 'nations' && <NationsView data={data}/>}</div></SplitPaneLayout></SplitPageLayout>;
+  const select = (view: ViewKey) => {
+    if (view === 'nations' && active !== view) setNationSource(initialNationSource);
+    setParams(current => { const next = new URLSearchParams(current); next.set('view', view); return next; });
+  };
+  return <SplitPageLayout>
+    <PageHeader eyebrow="Unterkunftsplanung · Verstehen" title="Analytics" subtitle="Ursachen, Entwicklungen und Kapazitätsrisiken erkennen." meta={<>
+      {capacity && !loading && <StatusChip tone={data.bookings.length ? 'primary' : data.athletes.length ? 'info' : 'neutral'}>{phase}</StatusChip>}
+      <StatusChip tone="success">Live</StatusChip>
+      {updated && <StatusChip tone="neutral">Aktualisiert {updated} Uhr</StatusChip>}
+    </>}/>
+    {error && <ErrorState title="Daten nicht verfügbar" description="Analytics-Daten konnten nicht geladen werden."/>}
+    <SplitPaneLayout sidebar={<Navigation active={active} onSelect={select}/>}>
+      <div role="tabpanel">{loading && !error ? <div className="flex h-64 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-blue-600"/></div>
+        : active === 'capacity' ? <CapacityView data={data}/>
+          : active === 'hotels' ? <HotelsView data={data}/>
+            : <NationsView data={data} source={nationSource} setSource={setNationSource}/>}</div>
+    </SplitPaneLayout>
+  </SplitPageLayout>;
 }
