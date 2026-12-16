@@ -755,7 +755,9 @@ def require_submission_consistency(session, preview):
                     and section_matches(p.get('operativeStaySegments', []), evidence)
                     and preview.get('submissionSources') == merged.get('submissionSources')}
         reviewed_partners = {p['matchKey'] for p in preview['people']
-                             if 'sharedWithName' in p.get('operativeAccommodationFields', ())}
+                             if (p.get('accommodationRequirement') == 'NO_ROOM'
+                                 and p.get('accommodationRequirementSource') == 'MANUAL'
+                                 or 'sharedWithName' in p.get('operativeAccommodationFields', ()))}
         conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
                    and not section_resolves(e, sections)
                    and not (e.get('details', {}).get('conflictKind') == 'PARTNER_WISH'
@@ -826,7 +828,7 @@ def load_version_preview(version, *, read_context=None):
     return preview
 
 
-def refresh_plan(session, preview=None, *, read_context=None, recalculate=True):
+def refresh_plan(session, preview=None, *, read_context=None, recalculate=True, verified_state=None):
     from excel_import import recalculate_fis_import_preview
     version=session.current_version
     if not version:raise ImportValidationError('IMPORT_REVIEW_REQUIRED','Keine aktuelle Importversion.')
@@ -837,7 +839,7 @@ def refresh_plan(session, preview=None, *, read_context=None, recalculate=True):
     from athlete_quota import reconcile_tasks
     reconcile_tasks(session,preview)
     db.session.flush()
-    plan=build_plan(preview,read_context,version=version)
+    plan=build_plan(preview,read_context,version=version,verified_state=verified_state)
     preview['_workflow']={'state':'REVIEW','plan':plan}
     present_plan(preview,plan)
     preview['planStale']=False

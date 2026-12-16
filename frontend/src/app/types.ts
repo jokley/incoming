@@ -217,7 +217,7 @@ export interface Athlete extends AccommodationRateFields, AccommodationRequireme
   approvedQuotaContexts?: Array<{ nationCode: string; discipline: string; gender: string }>;
   disciplines?: string[];
   quotaDisciplines?: string[];
-  competitions?: Competition[];
+  competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName' | 'sport' | 'quotaDiscipline'> & Partial<Competition>>;
   stays?: Array<{ arrivalDate?: string | null; departureDate?: string | null; discipline?: string | null }>;
   lastname: string;
   firstname: string;
@@ -321,7 +321,9 @@ export interface RoomAssignment {
 export interface RoomBookingOccupant {
   id: string;
   roomBookingId: string;
-  athlete: Athlete;
+  athlete: Pick<Athlete, 'id' | 'firstname' | 'lastname' | 'nationCode' | 'gender' | 'function'
+    | 'single_room_status' | 'singleRoomQuotaExemptReason' | 'approvedQuotaDisciplines' | 'approvedQuotaContexts'
+    | 'accommodationRateCategory' | 'stayWindow'> & { competitions?: Pick<Competition, 'quotaDiscipline'>[] };
   role?: string | null;
 }
 

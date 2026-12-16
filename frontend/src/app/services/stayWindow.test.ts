@@ -64,7 +64,7 @@ test('person summary uses the server union while hotel rows and XLSX retain segm
  const union={...assessment,arrivalDate:'2027-03-02',departureDate:'2027-03-06',nightsBefore:2,nightsAfter:0,outsideNights:2};
  const athlete={id:'1',firstname:'Synthetic',lastname:'Overlap',nationCode:'AUT',stayWindow:union} as Athlete;
  const booking=(id:string,hotel:string,start:string,before:number)=>({id,hotel:{id:hotel,name:hotel},roomType:{id:'dz',name:'DZ',maxPersons:2},
-  checkInDate:start,checkOutDate:before===2?'2027-03-05':'2027-03-06',occupants:[{athlete:{...athlete,stayWindow:{...union,arrivalDate:start,nightsBefore:before,outsideNights:before}}}]} as RoomBooking);
+  checkInDate:start,checkOutDate:before===2?'2027-03-05':'2027-03-06',occupants:[{id,roomBookingId:id,athlete:{...athlete,stayWindow:{...union,arrivalDate:start,nightsBefore:before,outsideNights:before}}}]} as RoomBooking);
  const rows=createListRows([athlete],[booking('a','Hotel A','2027-03-02',2),booking('b','Hotel B','2027-03-03',1)]);
  assert.equal(rows[0].stayWindow,'+2 Nächte vor Unterkunftsfenster');
  assert.deepEqual(groupListRows(rows,'hotels').map(g=>g.rows[0].stayWindow),['+2 Nächte vor Unterkunftsfenster','+1 Nacht vor Unterkunftsfenster']);

@@ -26,6 +26,11 @@ def rows(model, condition):
         .order_by(*table.primary_key.columns)).mappings()]
 
 
+def approval_rows(session_ids, people):
+    decision_ids = {p[key] for p in people for key in ('single_room_decision_id', 'accommodation_rate_approval_id') if p[key]}
+    return rows(ImportApproval, sa.or_(ImportApproval.session_id.in_(session_ids), ImportApproval.id.in_(decision_ids)))
+
+
 def state(event_id, nation):
     """Bulk raw SQL avoids stale ORM snapshots and per-person evidence queries."""
     people = rows(Athlete, sa.and_(Athlete.event_id == event_id, Athlete.nation_code == nation))
@@ -52,7 +57,7 @@ def state(event_id, nation):
     decision_ids={p[k] for p in people for k in ('single_room_decision_id','accommodation_rate_approval_id') if p[k]}
     if decision_ids and db.session.query(ImportApproval.id).join(ImportSession).filter(ImportApproval.id.in_(decision_ids),ImportSession.event_id!=event_id).first():
         raise ImportValidationError('IMPORT_EVENT_MISMATCH','Eventfremde Genehmigungsreferenz.')
-    approvals = rows(ImportApproval, sa.or_(ImportApproval.session_id.in_(session_ids),ImportApproval.id.in_(decision_ids)))
+    approvals = approval_rows(session_ids, people)
     versions = rows(ImportSessionVersion, ImportSessionVersion.session_id.in_(session_ids))
     approval_history = rows(ImportSessionEvent, sa.and_(ImportSessionEvent.session_id.in_(session_ids),
         ImportSessionEvent.event_type == 'QUOTA_DECISION_REVISED_FROM'))
@@ -86,7 +91,7 @@ def input_fingerprint(preview):
         'singleRoomQuotaExemptOverrides','singleRoomQuotaExemptOverrideRevisions','carriedSingleRoomQuotaExemptKeys')}})
 
 
-def build_plan(preview, read_context, *, version=None, preserve_protected_removals=False):
+def build_plan(preview, read_context, *, version=None, preserve_protected_removals=False, verified_state=None):
     """The sole source of person/membership/deletion sets for review and apply."""
     from excel_import import _apply_person_record
     from approval_projection import ApprovalReadProjection
@@ -101,7 +106,13 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
     family = set(scope.get('families') or [scope.get('family')]) if scope.get('kind') == 'SPORT_FAMILY' else set()
     if scope.get('kind') not in {'FULL_NATION','SPORT_FAMILY'} or (scope['kind']=='SPORT_FAMILY' and (not family or not family <= {'Snowboard','Freestyle'})):
         raise ImportValidationError('IMPORT_SNAPSHOT_SCOPE_REQUIRED', 'Sportbereich nicht eindeutig. Ersetzungsbereich ausdrücklich wählen; kein Import durchgeführt.')
-    snapshot = state(event_id, nation)
+    snapshot = verified_state
+    if snapshot is None:
+        snapshot = state(event_id, nation)
+    else:
+        # A draft correction under the accommodation write lock only changes
+        # pending approvals among the rows that participate in the fingerprint.
+        snapshot = {**snapshot, 'approvals': approval_rows([row['id'] for row in snapshot['sessions']], snapshot['people'])}
     old = {p['id']:p for p in snapshot['people']}
     cancelled = {}
     strong_cancellations = set()
@@ -281,6 +292,7 @@ def verify_plan(preview, plan):
         source = {families.get(m['competition_id']) for m in current['mappings'] if m['import_code'] in preview.get('entriesColumns', [])}
         if len(source)==1 and None not in source and any(families.get(m['competitionId']) not in source for m in plan['memberships']['remove']):
             raise ImportValidationError('IMPORT_SNAPSHOT_SCOPE_REQUIRED', 'Alter Prüfstand würde einen anderen Sportbereich entfernen. Dateien mit eindeutigem Ersetzungsbereich erneut prüfen.')
+    return current
 
 
 

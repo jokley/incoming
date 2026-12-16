@@ -717,8 +717,7 @@ def test_unchanged_joint_recheck_preserves_staged_tariff_and_stay_corrections(ow
         assert key in before[field] and after[field] == before[field]
     person = next(p for p in after['people'] if p['matchKey'] == key)
     assert person['accommodationRateCategory'] == 'SPECIAL'
-    from email.utils import parsedate_to_datetime
-    assert parsedate_to_datetime(person['arrivalDate']).date().isoformat() == '2027-03-05'
+    assert person['arrivalDate'] == '2027-03-05'
     assert {i: db.session.get(ImportSessionVersion, i).preview_json for i in source_ids} == sources
     assert Athlete.query.count() == 0
 

@@ -23,6 +23,7 @@ test('actual API facade applies context to JSON, multipart, globals and download
     () => api.getOfficialQuotaOverview({nationCode:'AUT',discipline:'Ski Cross',gender:'M'}),
     () => api.getAuditEvents(), () => api.previewFisImport([], true, undefined, '7')]) await call();
   assert.ok(calls.slice(2).every(c => new Headers(c.init?.headers).get('X-Championship-Event-ID') === '7'));
+  assert.ok(calls.some(call => call.url.endsWith('/import/sessions?view=summary')));
   const overviewCall=calls.find(c=>c.url.includes('includeUnallocated=true'));
   assert.ok(overviewCall);
   assert.match(overviewCall.url,/nationCode=AUT/);
@@ -37,6 +38,14 @@ test('actual API facade applies context to JSON, multipart, globals and download
   const multipart = calls[personCallCount-1]!;
   assert.equal(new Headers(multipart.init?.headers).has('Content-Type'), false);
   assert.equal((multipart.init!.body as FormData).get('eventId'), '7');
+  await api.getAthletes('planning');
+  await api.getAthleteDirectory();
+  await api.getAthlete('42');
+  for (const suffix of ['/athletes?view=overview', '/athletes?view=planning',
+                        '/athletes?view=directory', '/athletes/42']) {
+    assert.ok(calls.some(call => call.url.endsWith(suffix)
+      && new Headers(call.init?.headers).get('X-Championship-Event-ID') === '7'));
+  }
   const object = { objectType: 'athletes', objectId: '42' };
   const auditStart = calls.length;
   await api.getAuditEvents(1, { ...object, perPage: 1, latestOnly: true });

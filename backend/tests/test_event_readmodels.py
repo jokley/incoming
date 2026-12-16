@@ -200,10 +200,22 @@ def test_dashboard_session_summary_never_recalculates_nations(inventory, monkeyp
         raise AssertionError('Summary reads must not reevaluate imported nations')
     monkeypatch.setattr('app.recalculate_fis_import_preview',forbidden)
     before=snapshot(ImportApproval)+snapshot(ImportSessionVersion)+snapshot(Athlete)
-    response=app.test_client().get('/api/import/sessions')
+    statements = []
+    def collect(*args):
+        statements.append(args[2].lower())
+
+    engine = db.engine
+    sql_event.listen(engine, 'before_cursor_execute', collect)
+    try:
+        response = app.test_client().get('/api/import/sessions?view=summary')
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', collect)
     assert response.status_code==200,response.json
     assert [r['id'] for r in response.json]==[str(own.id)]
-    assert response.json[0]['status']=='IMPORTED'
+    assert response.json == [dict(id=str(own.id), nation=own.nation, discipline=own.discipline,
+                                  status='IMPORTED', version=own.current_version.version)]
+    assert not any('preview_json' in sql or 'import_session_event' in sql or 'import_approval' in sql
+                   for sql in statements)
     assert snapshot(ImportApproval)+snapshot(ImportSessionVersion)+snapshot(Athlete)==before
 
 
@@ -219,6 +231,34 @@ def test_multiple_memberships_do_not_multiply_accommodation_people(inventory):
     assert client.get('/api/fis/official-quotas').json==before
     assert len(client.get('/api/athletes').json)==4
     assert all(len(row['competitions'])==2 for row in client.get('/api/athletes').json)
+
+
+def test_athlete_views_preserve_operational_fields_and_detail_edit(inventory):
+    _, _, _, _, people, _, _ = inventory
+    athlete = people[0][0]
+    athlete.phone = 'fixture contact'
+    db.session.commit()
+    client = app.test_client()
+    full = client.get('/api/athletes').json
+    overview = client.get('/api/athletes?view=overview').json
+    planning = client.get('/api/athletes?view=planning').json
+    directory = client.get('/api/athletes?view=directory').json
+    assert directory == [{k: row[k] for k in ('id', 'firstname', 'lastname')} for row in full]
+    for expected, compact, plan in zip(full, overview, planning, strict=True):
+        assert 'phone' not in compact
+        assert 'competitions' not in plan and 'stayWindow' not in plan
+        for field in ('id', 'stays', 'assignment', 'accommodationCoverage', 'workflowStatus', 'importChangeTypes'):
+            assert compact[field] == plan[field] == expected[field]
+        assert compact['stayWindow'] == expected['stayWindow']
+        assert compact['competitions'] == [{key: member[key] for key in
+            ('id', 'name', 'displayName', 'sport', 'quotaDiscipline')} for member in expected['competitions']]
+    path = f'/api/athletes/{athlete.id}'
+    assert client.get(path).json['phone'] == athlete.phone
+    bookings_before = snapshot(RoomBooking)
+    updated = client.patch(path, json={'internalNote': 'Geprüfter Aufenthalt'})
+    assert updated.status_code == 200, updated.json
+    assert client.get(path).json['internalNote'] == 'Geprüfter Aufenthalt'
+    assert snapshot(RoomBooking) == bookings_before
 
 
 def test_manual_tariff_requirement_and_single_flags_survive_all_readmodels(inventory):

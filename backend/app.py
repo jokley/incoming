@@ -2619,9 +2619,18 @@ def confirm_previewed_fis_import():
 @app.route('/api/import/sessions', methods=['GET'])
 def list_import_sessions():
     configured_event_id()  # Operational history cannot select an event without deployment configuration.
-    if has_request_context() and request.args.get('view') == 'queue':
+    view = request.args.get('view') if has_request_context() else None
+    if view == 'queue':
         from imports.workflow import import_queue_rows
         return jsonify(import_queue_rows(import_event_id(), request.args.get('decisionId', type=int)))
+    if view == 'summary':
+        rows = (db.session.query(ImportSession.id, ImportSession.nation, ImportSession.discipline,
+                                 ImportSession.status, ImportSessionVersion.version)
+                .outerjoin(ImportSession.current_version)
+                .filter(ImportSession.event_id == import_event_id())
+                .order_by(ImportSession.created_at.desc()).all())
+        return jsonify([dict(id=str(row.id), nation=row.nation, discipline=row.discipline,
+                             status=row.status, version=row.version or 0) for row in rows])
     from sqlalchemy.orm import selectinload
     sessions = ImportSession.query.filter_by(event_id=import_event_id()).options(
         selectinload(ImportSession.current_version), selectinload(ImportSession.versions),
@@ -2810,18 +2819,18 @@ def check_import_correction(session, preview, data):
     reason = data.get('reason', '')
     if not isinstance(reason, str) or len(reason.strip()) > 500:
         raise ImportValidationError('INVALID_CORRECTION_REASON', 'Die Begründung darf höchstens 500 Zeichen enthalten.')
+    verified_state = None
     if 'versionId' in data or 'planDigest' in data:
         plan = (preview.get('_workflow') or {}).get('plan') or {}
         if (str(data.get('versionId')) != str(session.current_version_id)
                 or not plan.get('digest') or data.get('planDigest') != plan['digest']):
             raise ImportValidationError('STALE_PREVIEW', 'Der Importentwurf wurde geändert. Bitte erneut öffnen und prüfen.')
-        verify_plan(preview, plan)
-    return reason.strip()
+        verified_state = verify_plan(preview, plan)
+    return reason.strip(), verified_state
 
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key):
-    from copy import deepcopy
     from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence
     from imports.identity import _find_existing_athlete
     from imports.read_context import ImportReadContext
@@ -2842,7 +2851,7 @@ def stage_accommodation_requirement(session_id, person_key):
         return jsonify(error=INVALID_REQUIREMENT), 400
     preview = json.loads(session.current_version.preview_json or '{}')
     validate_session_event(session, preview)
-    raw = _import_session_raw_preview(session)
+    _import_session_raw_preview(session)
     target = next((p for p in preview.get('people', []) if p.get('matchKey') == person_key), None)
     if target is None:
         return jsonify(error='Person is not part of the current import version'), 404
@@ -2852,7 +2861,7 @@ def stage_accommodation_requirement(session_id, person_key):
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
     try:
-        reason = check_import_correction(session, preview, data)
+        reason, verified_state = check_import_correction(session, preview, data)
     except ImportValidationError as exc:
         return jsonify(exc.to_dict()), 409
     requested = None
@@ -2932,7 +2941,7 @@ def stage_accommodation_requirement(session_id, person_key):
         if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
                 for issue in preview.get('sharedAccommodationIssues', []))):
-            if not deferred_source_decision and (target.get('sharedWithName') or any(
+            if requested == 'REQUIRED' and not deferred_source_decision and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
                     for room in preview.get('rooms', []))):
@@ -2951,14 +2960,9 @@ def stage_accommodation_requirement(session_id, person_key):
             override['beforeNoDispo'] = (previous.get('beforeNoDispo') if previous.get('requirement') == 'NO_DISPO'
                                          else previous.get('requirement'))
         overrides[person_key] = override
-    preview['_currentApprovalIds'] = [a.id for a in session.current_approvals]
-    staged_raw = deepcopy(raw) if raw else None
+    preview['_currentApprovalIds'] = [a.id for a in review_approvals(session, preview)]
     if previous.get('requirement') == 'UNRESOLVED':
         target.update(previous.get('roomWish', {}))
-        if staged_raw:
-            raw_target = next((p for p in staged_raw['people'] if p['matchKey'] == person_key), None)
-            if raw_target is not None:
-                raw_target.update(previous.get('roomWish', {}))
     try:
         recalculate_fis_import_preview(preview, read_context=read_context)
         if operative is not None:
@@ -2968,13 +2972,6 @@ def stage_accommodation_requirement(session_id, person_key):
                 return jsonify(message=issue['message'], field=issue['details']['field']), 409
         if any(e.get('code') == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' and e.get('details', {}).get('personKey') == person_key for e in preview.get('errors', [])):
             raise RequirementConflict(f"{target['accommodationRequirement']}_HAS_BOOKINGS", BOOKING_MESSAGE)
-        if staged_raw:
-            if operative is None:
-                staged_raw['accommodationRequirementOverrides'] = preview['accommodationRequirementOverrides']
-            else:
-                staged_raw['operativeAccommodationOverrides'] = preview['operativeAccommodationOverrides']
-            staged_raw['_currentApprovalIds'] = preview['_currentApprovalIds']
-            recalculate_fis_import_preview(staged_raw, read_context=read_context)
     except ImportValidationError as exc:
         db.session.rollback()
         return jsonify(exc.to_dict()), 409
@@ -2989,34 +2986,42 @@ def stage_accommodation_requirement(session_id, person_key):
                if confirmed_unchanged else 'Unterkunftsbedarf manuell geändert'),
         description=json.dumps({'personKey': person_key, 'old': old, 'new': new, 'released': operative is None and data.get('accommodationRequirement') is None,
                                  'reason': reason, 'sourceRows': target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id, 'row': target.get('sourceRowNumber', target.get('rowNumber'))}]}, ensure_ascii=False, default=str), username=current_user().username))
-    for approval in list(session.current_approvals):
-        details = json.loads(approval.quota_details_json or '{}')
-        if approval.decision == 'PENDING' and (details.get('singleRoomCandidates') or 'Single Rooms' in approval.description):
-            db.session.delete(approval)
+    pending = []
+    for approval in session.current_approvals:
+        if approval.decision == 'PENDING':
+            details = json.loads(approval.quota_details_json or '{}')
+            if details.get('singleRoomCandidates') or 'Single Rooms' in approval.description:
+                pending.append((approval, details))
+    tasks_changed = False
     for issue in preview.get('warnings', []):
         if issue['code'] == 'QUOTA_SINGLE_ROOMS_EXCEEDED' and issue.get('details', {}).get('openExcessCount', issue.get('details', {}).get('excessCount', 0)) > 0:
             details = dict(issue['details'])
             preserved = {p['personKey'] for p in details.get('preservedApprovedPeople', [])}
-            details['singleRoomCandidates'] = [p for p in details.get('singleRoomCandidates', []) if p['personKey'] not in preserved]
+            details['singleRoomCandidates'] = [p for p in details['singleRoomCandidates'] if p['personKey'] not in preserved]
             details['excessCount'] = details.get('openExcessCount', details.get('excessCount', 0))
+            match = next((i for i, (approval, saved) in enumerate(pending)
+                          if approval.approval_type == issue['code'] and approval.description == issue['message']
+                          and saved == details), None)
+            if match is not None:
+                pending.pop(match)
+                continue
             db.session.add(ImportApproval(session_id=session.id, version_id=session.current_version_id,
                 nation=session.nation, approval_type=issue['code'], description=issue['message'],
                 quota_details_json=json.dumps(details, ensure_ascii=False), decision='PENDING', username=current_user().username))
-    db.session.flush()
-    db.session.expire(session, ['approvals'])
+            tasks_changed = True
+    for approval, _ in pending:
+        db.session.delete(approval)
+    if tasks_changed or pending:
+        db.session.flush()
+        db.session.expire(session, ['approvals'])
     session.status = ('DRAFT' if preview.get('errors') else 'WAITING_FOR_NATION'
         if any(a.decision == 'PENDING' for a in session.current_approvals) else 'PROFESSIONALLY_REVIEWED')
-    # Rebuilding pending tasks can change the candidate set. Recalculate when
-    # it does. The roster and booking snapshot is shared under the write lock.
-    approval_ids = {a.id for a in review_approvals(session, preview)}
-    refresh_plan(session, preview, read_context=read_context,
-                 recalculate=approval_ids != set(preview['_currentApprovalIds']))
+    # Only pending tasks were rebuilt. Approved evidence is already applied.
+    refresh_plan(session, preview, read_context=read_context, recalculate=False, verified_state=verified_state)
     payload = _current_session_payload(session, include_preview=True, read_context=read_context,
                                        share_detail_context=True, freshly_planned=True,
                                        include_history=request.args.get('view') != 'workspace')
     db.session.commit()
-    if staged_raw:
-        PREVIEW_STORE[session.current_version.preview_token] = staged_raw
     return jsonify(payload)
 
 
@@ -3044,7 +3049,7 @@ def stage_accommodation_rate(session_id, person_key):
     read_context = ImportReadContext(session.event_id)
     existing = _find_existing_athlete(target, read_context.athlete_maps)
     try:
-        reason = check_import_correction(session, preview, data)
+        reason, _ = check_import_correction(session, preview, data)
         if 'versionId' in data and (
                 target.get('accommodationRequirement') in NO_BOOKABLE_DEMAND
                 or target.get('accommodationRateSource') == 'APPROVAL'
@@ -3691,7 +3696,7 @@ def recheck_import_session(session_id):
                     or str(data.get('versionId')) != str(session.current_version_id) or not data.get('planDigest')):
                 return jsonify(error='STALE_PREVIEW', message='Bitte den gemeinsamen Entwurf erneut öffnen.'), 409
             try:
-                reason = check_import_correction(session, previous, data)
+                reason, _ = check_import_correction(session, previous, data)
                 fresh = merge_submission_previews(versions, read_context=read_context)
                 if 'staySectionsPersonKey' in data:
                     from imports.shared_accommodation import confirm_stay_sections

@@ -301,7 +301,7 @@ def test_internal_save_rejects_foreign_existing_object_before_changes(inventory)
     assert snapshot(RoomBooking)==before
 
 
-@pytest.mark.parametrize('path',['/api/room-bookings/grouped','/api/assignments/planning-view'])
+@pytest.mark.parametrize('path',['/api/room-bookings/grouped','/api/room-bookings/grouped?view=overview','/api/assignments/planning-view'])
 def test_corrupt_legacy_occupant_is_not_serialized(inventory,path):
     _,_,_,_,people,bookings,_=inventory
     # Deliberately bypass ORM checks to represent an already corrupt legacy DB.

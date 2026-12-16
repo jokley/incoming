@@ -163,21 +163,18 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
   }, [athlete, open]);
 
   const [fieldError, setFieldError] = useState<{field: string; message: string}>();
-  const [deviations, setDeviations] = useState<Athlete['operativeAccommodationDeviations']>();
-  const [reportedRequests, setReportedRequests] = useState<Athlete['reportedAccommodationRequests']>();
+  const [details, setDetails] = useState<Athlete>();
+  const deviations = details?.operativeAccommodationDeviations;
+  const reportedRequests = details?.reportedAccommodationRequests;
   const athleteId = athlete?.id;
   useEffect(() => {
-    setReportedRequests(undefined);
+    setDetails(undefined);
     if (!open || !athleteId) return;
     let active = true;
-    setDeviations(undefined);
     setFieldError(undefined);
     void api.getAthlete(athleteId).then(person => {
-      if (active) {
-        setReportedRequests(person.reportedAccommodationRequests);
-        setDeviations(person.operativeAccommodationDeviations);
-      }
-    }).catch(() => { if (active) setReportedRequests(undefined); });
+      if (active) setDetails(person);
+    }).catch(() => { if (active) setDetails(undefined); });
     return () => { active = false; };
   }, [open, athleteId]);
 
@@ -557,14 +554,14 @@ function AthleteDialog({ athlete, open, onClose, onShowDecision, onUpdate, onNex
 
         <DialogSection icon={<ClipboardList size={18} />} title="Import und EZ-Entscheidung">
           <FieldGrid>
-            <ReadonlyField label="Importdatum" value={date(athlete?.athletesLastSeenAt)} />
+            <ReadonlyField label="Importdatum" value={date(details?.athletesLastSeenAt)} />
             <ReadonlyField label="Importstatus" value={athlete ? importLabel(athlete) : undefined} />
             <Box><Typography variant="caption" color="text.secondary">Einzelzimmerstatus</Typography><Box sx={{ mt: 0.75 }}><SingleRoomAssignmentBadges status={athlete?.single_room_status} countsAsSingle={athlete?.assignment?.countsAsSingle} exemptReason={athlete?.singleRoomQuotaExemptReason} /></Box></Box>
             {athlete?.single_room_decision_id && <Box sx={{ display: 'flex', alignItems: 'end' }}><Button size="small" variant="text" onClick={() => { onClose(); onShowDecision(String(athlete.single_room_decision_id)); }}>Entscheidung anzeigen</Button></Box>}
           </FieldGrid>
         </DialogSection>
 
-        <ActivityInfoBlock entityType="athletes" entityId={athlete?.id} createdAt={athlete?.entryDate} updatedAt={athlete?.lastUpdate} />
+        <ActivityInfoBlock entityType="athletes" entityId={athlete?.id} createdAt={details?.entryDate} updatedAt={details?.lastUpdate} />
       </Stack>
     </DialogContent>
     {saveError && <Alert severity="error" sx={{ mx: 3, mt: 2 }}>{saveError}</Alert>}
