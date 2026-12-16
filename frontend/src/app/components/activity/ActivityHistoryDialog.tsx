@@ -16,7 +16,7 @@ export function ActivityHistoryDialog({ entityType, entityId, onClose }: { entit
   useEffect(() => {
     if (!entityType || !entityId) return;
     let active = true;
-    Promise.all([api.getAthletes().catch(() => []), api.getHotels().catch(() => []), api.getRoomTypes().catch(() => []), api.getEvents().catch(() => []), api.getImportSessions().catch(() => [])])
+    Promise.all([api.getAthleteDirectory().catch(() => []), api.getHotels().catch(() => []), api.getRoomTypes().catch(() => []), api.getEvents().catch(() => []), api.getImportSessions().catch(() => [])])
       .then(([athletes, hotels, roomTypes, eventItems, importSessions]) => {
         if (active) setContext({ athletes, hotels, roomTypes, events: eventItems, importSessions });
       });

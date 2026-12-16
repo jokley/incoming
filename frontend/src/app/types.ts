@@ -217,7 +217,7 @@ export interface Athlete extends AccommodationRateFields, AccommodationRequireme
   approvedQuotaContexts?: Array<{ nationCode: string; discipline: string; gender: string }>;
   disciplines?: string[];
   quotaDisciplines?: string[];
-  competitions?: Competition[];
+  competitions?: Array<Pick<Competition, 'id' | 'name' | 'displayName' | 'sport' | 'quotaDiscipline'> & Partial<Competition>>;
   stays?: Array<{ arrivalDate?: string | null; departureDate?: string | null; discipline?: string | null }>;
   lastname: string;
   firstname: string;

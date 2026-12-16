@@ -131,7 +131,7 @@ export function Dashboard() {
 
       try {
         const [athletesData, hotelsData, roomTypesData, eventsData, assignmentsData] = await Promise.all([
-          api.getAthletes(),
+          api.getAthletes('planning'),
           api.getHotels(),
           api.getRoomTypes(),
           api.getEvents(),
