@@ -3752,23 +3752,24 @@ def recheck_import_session(session_id):
     session.status='PROFESSIONALLY_REVIEWED'
     read_context = read_context or ImportReadContext(session.event_id)
     preview = refresh_plan(session, preview, read_context=read_context)
-    # The existing checks already ran on this snapshot. Only a change to the
-    # approvals requires rebuilding the preview and its plan evidence.
+    # This only replaces pending tasks. Approved evidence and the booking
+    # snapshot already informed the preview, but the plan needs the new task IDs.
     reconcile_single_room_tasks(session, preview)
     if {a.id for a in review_approvals(session, preview)} != set(preview['_currentApprovalIds']):
-        preview = refresh_plan(session, preview, read_context=read_context)
+        preview = refresh_plan(session, preview, read_context=read_context, recalculate=False)
     if source_version and not session.current_approvals:
         session.status='PROFESSIONALLY_REVIEWED'
     from import_control import build_import_control, record_clarification_corrections
-    control = build_import_control(preview, read_context)
-    record_clarification_corrections(session, preview, control, current_user().username)
+    if any(entry.event_type == 'NATION_QUESTION' for entry in session.history):
+        control = build_import_control(preview, read_context)
+        record_clarification_corrections(session, preview, control, current_user().username)
 
     db.session.add(ImportSessionEvent(session_id=session.id,version_id=session.current_version_id,event_type='RECHECKED',
         title='Geparste Meldung erneut geprüft',description='Aktueller Datenstand, keine Personenänderung. Excel wird nicht erneut geparst.',username=current_user().username))
     db.session.flush()
     db.session.expire(session, ['history'])
     response = jsonify(_current_session_payload(session, include_preview=True, read_context=read_context,
-                                               share_detail_context=True))
+                                               share_detail_context=True, freshly_planned=True))
     db.session.commit()
     return response
 

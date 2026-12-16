@@ -211,13 +211,13 @@ def _clarification_source_views(session, preview, control, *, read_context=None)
     for selected, combined in selections:
         data, projected = {}, {}
         try:
-            data = merge_submission_previews(list(selected.values()), read_context=context) if combined else load_version_preview(
+            data = merge_submission_previews(list(selected.values()), read_context=context, copy_result=False) if combined else load_version_preview(
                 next(iter(selected.values())), read_context=context)
             if not combined:
                 source_errors[next(iter(selected.values())).id] = data.get('errors', [])
             validate_session_event(session, data)
-            for person in data.get('people', []):
-                resolve_saved_quota_memberships(person, read_context=context)
+            data = {**data, 'people': [resolve_saved_quota_memberships(dict(person), read_context=context)
+                                      for person in data.get('people', [])]}
             projected = build_import_control(data, context)
             valid = not data.get('errors')
             if valid and combined:
