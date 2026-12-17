@@ -1,5 +1,6 @@
 import { matchesCompetitionSelection } from '../services/athleteCompetitionFilters.ts';
 import { requiresAccommodation } from '../services/accommodationRequirement.ts';
+import { explicitRoomRequest } from '../services/assignmentPresentation.ts';
 import { bookingInventoryId, buildHotelRiskRows, inventoryRoomCategory } from '../services/planningCalculations.ts';
 import {stayWindowDeviationText,stayWindowHotelNote} from '../services/stayWindow.ts';
 import { personAccommodation } from '../services/personAccommodation.ts';
@@ -23,6 +24,7 @@ export interface ListRow {
   contingent: string;
   room: string;
   roomType: string;
+  roomWish: 'EZ' | 'DZ' | '—';
   roomNote?: string;
   name: string;
   nation: string;
@@ -259,6 +261,7 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       };
     });
     const firstSegment = segments[0];
+    const roomWish = explicitRoomRequest(athlete.roomType);
     const compactDisciplines = [...new Set(athlete.competitions?.map(dispositionCompetitionGroup).filter(Boolean))];
     const surchargeLabel = (reason?: 'SPECIAL_RATE' | 'APPROVED_EXTRA_SINGLE') =>
       accommodationSurchargeLabel(athlete, surchargeEvidence.get(athlete.id), reason);
@@ -274,6 +277,7 @@ export function createListRows(athletes: Athlete[], bookings: RoomBooking[], hot
       accommodationStatus: personAccommodation(athlete).label,
       room: firstSegment?.room || (athlete.accommodationRequirement==='UNRESOLVED'?'Unterkunftsbedarf offen':athlete.accommodationRequirement==='NO_DISPO'?'Nicht einplanen':athlete.accommodationRequirement==='NO_ROOM'?'Kein Zimmer benötigt':'—'),
       roomType: firstSegment?.roomType || value(athlete.roomType),
+      roomWish: roomWish === 'EZ' || roomWish === 'DZ' ? roomWish : '—',
       name: `${athlete.lastname}, ${athlete.firstname}`,
       nation: value(athlete.nationCode),
       gender: listGender(athlete.gender),
@@ -345,6 +349,7 @@ export function filterListRows(rows: ListRow[], kind: ListKind, filters: ListFil
         'single-room': row.quotaEvaluation === 'EZ' || row.segments.some(segment => segment.countsAsSingle) || row.singleRoomPending,
         surcharge: row.surcharge.startsWith('Mehrpreis vorhanden'),
         'without-room': !row.assigned && requiresAccommodation(row), 'no-room': row.accommodationRequirement === 'NO_ROOM',
+        'no-dispo': row.accommodationRequirement === 'NO_DISPO',
       };
       if (!hints.some(hint => flags[hint])) return false;
     }
