@@ -996,7 +996,8 @@ test('joint Official decisions and edited stays are saved once in the existing p
       assert.equal(route.request().method(), 'PATCH');
       const body = route.request().postDataJSON();
       assert.equal(body.accommodationRequirement, 'REQUIRED');
-      assert.equal(body.sharedWithName, undefined);
+      assert.equal(body.operativeAccommodation.roomType, 'Double alone');
+      assert.equal(body.accommodationRateCategory, 'SPECIAL');
       assert.equal(body.planDigest, `plan-${revision}`);
       housingSaved = true;
       return route.fulfill({json:session()});
@@ -1016,7 +1017,7 @@ test('joint Official decisions and edited stays are saved once in the existing p
   await dialog.getByRole('combobox',{name:'Aufenthalt',exact:true}).click();
   await page.getByRole('option',{name:/Freestyle · 2027-03-06/}).click();
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
-  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  await page.getByText('Keine offenen Befunde in diesem Prüfstand.',{exact:true}).waitFor();
   assert.match(await dialog.getByRole('combobox',{name:/^Funktion/}).innerText(), /Snowboard · NSA Team Coach/);
   assert.deepEqual(submissionsSaved,['function','stay']);
 
@@ -1033,7 +1034,7 @@ test('joint Official decisions and edited stays are saved once in the existing p
   assert.equal(await dialog.getByLabel('Anreise',{exact:true}).count(),2);
   await partners.nth(1).fill('Partner Edited');
   await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
-  await dialog.getByRole('button',{name:'Speichern',exact:true}).waitFor();
+  await page.getByText('Keine offenen Befunde in diesem Prüfstand.',{exact:true}).waitFor();
   assert.equal(await partners.nth(1).inputValue(),'Partner Edited');
 
   sectionMode = false;
@@ -1042,6 +1043,10 @@ test('joint Official decisions and edited stays are saved once in the existing p
   await dialog.getByText('FIS-Quellen & Verlauf',{exact:true}).click();
   await dialog.getByRole('button',{name:'Vorschlag ins Formular übernehmen'}).first().click();
   assert.match(await dialog.getByRole('combobox',{name:/Unterkunftsbedarf/}).innerText(), /Unterkunft benötigt/);
-  await dialog.getByRole('button',{name:'Speichern',exact:true}).click();
+  await dialog.getByRole('combobox',{name:/Zimmertyp/}).click();
+  await page.getByRole('option',{name:'Doppelzimmer (Einzelbelegung)',exact:true}).click();
+  await dialog.getByRole('combobox',{name:/Unterkunftstarif/}).click();
+  await page.getByRole('option',{name:'Sondertarif',exact:true}).click();
+  await dialog.getByRole('button',{name:'Speichern & weiter',exact:true}).click();
   assert.equal(housingSaved,true);
 });

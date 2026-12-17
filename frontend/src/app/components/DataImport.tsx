@@ -298,7 +298,7 @@ export function DataImport() {
       setSelected(approved);
       setPreview(approved.preview ?? null);
       updateQueue(approved);
-      const result = await api.importSession(takeover.sessionId, takeover.versionId, takeover.plan.digest);
+      const result = await api.importSession(takeover.sessionId, takeover.versionId, approved.preview?.changePlan?.digest ?? takeover.plan.digest);
       setTakeover(null);
       setSuccess(importConfirmationMessage(result));
       const imported = {...approved, status: 'IMPORTED' as const};
@@ -369,21 +369,20 @@ export function DataImport() {
     const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
     setSavingTask(true);
     try {
-      const renewedReview = correction.field === 'official' || correction.field === 'staySections';
-      const updated = correction.field === 'staySections'
+      const renewedReview = Object.keys(correction).length === 1 && Boolean(correction.official || correction.staySections);
+      const sources = Object.values(preview.submissionSources ?? {}).map(String);
+      const updated = renewedReview && correction.staySections
         ? await api.recheckImportSession(selected.id, {...review,
-          sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String), staySectionsPersonKey: key, staySections: correction.value,
+          sourceVersionIds: sources, staySectionsPersonKey: key, staySections: correction.staySections,
         })
-        : correction.field === 'official'
-        ? await api.recheckImportSession(selected.id, {
-          ...review, sourceVersionIds: Object.values(preview.submissionSources ?? {}).map(String),
-          officialFieldReview: {fields: correction.value, personKey: key},
+        : renewedReview && correction.official
+        ? await api.recheckImportSession(selected.id, {...review, sourceVersionIds: sources,
+          officialFieldReview: {fields: correction.official, personKey: key},
         })
-        : correction.field === 'requirement'
-        ? await api.stageAccommodationRequirement(selected.id, key, correction.value, review)
-        : correction.field === 'rate'
-          ? await api.stageAccommodationRate(selected.id, key, correction.value, review)
-          : await api.stageOperativeAccommodation(selected.id, key, correction.value, review);
+        : await api.stageOperativeAccommodation(selected.id, key, {
+          accommodationRequirement: correction.requirement, accommodationRateCategory: correction.rate,
+          operativeAccommodation: correction.operative, officialFields: correction.official, staySections: correction.staySections,
+        }, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
       const next = advance ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
       if (renewedReview) {
@@ -640,7 +639,7 @@ export function DataImport() {
               {preview?.quotaRulesChanged&&<InfoPanel tone="warning" title="Quotenregeln wurden geändert">Vor der Freigabe erneut prüfen. Die ursprüngliche Review-Version bleibt erhalten.</InfoPanel>}
               {preview?.planStale&&<p role="alert" className="text-sm font-semibold text-[var(--ops-warning)]">Prüfstand veraltet. Erneut prüfen und anschließend neu freigeben.</p>}
               {preview?.errors.length && workspace!=='Aufgaben' ? <p className="text-sm text-[var(--ops-error)]">
-                {preview.errors.length} {preview.errors.length === 1 ? 'blockierender Importfehler' : 'blockierende Importfehler'} <button type="button" disabled={navigationBusy||editorOpen} className="ml-2 font-semibold underline" onClick={()=>switchArea('Aufgaben')}>Aufgaben öffnen</button>
+                {preview.errors.length} {preview.errors.length === 1 ? 'offener Befund' : 'offene Befunde'} <button type="button" disabled={navigationBusy||editorOpen} className="ml-2 font-semibold underline" onClick={()=>switchArea('Aufgaben')}>Aufgaben öffnen</button>
               </p> : null}
               {closedImportStatuses.has(selected.status) && <InfoPanel tone="info" title="Importsession geschlossen">Historische Entscheidungen bleiben erhalten. Für eine neue Prüfung Dateien erneut hochladen.</InfoPanel>}
               <section aria-label="Import" hidden={workspace!=='Import'} className="space-y-3">
@@ -816,7 +815,7 @@ function Workflow({session,upload,action,actionStep,secondaryAction}:{session:Im
 }
 
 function primaryActionStep(session:ImportSession, files:File[], preview:FisImportPreview|null):WorkflowStep['id'] {
-  if(files.length||(session.submissions?.length??0)>1&&nationReviewSelection({...session,preview:preview??undefined})||!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan||preview.errors.length)return 'validation';
+  if(files.length||(session.submissions?.length??0)>1&&nationReviewSelection({...session,preview:preview??undefined})||!preview||preview.planStale||preview.quotaRulesChanged||!preview.changePlan)return 'validation';
   return 'import';
 }
 
@@ -847,22 +846,20 @@ export function SessionPrimaryAction({canWrite=true,session,preview,files,loadin
   const pending = session.approvals.find(approval => approval.decision === 'PENDING');
   const disabled = !canWrite || loading || confirming;
   if (files.length) return <OpsButton onClick={onPreview} disabled={disabled || files.length < 2}>Dateien prüfen</OpsButton>;
-  const needsJointReview = (session.submissions?.length ?? 0) > 1 && (
-    preview?.errors.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT')
-    || nationReviewSelection({...session, preview:preview ?? undefined}));
+  const needsJointReview = (session.submissions?.length ?? 0) > 1
+    && nationReviewSelection({...session, preview:preview ?? undefined});
+  if (session.status === 'IMPORTED' && preview?.changePlan?.people.withheld?.some(item => item.groupKey))
+    return <OpsButton onClick={onRecheck} disabled={disabled}>Zurückgestellte Personen prüfen</OpsButton>;
   if (session.status === 'IMPORTED' && !hasOpenSubmissions(session) && !pending && !preview?.planStale && !preview?.quotaRulesChanged) return null;
   if (needsJointReview) return <OpsButton onClick={onRecheck} disabled={disabled}>Gemeinsame Prüfung fortsetzen</OpsButton>;
   if (!preview?.changePlan || preview.planStale || preview.quotaRulesChanged) return <OpsButton onClick={onRecheck} disabled={disabled}>Prüfung fortsetzen</OpsButton>;
   if (session.status === 'IMPORTED') return <OpsButton onClick={onRecheck} disabled={disabled}>Erneut prüfen</OpsButton>;
   const openQuestion = session.nationClarifications?.items.some(i => i.required && i.state === 'OPEN' && i.relevant !== false);
   return <div className="flex flex-wrap items-center gap-2">
-    <OpsButton className="border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)]" onClick={onImport} disabled={disabled || preview.errors.length > 0}>
-      Importieren ({importPersonCount(preview.changePlan)} Personen)
+    <OpsButton className="border-[var(--ops-primary)] bg-[var(--ops-tone-primary-surface)]" onClick={onImport} disabled={disabled}>
+      {preview.errors.length ? 'Übernahme prüfen' : `Importieren (${importPersonCount(preview.changePlan)} Personen)`}
     </OpsButton>
-    {preview.errors.length > 0 && <>
-      <OpsButton onClick={onRecheck} disabled={disabled}>Prüfstand erneut prüfen</OpsButton>
-      <span role="status">Bitte die blockierenden Fehler im Prüfstand bearbeiten.</span>
-    </>}
+    {preview.errors.length > 0 && <span>Der Änderungsplan zeigt, welche Personen übernommen werden können.</span>}
     {pending && <OpsButton disabled={disabled} onClick={() => onOpenTask(buildOperationsTask(session, pending))}>Entscheidungen bearbeiten</OpsButton>}
     {openQuestion && <OpsButton disabled={disabled} onClick={onOpenQuestions
       ?? (() => document.getElementById('nation-clarifications')?.scrollIntoView({block:'center'}))}>Rückfrage klären</OpsButton>}

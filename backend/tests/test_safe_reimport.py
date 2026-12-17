@@ -1461,3 +1461,55 @@ def test_booked_person_can_keep_accommodation_and_import_other_people(events):
     repeated = upload(event, changed=changed, session_id=sid)
     run(repeated, event)
     assert person.arrival_date == booked.check_in_date
+
+
+def test_takeover_withholds_booked_no_room_person_and_imports_independent_person(events):
+    event = events[0]
+    run(upload(event, ('9300953',)), event)
+    person = Athlete.query.filter_by(fis_code='9300953').one()
+    person_id, booked = person.id, booking([person]).id
+
+    def change_source(rows):
+        rows[0]['Room_type'] = 'No Room'
+
+    client = app.test_client()
+    for expected_new in (1, 0):
+        draft = upload(event, changed=change_source, valid=False)
+        path = f"/api/import/sessions/{draft['session']['id']}"
+        assert {issue['code'] for issue in draft['errors']} == {'ACCOMMODATION_REQUIREMENT_BOOKINGS'}
+        assert review(draft, event).status_code == 409
+        takeover = client.get(f'{path}?view=takeover')
+        assert takeover.status_code == 200, takeover.json
+        plan = takeover.json['plan']
+        assert [p['groupKey'] for p in plan['people']['withheld']] == ['9300953']
+        assert not plan['people']['remove'] and not plan['operations']['bookingIds']
+        consent = {'planDigest': takeover.json['reviewedDigest'], 'takeoverDigest': plan['digest'],
+                   'expectedVersionId': takeover.json['versionId'], 'snapshotScope': plan['snapshotScope'],
+                   'acceptOpenDecisions': True}
+        approved = client.post(f'{path}/approve', json=consent)
+        assert approved.status_code == 200, approved.json
+        reopened = client.get(f'{path}?view=takeover')
+        assert reopened.status_code == 200, reopened.json
+        assert reopened.json['plan']['digest'] == reopened.json['reviewedDigest'] == plan['digest']
+        repeated = client.post(f'{path}/approve', json={**consent, 'planDigest': reopened.json['reviewedDigest']})
+        assert repeated.status_code == 200, repeated.json
+
+        result = client.post(f'{path}/import', json={'versionId': takeover.json['versionId'], 'planDigest': plan['digest']})
+        assert result.status_code == 200, result.json
+        assert result.json['summary']['peopleCreated'] == expected_new
+        assert result.json['summary']['peopleWithheld'] == 1
+        assert Athlete.query.filter_by(event_id=event.id).count() == 2
+        assert RoomBookingOccupant.query.filter_by(room_booking_id=booked, athlete_id=person_id).count() == 1
+        assert db.session.get(Athlete, person_id).accommodation_requirement == 'REQUIRED'
+        assert len(client.get(path).json['preview']['people']) == 2
+
+    checked = client.post(f'{path}/recheck')
+    assert checked.status_code == 200, checked.json
+    saved = client.patch(f'{path}/accommodation-requirements/9300953', json={
+        'versionId': checked.json['currentVersionId'], 'planDigest': checked.json['preview']['changePlan']['digest'],
+        'accommodationRequirement': 'REQUIRED',
+    })
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    run({'session': saved.json}, event)
+    assert RoomBookingOccupant.query.filter_by(room_booking_id=booked, athlete_id=person_id).count() == 1

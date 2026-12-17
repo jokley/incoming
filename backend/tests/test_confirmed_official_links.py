@@ -1586,3 +1586,66 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
         assert review({'session': changed.json}, owner).status_code == 409
         assert person.operative_stay_segments == persisted
         assert [(row.id, row.check_in_date, row.check_out_date) for row in RoomBooking.query.order_by(RoomBooking.id)] == bookings
+
+
+def test_person_editor_saves_official_and_accommodation_changes_together(owner):
+    _, latest, _ = paired(owner, left=staff('SB', room='Double'),
+                          right=[{**staff('FS', room='Double')[0], 'Function': 'NSA Team Coach'}])
+    combined = compose(latest, owner)
+    assert combined.status_code == 200, combined.json
+    draft = combined.json
+    person = draft['preview']['people'][0]
+    key = person['matchKey']
+    path = f"/api/import/sessions/{draft['id']}"
+    client = app.test_client()
+    command = {
+        'versionId': draft['currentVersionId'], 'planDigest': draft['preview']['changePlan']['digest'],
+        'accommodationRequirement': 'REQUIRED', 'accommodationRateCategory': 'SPECIAL',
+        'operativeAccommodation': {'arrivalDate': '2027-03-05', 'departureDate': '2027-03-21',
+                                   'roomType': 'Double shared', 'sharedWithName': ''},
+        'officialFields': [{'field': 'function', 'origin': 'MANUAL', 'value': 'NSA Team Coach',
+                           'fingerprint': person['sharedOfficialReview']['fields']['function']['fingerprint']}],
+    }
+    rejected = {**command, 'officialFields': [{**command['officialFields'][0], 'value': 'Athlete'}]}
+    result = client.patch(f'{path}/accommodation-requirements/{key}', json=rejected)
+    assert result.status_code == 409, result.json
+    assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
+    result = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
+    assert result.status_code == 200, result.json
+    assert Athlete.query.count() == 0
+    assert not result.json['preview']['errors']
+    for projection in (result.json, client.get(path).json, client.post(f'{path}/recheck').json):
+        saved = projection['preview']['people'][0]
+        assert saved['function'] == 'NSA Team Coach'
+        assert saved['accommodationRequirement'] == 'REQUIRED'
+        assert saved['accommodationRateCategory'] == 'SPECIAL'
+        assert saved['roomType'] == 'Double shared'
+        assert saved['arrivalDate'][:10] == '2027-03-05'
+        assert saved['departureDate'][:10] == '2027-03-21'
+    run({'session': result.json}, owner)
+    assert Athlete.query.one().function == 'NSA Team Coach'
+
+
+def test_explicit_departure_resolves_shared_no_room_dates_on_identical_reimport(owner):
+    left = staff('SB', room='No room', departure='18.03.2027')
+    right = staff('FS', room='No room', departure='19.03.2027')
+    _, latest, _ = paired(owner, left=left, right=right)
+    draft = compose(latest, owner).json
+    finding = draft['preview']['errors'][0]
+    assert finding['code'] == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+    assert finding['details']['fields'] == ['departureDate']
+    key = finding['details']['personKey']
+    client = app.test_client()
+    changed = client.patch(f"/api/import/sessions/{draft['id']}/accommodation-requirements/{key}", json={
+        'versionId': draft['currentVersionId'], 'planDigest': draft['preview']['changePlan']['digest'],
+        'operativeAccommodation': {'departureDate': '2027-03-20'},
+    })
+    assert changed.status_code == 200, changed.json
+    assert not changed.json['preview']['errors']
+    run({'session': changed.json}, owner)
+    assert Athlete.query.one().departure_date.isoformat() == '2027-03-20'
+    same = compose(upload(owner, 'FS', data=right), owner)
+    assert same.status_code == 200, same.json
+    assert not same.json['preview']['errors']
+    run({'session': same.json}, owner)
+    assert Athlete.query.one().departure_date.isoformat() == '2027-03-20'
