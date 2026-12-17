@@ -2,7 +2,7 @@ import { listGenderOptions } from '../services/competitionPresentation.ts';
 import { formatListDates, segmentListRows, type ContingentRow, type HotelContactRow, type ListKind, type ListRow } from './listEngine.ts';
 
 export const personExportColumns: Array<[keyof ListRow, string]> = [
-  ['hotel', 'Hotel'], ['room', 'Zimmer'], ['roomType', 'Zimmerart'], ['name', 'Name'],
+  ['hotel', 'Hotel'], ['room', 'Zimmer'], ['roomType', 'Zimmerart'], ['roomWish', 'Zimmerwunsch'], ['name', 'Name'],
   ['nation', 'Nation'], ['gender', 'Geschlecht'], ['sportArea', 'Sportbereich'], ['discipline', 'Disziplin / Event'], ['competitionNames', 'FIS-Originaldisziplinen'], ['role', 'Funktion'],
   ['stayWindow','Zusatznächte'], ['hotelStayNote','Hotelhinweis Zusatznächte'], ['eventPeriod','Eventzeitraum'], ['allowedStay','Zulässiger Aufenthalt'], ['assessedStay','Bewerteter Aufenthalt'], ['arrival', 'Anreise'], ['departure', 'Abreise'], ['firstMeal', 'First Meal'],
   ['lastMeal', 'Last Meal'], ['specialMeal', 'Special Meal'], ['lateCheckout', 'Late Checkout'],
@@ -97,7 +97,7 @@ function exportWorkbook<Row extends object>(
 }
 
 export function exportExcel(rows: ListRow[], kind: ListKind, selected?: readonly string[]) {
-  const columns = personExportColumns.filter(([key]) => !selected || selected.includes(key));
+  const columns = personExportColumns.filter(([key]) => selected ? selected.includes(key) : key !== 'roomWish');
   exportWorkbook(segmentListRows(rows), columns, 'Aufenthalte', `listen-${kind}.xlsx`, (row, key) => {
     if (key === 'gender') return listGenderOptions.find(option => option.value === row.gender && row.gender !== '–')?.label ?? '–';
     if (key === 'discipline') return row.compactDiscipline || row.discipline;
