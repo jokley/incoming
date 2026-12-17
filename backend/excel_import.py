@@ -2160,11 +2160,12 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + operative_issues + single_room_context_errors(people, rooms))
     if 'sharedAccommodationIssues' in preview:
-        from imports.shared_accommodation import is_shared_requirement_conflict
+        from imports.shared_accommodation import is_shared_requirement_conflict, operative_stay_resolves
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
+        people_by_key = {person['matchKey']: person for person in people}
         for issue in shared_issues:
-            if section_resolves(issue, section_reviews):
+            if section_resolves(issue, section_reviews) or operative_stay_resolves(issue, people_by_key):
                 continue
             if issue.get('details', {}).get('conflictKind') == 'PARTNER_WISH' and any(
                     person['matchKey'] == issue['details']['personKey']

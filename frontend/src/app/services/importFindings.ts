@@ -85,7 +85,7 @@ export function findingFamilies(finding:ImportFinding,preview:FisImportPreview,s
  return [...new Set(ids.map(id=>sourceFamily(preview,id,session)))].map(familyLabel);
 }
 export const findingNextStep=(finding:ImportFinding)=>finding.kind==='info'?'Hinweis prüfen; keine zusätzliche Importsperre.':
- finding.code==='ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'?'Person öffnen, Unterkunftsbedarf festlegen und begründen.':
+ finding.code==='ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT'?'Person öffnen und Unterkunftsbedarf festlegen.':
  finding.kind==='error'?'Angaben mit der Nation klären und korrigierte Excel-Meldung hochladen. Danach erneut prüfen.':
  'Quelldaten und Personendetails prüfen; bei Bedarf eine Rückfrage an die Nation dokumentieren.';
 
@@ -107,7 +107,6 @@ export function nextImportCorrectionPerson(preview: FisImportPreview, control: I
   const open = new Set(importFindings(preview, control)
     .filter(finding => finding.kind === 'error')
     .flatMap(finding => finding.personKeys));
-  if (open.has(current)) return undefined;
   const index = preview.people.findIndex(person => person.matchKey === current);
   return [...preview.people.slice(index + 1), ...preview.people.slice(0, index)]
     .find(person => open.has(person.matchKey))?.matchKey;

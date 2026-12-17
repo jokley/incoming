@@ -100,7 +100,8 @@ def import_queue_rows(event_id, decision_id=None):
             '_workflow', func.json_build_object('state', preview.c._workflow['state'])).label('facts'),
         case((current, func.json_array_length(preview.c.errors))).label('errors'),
         case((current, func.json_array_length(preview.c.warnings))).label('warnings'),
-        case((current, func.json_array_length(preview.c.withheldPeople))).label('withheld'),
+        case((current, func.greatest(func.json_array_length(preview.c.withheldPeople),
+            func.json_array_length(preview.c._workflow['plan']['people']['withheld'])))).label('withheld'),
     ).select_from(version).join(session, session.id == version.session_id).outerjoin(preview, true()).filter(session.event_id == event_id):
         versions[row.session_id].append(row)
 
@@ -736,11 +737,60 @@ def require_submission_sources(session, preview):
             raise ImportValidationError('STALE_PREVIEW','Eine verwendete Teilmeldung wurde geändert. Nationsentwurf erneut prüfen.')
 
 
-def require_submission_consistency(session, preview):
+def importable_preview(preview, read_context):
+    """Project person-scoped failures into the existing withheld roster."""
+    from excel_import import recalculate_fis_import_preview
+
+    withheld = {}
+    people = {person['matchKey']: person for person in preview['people']}
+    for issue in preview.get('errors', []):
+        key = (issue.get('details') or {}).get('personKey')
+        if key not in people or issue['code'] not in {
+                'ACCOMMODATION_REQUIREMENT_BOOKINGS', 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
+                'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY',
+                'ACCOMMODATION_REQUIREMENT_SEGMENTS_PROTECTED', 'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+                'IMPORT_SHARED_STAY_SECTIONS', 'IMPORT_STAY_SECTION_SOURCE_CHANGED', 'IMPORT_SHARED_PERSON_CONFLICT'}:
+            return preview  # Unattributed errors or failed source validation protect the whole snapshot.
+        withheld.setdefault(key, issue['message'])
+    if not withheld or set(withheld) == people.keys():
+        return preview
+    # Room rows and confirmed stay sections can affect someone other than their owner.
+    # Only import people independent of the withheld records.
+    rows = preview['rooms'] + preview.get('operativeRooms', [])
+    while True:
+        affected = {key for room in rows
+                    if {room.get('person1Key'), room.get('person2Key')} & withheld.keys()
+                    for key in (room.get('person1Key'), room.get('person2Key'))
+                    if key in people and key not in withheld}
+        if not affected:
+            break
+        withheld.update(dict.fromkeys(sorted(affected), 'Zimmerwunsch hängt von einer zurückgestellten Person ab.'))
+    if set(withheld) == people.keys():
+        return preview
+    result = deepcopy(preview)
+    result['people'] = [person for person in result['people'] if person['matchKey'] not in withheld]
+    result['rooms'] = [room for room in result['rooms']
+                       if not {room.get('person1Key'), room.get('person2Key')} & withheld.keys()]
+    result['withheldPeople'] = [*result.get('withheldPeople', []), *(
+        {'groupKey': key, 'name': f"{people[key]['firstname']} {people[key]['lastname']}", 'reason': reason}
+        for key, reason in withheld.items())]
+    for field in ('errors', 'warnings', 'sharedAccommodationIssues'):
+        if field in result:
+            result[field] = [issue for issue in result[field]
+                             if (issue.get('details') or {}).get('personKey') not in withheld]
+    for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
+                  'operativeAccommodationOverrides', 'staySectionReviews'):
+        for key in withheld:
+            result.get(field, {}).pop(key, None)
+    return recalculate_fis_import_preview(result, read_context=read_context)
+
+
+def require_submission_consistency(session, preview, *, withheld=()):
     if (preview.get('replacementScope') or {}).get('kind')=='SPORT_FAMILY':
         merged=merge_submission_previews(list(submission_heads(session).values()), consistency_only=True,
             allow_unresolved=bool(preview.get('submissionSources')))
-        official = next((error for error in merged['errors'] if error.get('code') == 'IMPORT_SHARED_PERSON_CONFLICT'), None)
+        official = next((error for error in merged['errors'] if error.get('code') == 'IMPORT_SHARED_PERSON_CONFLICT'
+                         and (error.get('details') or {}).get('personKey') not in withheld), None)
         if official:
             raise ImportValidationError(official['code'], official['message'], details=official['details'])
         if (not preview.get('submissionSources')
@@ -751,7 +801,7 @@ def require_submission_consistency(session, preview):
         from .shared_accommodation import is_shared_requirement_conflict
         reviewed = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
                     if command.get('sharedRequirementDecision')}
-        from .shared_accommodation import section_matches, section_resolves
+        from .shared_accommodation import section_matches, section_resolves, operative_stay_resolves
         sections = {p['matchKey']: evidence for p in preview['people']
                     if (evidence := merged.get('staySectionProposals', {}).get(p['matchKey']))
                     and section_matches(p.get('operativeStaySegments', []), evidence)
@@ -760,8 +810,12 @@ def require_submission_consistency(session, preview):
                              if (p.get('accommodationRequirement') == 'NO_ROOM'
                                  and p.get('accommodationRequirementSource') == 'MANUAL'
                                  or 'sharedWithName' in p.get('operativeAccommodationFields', ()))}
+        people_by_key = {person['matchKey']: person for person in preview['people']}
         conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
+                   and (e.get('details') or {}).get('personKey') not in withheld
                    and not section_resolves(e, sections)
+                   and not (preview.get('submissionSources') == merged.get('submissionSources')
+                            and operative_stay_resolves(e, people_by_key))
                    and not (e.get('details', {}).get('conflictKind') == 'PARTNER_WISH'
                             and e['details']['personKey'] in reviewed_partners
                             and preview.get('submissionSources') == merged.get('submissionSources'))
@@ -850,12 +904,11 @@ def refresh_plan(session, preview=None, *, read_context=None, recalculate=True, 
     return preview
 
 
-def require_review(session, *, approved=False, accept_open_decisions=False):
+def require_review(session, *, approved=False, accept_open_decisions=False, allow_withholding=False, read_context=None):
     if session.status == 'ARCHIVED':
         raise ImportValidationError('IMPORT_SESSION_CLOSED', 'Importsession geschlossen. Für eine neue Prüfung Dateien erneut hochladen.')
     preview=load_version_preview(session.current_version)
     require_submission_sources(session,preview)
-    require_submission_consistency(session,preview)
     from quota_rules import rules_for_event, fingerprint, accommodation_rule_event
     from models import Event
     event=accommodation_rule_event(db.session.get(Event,session.event_id))
@@ -863,7 +916,14 @@ def require_review(session, *, approved=False, accept_open_decisions=False):
         raise ImportValidationError('QUOTA_RULES_CHANGED','Quotenregeln wurden geändert – bitte erneut prüfen.')
     workflow=preview.get('_workflow') or {}
     plan=workflow.get('plan')
-    verify_plan(preview,plan)
+    if allow_withholding:
+        verify_plan(preview,plan)
+    if allow_withholding or approved and workflow.get('acceptOpenDecisions') and (plan or {}).get('people', {}).get('withheld'):
+        preview = importable_preview(preview, read_context or ImportReadContext(session.event_id))
+    withheld = {item['groupKey'] for item in preview.get('withheldPeople', []) if item.get('name') and item.get('groupKey')}
+    require_submission_consistency(session, preview, withheld=withheld)
+    if not allow_withholding:
+        verify_plan(preview,plan)
     if not (accept_open_decisions or (approved and workflow.get('acceptOpenDecisions') is True)) and any(
             e.event_type == 'NATION_QUESTION' for e in session.history):
         from import_control import build_import_control, nation_clarifications

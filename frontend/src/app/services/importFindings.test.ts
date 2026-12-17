@@ -56,9 +56,9 @@ test('shared-family filter uses source evidence, not multiple competitions; miss
  p.people[0].sourceRows=[{versionId:11,version:1,row:2}];assert.equal(personMatchesImportFilter(p.people[0],'shared',p),false);
 });
 
-test('guided navigation uses new findings and stays on a person with a remaining blocker', () => {
+test('guided navigation advances to the next open person after saving', () => {
   const blocked = preview({errors: [shared('a'), shared('b')]});
-  assert.equal(nextImportCorrectionPerson(blocked, undefined, 'a'), undefined);
+  assert.equal(nextImportCorrectionPerson(blocked, undefined, 'a'), 'b');
   const fixed = preview({errors: [shared('b')]});
   assert.equal(nextImportCorrectionPerson(fixed, undefined, 'a'), 'b');
   assert.equal(nextImportCorrectionPerson(preview(), undefined, 'a'), undefined);
