@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {createListRows, groupListRows, filterListRows, type ListFilters} from './listEngine.ts';
-import {exportExcel} from './listExports.ts';
+import {defaultPersonExportKeys, exportExcel, personExportColumns} from './listExports.ts';
 import type {Athlete, RoomBooking} from '../types.ts';
 
 test('person list preserves original disciplines alongside their compact label',()=>{
@@ -26,6 +26,35 @@ test('person rows retain ordered segments, independent single-use flags and pers
  assert.deepEqual(createListRows([{...guest,accommodationRequirement:'NO_ROOM'}],[])[0].segments,[]);
  const external=createListRows([guest],[booking('e','Extern','2027-03-10',false)])[0];
  assert.equal(external.segments[0].room,'Extern');assert.equal(external.segments[0].roomType,'Extern');
+});
+
+test('operative room wishes are independent of external and internal bookings', () => {
+ const people = [
+  {...guest, id:'1', roomType:'Single'}, {...guest, id:'2', roomType:'Double shared'},
+  {...guest, id:'3', roomType:'Single'}, {...guest, id:'4', roomType:null},
+ ];
+ const bookings = people.map((athlete, index) => {
+  const isExternal = index < 2;
+  const room = booking(athlete.id, isExternal ? 'Extern' : 'Hotel A', '2027-03-10', false);
+  return {...room, hotel:{...room.hotel, name:isExternal ? 'Kühtai Halfpipe' : room.hotel.name},
+   occupants:[{id:room.id,roomBookingId:room.id,athlete}]};
+ });
+ assert.deepEqual(createListRows(people, bookings).map(row => [row.roomType, row.roomWish]), [
+  ['Extern','EZ'], ['Extern','DZ'], ['DZ','EZ'], ['DZ','—'],
+ ]);
+});
+
+test('No Dispo combines with Halfpipe, role and nation without matching No Room or unassigned people', () => {
+ const reserve = {...guest,id:'reserve',function:'Athlete',accommodationRequirement:'NO_DISPO',
+  competitions:[{id:'hp',name:"Men's Snowboard Halfpipe"}]} as Athlete;
+ const people: Athlete[] = [reserve, {...reserve,id:'coach',function:'NSA Coach'},
+  {...reserve,id:'no-room',accommodationRequirement:'NO_ROOM'},
+  {...reserve,id:'unassigned',accommodationRequirement:'REQUIRED'},
+  {...reserve,id:'other-nation',nationCode:'GER'},
+  {...reserve,id:'other-competition',competitions:[]}];
+ const filters: ListFilters = {search:'',athleteRemark:'',internalNote:'',selection:'',discipline:['Halfpipe'],
+  nation:['AUT'],role:['Athlete'],hotel:'',status:'',hint:['no-dispo'],movement:'',period:'',assignedOnly:false};
+ assert.deepEqual(filterListRows(createListRows(people, []),'none',filters).map(row => row.id), ['reserve']);
 });
 test('hotel groups project the correct bookings and count distinct people',()=>{
  const rows=createListRows([guest],[booking('b','Hotel B','2027-03-15',false),booking('a','Hotel A','2027-03-10',true),booking('c','Hotel A','2027-03-17',false)]);
@@ -56,8 +85,8 @@ test('hotel filters scope stays while general text searches retain the person ti
  assert.deepEqual(filterListRows(current,'hotels',{...filters,hotel:'',movement:'arrival',period:'today'}).map(row=>row.bookingId),['b']);
 });
 
-test('Excel keeps hotel, room and dates together in one row per stay',async()=>{
- const rows=createListRows([{...guest,hasFisAccommodationDeviation:true,fisAccommodationDeviationReasons:['Zimmertyp','Zimmerpartner']}],[booking('b','Hotel B','2027-03-15',false),booking('a','Hotel A','2027-03-10',true)]);
+test('Excel keeps hotel, room and dates together and includes the room wish only when selected',async()=>{
+ const rows=createListRows([{...guest,roomType:'Single',accommodationRequirement:'NO_DISPO',hasFisAccommodationDeviation:true,fisAccommodationDeviationReasons:['Zimmertyp','Zimmerpartner']}],[booking('b','Hotel B','2027-03-15',false),booking('a','Hotel A','2027-03-10',true)]);
  const originalDocument=Object.getOwnPropertyDescriptor(globalThis,'document');
  const originalCreate=URL.createObjectURL;
  const originalTimeout=globalThis.setTimeout;
@@ -70,6 +99,7 @@ test('Excel keeps hotel, room and dates together in one row per stay',async()=>{
   const personXml=await blob!.text();
   const deviation = 'Zimmertyp, Zimmerpartner';
   assert.match(personXml,/Abweichung FIS/);
+  assert.doesNotMatch(personXml,/>Zimmerwunsch</);
   assert.equal(personXml.split(deviation).length-1, 2);
   assert.doesNotMatch(personXml,/Hotel A\nHotel B/);
   const stays = [...personXml.matchAll(/<row r="[23]">.*?<\/row>/gs)].map(match=>match[0]);
@@ -79,6 +109,16 @@ test('Excel keeps hotel, room and dates together in one row per stay',async()=>{
   const selected = await blob!.text();
   assert.match(selected, />Hotel<.*>Anreise</);
   assert.doesNotMatch(selected, />Zimmer<|>Abreise<|>Abweichung FIS</);
+  const header = (xml: string) => [...(xml.match(/<row r="1">.*?<\/row>/s)?.[0] ?? '').matchAll(/<t[^>]*>(.*?)<\/t>/g)].map(match=>match[1]);
+  assert.ok(!defaultPersonExportKeys.includes('roomWish'));
+  exportExcel(rows, 'nations', defaultPersonExportKeys);
+  assert.deepEqual(header(await blob!.text()), personExportColumns.filter(([key])=>defaultPersonExportKeys.includes(key)).map(([,label])=>label));
+  const noDispo = filterListRows(rows, 'none', {search:'',athleteRemark:'',internalNote:'',selection:'',discipline:'',
+   nation:'',role:'',hotel:'',status:'',hint:['no-dispo'],movement:'',period:'',assignedOnly:false});
+  exportExcel(noDispo, 'nations', ['roomType', 'roomWish', 'name']);
+  const withWish = await blob!.text();
+  assert.deepEqual(header(withWish), ['Zimmerart','Zimmerwunsch','Name']);
+  assert.equal((withWish.match(/>DZ<.*?>EZ<.*?>Guest, One</g) ?? []).length, 2);
   exportExcel(rows,'hotels');
   const hotelXml=await blob!.text();
   assert.equal((hotelXml.match(/<row r=/g)||[]).length,3);
