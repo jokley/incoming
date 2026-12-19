@@ -9,6 +9,23 @@
       "cwd": "${workspaceFolder}/backend",
       "console": "integratedTerminal",
       "justMyCode": true
+    },
+    {
+      "name": "Backend: Docker attach",
+      "type": "debugpy",
+      "request": "attach",
+      "connect": { "host": "127.0.0.1", "port": 5678 },
+      "pathMappings": [{ "localRoot": "${workspaceFolder}/backend", "remoteRoot": "/app" }],
+      "subProcess": true,
+      "justMyCode": true
+    },
+    {
+      "name": "Frontend: Edge",
+      "type": "msedge",
+      "request": "launch",
+      "url": "http://127.0.0.1:5173",
+      "webRoot": "${workspaceFolder}/frontend",
+      "sourceMaps": true
     }
   ],
   "compounds": [
@@ -16,6 +33,11 @@
       "name": "Run: Backend + Frontend",
       "configurations": ["Backend: Flask (app.py)"],
       "preLaunchTask": "frontend: dev",
+      "stopAll": true
+    },
+    {
+      "name": "Local: Backend + Frontend",
+      "configurations": ["Backend: Docker attach", "Frontend: Edge"],
       "stopAll": true
     }
   ]

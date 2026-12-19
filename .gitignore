@@ -18,6 +18,19 @@ backend/mock_fis_files/*.xls
 # Local Incoming runtime secrets
 incoming.env
 incoming.test.env
+incoming.local.env
+
+# Local database exports and data directories (never application source).
+*.dump
+*.dump.gz
+*.backup
+*.bak
+*.sql.gz
+*.db
+*.sqlite
+*.sqlite3
+/backups/
+/pgdata/
 
 # Local Python environments, bytecode and development logs
 backend/.venv/

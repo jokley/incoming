@@ -82,6 +82,13 @@ Kein `.env.local`, keine separate lokale Runtime-DB und kein lokaler Backup-Serv
 Start, Stop, Umstellung, Restore-Volume-/Auth-Voraussetzungen und lokale Prozesse:
 [TEST-/LOCAL-Anleitung](docs/TEST_COMPOSE.md).
 
+### Windows mit Docker Desktop und nativem Vite
+
+Eine separate lokale Umgebung mit PostgreSQL, Backup und Flask in Docker sowie
+nativem Vite und VS-Code-Debugging beschreibt die
+[Windows-Anleitung](docs/LOCAL_WINDOWS.md). Sie verwendet eigene lokale Volumes
+und Zugangsdaten und ist unabhängig von der CodeServer-/TEST-Konfiguration.
+
 ### Migrationen
 
 ```bash

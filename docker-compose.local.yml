@@ -1,0 +1,47 @@
+# Windows: native Vite, Linux containers for API, PostgreSQL and backup.
+# No automatic schema migration or restore. Never combine with PROD/TEST overrides.
+name: incoming-local
+services:
+  postgres:
+    extends:
+      file: docker-compose.yml
+      service: postgres
+    container_name: incoming-local-postgres
+    env_file: !override [.local-dev/docker.env]
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: !override [local-postgres-data:/var/lib/postgresql/data]
+
+  backup:
+    extends:
+      file: docker-compose.yml
+      service: backup
+    image: incoming-local-backup
+    build:
+      context: .
+      dockerfile: backup/Dockerfile
+    container_name: incoming-local-backup
+    env_file: !override [.local-dev/docker.env, .local-dev/docker-backup.env]
+    ports: ["127.0.0.1:8080:8080"]
+    volumes: !override [local-postgres-backups:/backups]
+
+  backend:
+    extends:
+      file: docker-compose.yml
+      service: backend
+    image: incoming-local-backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile.dev
+    container_name: incoming-local-backend
+    env_file: !override [.local-dev/docker.env]
+    entrypoint: []
+    ports: ["127.0.0.1:5000:5000", "127.0.0.1:5678:5678"]
+    volumes: !override
+      - ./backend:/app
+      - local-postgres-backups:/backups:ro
+
+networks:
+  freestyle-network: {}
+volumes:
+  local-postgres-data: {}
+  local-postgres-backups: {}
