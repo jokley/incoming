@@ -1,0 +1,6 @@
+FROM python:3.11-slim
+WORKDIR /app
+COPY backend/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt debugpy==1.8.20
+EXPOSE 5000 5678
+CMD ["python", "-Xfrozen_modules=off", "-m", "debugpy", "--listen", "0.0.0.0:5678", "-m", "flask", "--app", "app", "run", "--host", "0.0.0.0", "--port", "5000", "--debug", "--no-debugger"]

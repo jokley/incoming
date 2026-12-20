@@ -197,9 +197,20 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
 
     if preview.get('withheldPeople'):
         # Absence in a partial roster cannot establish an intentional removal.
-        # Keep all unmatched live people and their memberships in this plan.
+        # Explicit cancellations still use the existing reviewed removal path.
         people['withheld'] = list(preview['withheldPeople'])
-    absent = set() if preview.get('withheldPeople') else set(old)-matched
+    absent = set(old)-matched
+    if preview.get('withheldPeople'):
+        from .identity import build_name_key
+        withheld_keys = {p.get('groupKey') for p in preview['withheldPeople']} - {None}
+        withheld_ids = {str(p['personId']) for p in preview['withheldPeople'] if p.get('personId') is not None}
+        absent &= strong_cancellations
+        absent -= {i for i in absent if str(i) in withheld_ids or withheld_keys & {
+            canonical_fis_code(old[i]['fis_code']), normalize_whitespace(old[i]['competitor_id']),
+            build_name_key(old[i]['lastname'], old[i]['firstname'], old[i]['nation_code'])}}
+        absent -= {existing.id for entry in preview.get('cancelledPeople', [])
+                   if entry.get('matchKey') in withheld_keys
+                   and (existing := _find_existing_athlete(entry, read_context.athlete_maps)) is not None}
     proven_unmapped = {i for i in absent & strong_cancellations if not memberships[i] and
         cancellation_source_proven(i, family, event_id, nation, read_context)} if family else set()
     if preserve_protected_removals:

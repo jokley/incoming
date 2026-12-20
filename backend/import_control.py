@@ -17,6 +17,8 @@ def _has_proven_segment_partner(segment):
 
 def build_import_control(preview, context):
     from stay_window import assess_stay, load_stay_schedule
+    from accommodation_coverage import athlete_accommodation_coverage
+    from imports.identity import _find_existing_athlete
     schedule = load_stay_schedule(context.event_id) if getattr(context, 'event_id', None) else []
     from models import db, Event
     from sport_entry_plausibility import project_entries, active_competitions
@@ -72,7 +74,12 @@ def build_import_control(preview, context):
             entry['people'].add(key)
             if is_athlete(p):entry['athletes'].add(key)
         resolved = [context.competitions_by_id.get(int(m['id'])) if m['id'].isdecimal() else None for m in memberships]
+        athlete = existing.get(p.get('existingAthleteId'))
+        if athlete is None and getattr(context, 'athlete_maps', None) is not None:
+            athlete = _find_existing_athlete(p, context.athlete_maps)
+        bookings = [membership.room_booking for membership in athlete.room_booking_memberships] if athlete else []
         rows.append(dict(personKey=key,competitions=memberships,
+            accommodationCoverage=athlete_accommodation_coverage(athlete, bookings) if athlete else None,
             stayWindow=assess_stay(p.get('arrivalDate'),p.get('departureDate'),
                 resolved if all(resolved) else [],
                 schedule,p.get('accommodationRequirement')),

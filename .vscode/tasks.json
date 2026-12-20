@@ -34,6 +34,38 @@
           "endsPattern": "Local:\\s+http://"
         }
       }
+    },
+    {
+      "label": "local: containers up",
+      "type": "shell",
+      "command": "docker",
+      "args": ["compose", "-f", "docker-compose.local.yml", "up", "-d", "--build", "postgres", "backup", "backend"],
+      "options": { "cwd": "${workspaceFolder}" },
+      "problemMatcher": []
+    },
+    {
+      "label": "frontend: local dev",
+      "type": "shell",
+      "command": "pnpm",
+      "args": ["run", "dev", "--host", "127.0.0.1", "--strictPort"],
+      "isBackground": true,
+      "options": {
+        "cwd": "${workspaceFolder}/frontend",
+        "env": {
+          "VITE_BASE_PATH": "/",
+          "VITE_API_URL": "/api",
+          "VITE_API_PROXY_TARGET": "http://127.0.0.1:5000"
+        }
+      },
+      "problemMatcher": {
+        "owner": "vite",
+        "pattern": [{ "regexp": "^(.*)$", "message": 1 }],
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "VITE v",
+          "endsPattern": "Local:\\s+http://"
+        }
+      }
     }
   ]
 }

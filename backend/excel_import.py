@@ -1217,6 +1217,12 @@ def apply_active_single_room_decision(details, approved_person_keys, decision_id
     decision = db.session.get(ImportApproval, decision_id)
     if not decision:
         raise ImportValidationError('APPROVAL_NOT_FOUND', 'Genehmigung nicht gefunden.')
+    # A preserved review copy can still refer to the original live decision.
+    superseded = db.session.get(ImportApproval, superseded_decision_id) if superseded_decision_id else None
+    previous_keys = set(json.loads(superseded.approved_person_keys_json or '[]')) if superseded else set()
+    preserved_origins = {person['personKey']: person.get('decisionId')
+                         for person in json.loads(superseded.quota_details_json or '{}').get('preservedApprovedPeople', [])
+                         if person.get('personKey') in previous_keys} if superseded else {}
     athlete_maps = _build_existing_athlete_maps(event_id=decision.session.event_id)
     changed = []
     for candidate in details.get('singleRoomCandidates', []):
@@ -1241,7 +1247,12 @@ def apply_active_single_room_decision(details, approved_person_keys, decision_id
             athlete.single_room_status = 'APPROVED_EXTRA'
             athlete.single_room_entitlement = 'APPROVED_EXTRA'
             athlete.single_room_decision_id = decision_id
-        elif athlete.single_room_status == 'APPROVED_EXTRA' and athlete.single_room_decision_id == superseded_decision_id:
+        elif athlete.single_room_status == 'APPROVED_EXTRA' and (
+                athlete.single_room_decision_id == superseded_decision_id
+                or person_key in preserved_origins
+                and athlete.single_room_decision_id == preserved_origins[person_key]
+                and applicable_approval_groups(athlete.single_room_decision, athlete, person_key)
+                    & applicable_approval_groups(superseded, athlete, person_key)):
             resolved = has_quota_membership(quota_person(athlete),
                 [quota_person(p) for p in Athlete.query.filter_by(event_id=athlete.event_id, nation_code=athlete.nation_code).all()])
             athlete.single_room_status = 'IN_QUOTA' if resolved else 'PENDING_APPROVAL'
@@ -2160,11 +2171,12 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + operative_issues + single_room_context_errors(people, rooms))
     if 'sharedAccommodationIssues' in preview:
-        from imports.shared_accommodation import is_shared_requirement_conflict
+        from imports.shared_accommodation import is_shared_requirement_conflict, operative_stay_resolves
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
+        people_by_key = {person['matchKey']: person for person in people}
         for issue in shared_issues:
-            if section_resolves(issue, section_reviews):
+            if section_resolves(issue, section_reviews) or operative_stay_resolves(issue, people_by_key):
                 continue
             if issue.get('details', {}).get('conflictKind') == 'PARTNER_WISH' and any(
                     person['matchKey'] == issue['details']['personKey']

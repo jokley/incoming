@@ -78,6 +78,6 @@ export function importQueueSession(session: ImportSession): ImportQueueSession {
     version: session.currentVersion?.version ?? session.version,
     pendingDecisions: session.approvals.filter(approval => approval.decision === 'PENDING').length,
     hasOpenSubmissions: hasOpenSubmissions(session),
-    hasWithheldPeople: Boolean(session.preview?.withheldPeople?.length),
+    hasWithheldPeople: Boolean(session.preview?.withheldPeople?.length || session.preview?.changePlan?.people.withheld?.length),
     unresolvedAccommodationCount: session.unresolvedAccommodationPeople?.length };
 }

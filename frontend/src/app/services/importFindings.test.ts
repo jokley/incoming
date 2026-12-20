@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {importFindings,nextImportCorrectionPerson,sourceComparison,findingNextStep,personFamilies} from './importFindings.ts';
+import {importFindings,nextImportCorrectionPerson,sourceComparison,findingNextStep,personFamilies,findingField} from './importFindings.ts';
 import {personMatchesImportFilter} from './importHints.ts';
 import type {FisImportPreview,ImportControl} from '../types.ts';
 
@@ -8,6 +8,14 @@ const person=(key:string,rowNumber=2)=>({matchKey:key,firstname:key,lastname:'Of
 const preview=(extra:object={})=>({people:[person('a'),person('b',3)],rooms:[],errors:[],warnings:[],submissionSources:{Freestyle:11,Snowboard:12},...extra}) as unknown as FisImportPreview;
 const control=(issues:object[])=>({issues,people:[],competitions:[]}) as unknown as ImportControl;
 const shared=(key='a',code='IMPORT_SHARED_ACCOMMODATION_CONFLICT')=>({code,message:'Explizite Unterkunft widersprüchlich',details:{personKey:key,requirements:['REQUIRED','NO_ROOM'],periods:[{arrivalDate:'2027-03-09',departureDate:'2027-03-15'},{arrivalDate:'2027-03-16',departureDate:'2027-03-21'}],sourceRows:[{versionId:11,row:8},{versionId:12,row:9}]}});
+
+test('shared accommodation conflicts identify the reported date field rather than a partner', () => {
+  for (const fields of [['arrivalDate'], ['departureDate'], ['arrivalDate','departureDate']]) {
+    assert.equal(findingField({category:'accommodation',code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT',details:{fields}}), 'Aufenthalt');
+  }
+  assert.equal(findingField({category:'accommodation',code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT',details:{fields:['roomType']}}), 'Zimmertyp');
+  assert.equal(findingField({category:'accommodation',code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT',details:{fields:['sharedWithName']}}), 'Zimmerpartner');
+});
 
 test('raw error and backend projection are one finding; identical duplicate errors do not add counts',()=>{
  const e=shared();const p=preview({errors:[e,structuredClone(e)]});
@@ -56,9 +64,9 @@ test('shared-family filter uses source evidence, not multiple competitions; miss
  p.people[0].sourceRows=[{versionId:11,version:1,row:2}];assert.equal(personMatchesImportFilter(p.people[0],'shared',p),false);
 });
 
-test('guided navigation uses new findings and stays on a person with a remaining blocker', () => {
+test('guided navigation advances to the next open person after saving', () => {
   const blocked = preview({errors: [shared('a'), shared('b')]});
-  assert.equal(nextImportCorrectionPerson(blocked, undefined, 'a'), undefined);
+  assert.equal(nextImportCorrectionPerson(blocked, undefined, 'a'), 'b');
   const fixed = preview({errors: [shared('b')]});
   assert.equal(nextImportCorrectionPerson(fixed, undefined, 'a'), 'b');
   assert.equal(nextImportCorrectionPerson(preview(), undefined, 'a'), undefined);

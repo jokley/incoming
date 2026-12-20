@@ -1586,3 +1586,170 @@ def test_aut_original_separate_stays_become_two_operative_sections(owner, aut_fi
         assert review({'session': changed.json}, owner).status_code == 409
         assert person.operative_stay_segments == persisted
         assert [(row.id, row.check_in_date, row.check_out_date) for row in RoomBooking.query.order_by(RoomBooking.id)] == bookings
+
+
+def test_person_editor_saves_official_and_accommodation_changes_together(owner):
+    _, latest, _ = paired(owner, left=staff('SB', room='Double'),
+                          right=[{**staff('FS', room='Double')[0], 'Function': 'NSA Team Coach'}])
+    combined = compose(latest, owner)
+    assert combined.status_code == 200, combined.json
+    draft = combined.json
+    person = draft['preview']['people'][0]
+    key = person['matchKey']
+    path = f"/api/import/sessions/{draft['id']}"
+    client = app.test_client()
+    command = {
+        'versionId': draft['currentVersionId'], 'planDigest': draft['preview']['changePlan']['digest'],
+        'accommodationRequirement': 'REQUIRED', 'accommodationRateCategory': 'SPECIAL',
+        'operativeAccommodation': {'arrivalDate': '2027-03-05', 'departureDate': '2027-03-21',
+                                   'roomType': 'Double shared', 'sharedWithName': ''},
+        'officialFields': [{'field': 'function', 'origin': 'MANUAL', 'value': 'NSA Team Coach',
+                           'fingerprint': person['sharedOfficialReview']['fields']['function']['fingerprint']}],
+    }
+    rejected = {**command, 'officialFields': [{**command['officialFields'][0], 'value': 'Athlete'}]}
+    result = client.patch(f'{path}/accommodation-requirements/{key}', json=rejected)
+    assert result.status_code == 409, result.json
+    assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
+    result = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
+    assert result.status_code == 200, result.json
+    assert Athlete.query.count() == 0
+    assert not result.json['preview']['errors']
+    for projection in (result.json, client.get(path).json, client.post(f'{path}/recheck').json):
+        saved = projection['preview']['people'][0]
+        assert saved['function'] == 'NSA Team Coach'
+        assert saved['accommodationRequirement'] == 'REQUIRED'
+        assert saved['accommodationRateCategory'] == 'SPECIAL'
+        assert saved['roomType'] == 'Double shared'
+        assert saved['arrivalDate'][:10] == '2027-03-05'
+        assert saved['departureDate'][:10] == '2027-03-21'
+    run({'session': result.json}, owner)
+    assert Athlete.query.one().function == 'NSA Team Coach'
+
+
+def test_explicit_departure_resolves_shared_no_room_dates_on_identical_reimport(owner):
+    left = staff('SB', room='No room', departure='18.03.2027')
+    right = staff('FS', room='No room', departure='19.03.2027')
+    _, latest, _ = paired(owner, left=left, right=right)
+    draft = compose(latest, owner).json
+    finding = draft['preview']['errors'][0]
+    assert finding['code'] == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+    assert finding['details']['fields'] == ['departureDate']
+    key = finding['details']['personKey']
+    client = app.test_client()
+    changed = client.patch(f"/api/import/sessions/{draft['id']}/accommodation-requirements/{key}", json={
+        'versionId': draft['currentVersionId'], 'planDigest': draft['preview']['changePlan']['digest'],
+        'operativeAccommodation': {'departureDate': '2027-03-20'},
+    })
+    assert changed.status_code == 200, changed.json
+    assert not changed.json['preview']['errors']
+    run({'session': changed.json}, owner)
+    assert Athlete.query.one().departure_date.isoformat() == '2027-03-20'
+    same = compose(upload(owner, 'FS', data=right), owner)
+    assert same.status_code == 200, same.json
+    assert not same.json['preview']['errors']
+    run({'session': same.json}, owner)
+    assert Athlete.query.one().departure_date.isoformat() == '2027-03-20'
+
+
+@pytest.mark.parametrize('changed_family', ['FS', 'SB'])
+def test_same_value_requires_explicit_confirmation_in_current_shared_context(owner, changed_family):
+    client = app.test_client()
+    first = upload(owner, 'SB', data=staff('SB', room='No room', departure='18.03.2027'))
+    path = f"/api/import/sessions/{first['session']['id']}"
+    key = first['people'][0]['matchKey']
+    changed = client.patch(f'{path}/accommodation-requirements/{key}', json={
+        'versionId': first['session']['currentVersionId'], 'planDigest': first['changePlan']['digest'],
+        'operativeAccommodation': {'departureDate': '2027-03-20'},
+    })
+    assert changed.status_code == 200, changed.json
+    right = staff('FS', room='No room', departure='19.03.2027')
+    proposal = upload(owner, 'FS', data=right, expected=422)
+    assert confirm(proposal).status_code == 201
+    latest = upload(owner, 'FS', data=right)
+    joint = compose(latest, owner)
+    assert joint.status_code == 200, joint.json
+    draft = joint.json
+    person, = draft['preview']['people']
+    key = person['matchKey']
+    assert person['departureDate'] == '2027-03-20'
+    assert person['operativeAccommodationDeviations']['departureDate']['reviewRequired']
+    source_ids = [str(i) for i in draft['preview']['submissionSources'].values()]
+    originals = {i: db.session.get(ImportSessionVersion, int(i)).preview_json for i in source_ids}
+
+    command = {'versionId': draft['currentVersionId'], 'planDigest': draft['preview']['changePlan']['digest'],
+               'operativeAccommodation': {'departureDate': '2027-03-20'}}
+    unchanged = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
+    assert unchanged.status_code == 200, unchanged.json
+    assert unchanged.json['preview']['people'][0]['operativeAccommodationDeviations']['departureDate']['reviewRequired']
+    command.update(versionId=unchanged.json['currentVersionId'], planDigest=unchanged.json['preview']['changePlan']['digest'],
+                   confirmOperativeFields=['departureDate'])
+    denied = client.patch(f'{path}/accommodation-requirements/{key}', json={**command, 'planDigest': 'obsolete'})
+    assert denied.status_code == 409
+    source = db.session.get(ImportSessionVersion, int(source_ids[0]))
+    source.preview_json = json.dumps({**json.loads(source.preview_json), 'changedSourceEvidence': True})
+    db.session.commit()
+    denied = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
+    assert denied.status_code == 409
+    assert denied.json['error'] == 'STALE_PREVIEW'
+    source.preview_json = originals[source_ids[0]]
+    db.session.commit()
+    saved = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    assert not saved.json['preview']['people'][0]['operativeAccommodationDeviations']['departureDate']['reviewRequired']
+    for _ in range(2):
+        repeated = client.post(f'{path}/recheck', json={'sourceVersionIds': source_ids})
+        assert repeated.status_code == 200, repeated.json
+        assert not repeated.json['preview']['errors']
+        assert repeated.json['preview']['people'][0]['departureDate'] == '2027-03-20'
+    assert {i: db.session.get(ImportSessionVersion, int(i)).preview_json for i in source_ids} == originals
+    assert Athlete.query.count() == 0
+    assert any(json.loads(row.description).get('confirmedFields') == ['departureDate']
+               for row in ImportSessionEvent.query.filter_by(event_type='OPERATIVE_ACCOMMODATION_MANUAL'))
+    run({'session': repeated.json}, owner)
+    person = Athlete.query.one()
+    assert person.departure_date.isoformat() == '2027-03-20'
+    identity = person.id
+    identical = client.post(f'{path}/recheck', json={'sourceVersionIds': source_ids})
+    assert identical.status_code == 200, identical.json
+    assert not identical.json['preview']['errors']
+    run({'session': identical.json}, owner)
+    assert Athlete.query.one().id == identity
+    assert Athlete.query.one().departure_date.isoformat() == '2027-03-20'
+
+    newer = upload(owner, changed_family, data=staff(changed_family, room='No room', departure='21.03.2027'))
+    rechecked = compose(newer, owner)
+    assert rechecked.status_code == 200, rechecked.json
+    assert rechecked.json['preview']['errors']
+    assert rechecked.json['preview']['people'][0]['operativeAccommodationDeviations']['departureDate']['reviewRequired']
+
+
+@pytest.mark.parametrize('fields, operative', [
+    ('departureDate', {'departureDate': '2027-03-20'}),
+    (['unknown'], {'departureDate': '2027-03-20'}),
+    (['departureDate'], None),
+    (['departureDate', 'departureDate'], {'departureDate': '2027-03-20'}),
+])
+def test_operative_confirmation_requires_explicit_field_values(owner, fields, operative):
+    draft = upload(owner, 'SB')
+    key = draft['people'][0]['matchKey']
+    response = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
+        json={'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+              'operativeAccommodation': operative, 'confirmOperativeFields': fields})
+    assert response.status_code == 400
+    assert response.json['error'] == 'INVALID_OPERATIVE_CONFIRMATION'
+
+
+def test_same_value_confirmation_cannot_bypass_existing_booking_protection(owner):
+    from test_safe_reimport import booking
+    run(upload(owner, 'SB'), owner)
+    person = Athlete.query.order_by(Athlete.id).first()
+    booked = booking([person])
+    before = booked.to_dict()
+    draft = upload(owner, 'SB')
+    key = next(p['matchKey'] for p in draft['people'] if p.get('existingAthleteId') == str(person.id) or p['fisCode'] == person.fis_code)
+    result = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
+        json={'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
+              'operativeAccommodation': {'departureDate': person.departure_date.isoformat()}, 'confirmOperativeFields': ['departureDate']})
+    assert result.status_code == 409, result.json
+    assert db.session.get(RoomBooking, booked.id).to_dict() == before

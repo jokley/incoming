@@ -563,7 +563,7 @@ export interface FisImportIssue {
 export type ImportControlKind = 'error'|'clarification'|'info';
 export interface ImportControl {
   quotaGroups?: Array<{name:string;family:string|null}>;
-  people:Array<{personKey:string;stayWindow?:StayWindow;competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null}>;quotaContexts:Array<{nation:string;group:string;gender:string}>;internalNote?:string|null}>;
+  people:Array<{personKey:string;stayWindow?:StayWindow;accommodationCoverage?:AccommodationCoverage|null;competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null}>;quotaContexts:Array<{nation:string;group:string;gender:string}>;internalNote?:string|null}>;
   issues:Array<{kind:ImportControlKind;code:string;message:string;personKeys:string[];source?:string|null;row?:number|null}>;
   competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null;people:number;athletes:number;sportEntries?:Array<{nation:string;reported:number;regularMax:number|null;status?:'NUMERIC_OK'|'TITLE_COVERED'|'REVIEW_REQUIRED'|'INCOMPLETE'|'TEAM_RULE';reason?:string;sharedPoolRegularMax?:number;sharedPoolChampionStarters?:number;sharedPoolUnverifiedAdditional?:number;poolPersonKeys?:string[];aboveRegular:number;championStarters:number;unverifiedAdditional:number;personKeys:string[];champions:Array<{personKey:string;source:string}>;sharedPoolReported:number|null;allocationConfirmed:false}>}>;
 }
@@ -653,7 +653,7 @@ export interface FisImportPreviewRoom {
 export interface ImportChangePlan {
   digest: string; eventId: number; nation: string; importVersion: number; snapshotScope: 'FULL_NATION'|'SPORT_FAMILY'; sourceFamily?:'Snowboard'|'Freestyle'; sourceFamilies?:Array<'Snowboard'|'Freestyle'>;
   requiresDestructiveConfirmation: boolean;
-  people: Record<'create'|'update'|'unchanged'|'remove', Array<{personId:number|null;personKey?:string;name:string;fisCode?:string;competitorId?:string;competitionIds?:number[];competitions?:Array<{id:number;name:string;importCode:string}>;bookingIds?:number[];approvalId?:number;approvalApplicability?:string;changes?:Array<{field:string;old:unknown;new:unknown}>;before?:Record<string,string|null>;removalReason?:string}>> & {withheld?: Array<{personId?:number;name?:string;reason:string;person?:{firstname:string;lastname:string}}>};
+  people: Record<'create'|'update'|'unchanged'|'remove', Array<{personId:number|null;personKey?:string;name:string;fisCode?:string;competitorId?:string;competitionIds?:number[];competitions?:Array<{id:number;name:string;importCode:string}>;bookingIds?:number[];approvalId?:number;approvalApplicability?:string;changes?:Array<{field:string;old:unknown;new:unknown}>;before?:Record<string,string|null>;removalReason?:string}>> & {withheld?: Array<{personId?:number;groupKey?:string;name?:string;reason:string;person?:{firstname:string;lastname:string}}>};
   memberships: Record<'add'|'remove'|'unchanged',Array<{personId?:number;personKey?:string;name?:string;competitionId:number;competitionName?:string;reason?:string}>>;
   operations: {legacy?:Array<{id:number;action:string}>;fis?:Array<{id:number;action:string;survivorId?:number}>;clearPartnerFields?:number[];bookingIds:number[];deleteEmptyBookingIds:number[];partnerIds:number[];partners?:Array<{id:number;name:string}>;bookings:Array<{id:number;check_in_date:string;check_out_date:string;counts_as_single:boolean}>};
 }

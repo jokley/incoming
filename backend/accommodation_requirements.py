@@ -355,12 +355,18 @@ def operative_source_values(person):
     return {field: str(source[field]) if source.get(field) is not None else None for field in OPERATIVE_FIELDS}
 
 
-def operative_source_evidence(person, rooms):
+def operative_source_evidence(person, rooms, shared_issues=()):
     fields = {'arrivalDate': 'checkInDate', 'departureDate': 'checkOutDate', 'roomType': 'roomType'}
     entry = person.get('operativeAccommodationSource') or operative_source_values(person)
     evidence = {field: sorted({str(value) for value in [entry[field], *(room.get(room_field) for room in rooms)]
                                if value is not None}) for field, room_field in fields.items()}
     key = person['matchKey']
+    # A joint stay decision covers both source periods, including a source
+    # without a Room List row. Neither sport may silently change after consent.
+    periods = [period for issue in shared_issues if issue.get('details', {}).get('personKey') == key
+               for period in issue['details'].get('periods', [])]
+    for field in ('arrivalDate', 'departureDate'):
+        evidence[field] = sorted(set(evidence[field]) | {str(period[field]) for period in periods if period.get(field)})
     partners = [entry.get('sharedWithName'), *person.get('sourcePartnerWishes', [])]
     partners.extend((room.get('person2Name') or room.get('sharedWithRawName'))
                     if room.get('person1Key') == key else room.get('person1Name') for room in rooms)
@@ -415,7 +421,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
             continue
         source = person.setdefault('operativeAccommodationSource', operative_source_values(person))
         related = by_person.get(key, [])
-        evidence = operative_source_evidence(person, related)
+        evidence = operative_source_evidence(person, related, preview.get('sharedAccommodationIssues', []))
         partner = decisions.get('sharedWithName')
         if partner and partner.get('sourceEvidence') != evidence['sharedWithName']:
             # A source submission is reviewed again in the composed draft, but
