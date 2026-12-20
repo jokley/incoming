@@ -71,7 +71,8 @@ def test_sb_cancellation_withdraws_only_sb_memberships_of_a_shared_person(owner)
     assert payload['changePlan']['memberships']['remove']
     assert all('CANCELLED' in p['reason'] for p in payload['changePlan']['memberships']['remove'])
     assert review(payload,owner).status_code==409
-    run(payload,owner,True)
+    plan, summary = confirm_takeover(payload)
+    assert not plan['people']['remove'] and summary['peopleRemoved'] == 0
     assert {c.id for c in db.session.get(Athlete,target_id).competitions}==fs_ids
     assert Athlete.query.count()==10
 
@@ -249,3 +250,204 @@ def test_cancelled_official_with_different_staff_id_cannot_withdraw_same_sport(o
     blocked = upload(owner, 'SB', data=[cancelled], expected=422)
     assert blocked['error'] == 'IMPORT_IDENTITY_CONFLICT'
     assert Athlete.query.one().id == existing.id
+
+
+def confirm_takeover(draft):
+    path = f"/api/import/sessions/{draft['session']['id']}"
+    client = app.test_client()
+    prepared = client.get(f'{path}?view=takeover')
+    assert prepared.status_code == 200, prepared.json
+    review = prepared.json
+    plan = review['plan']
+    consent = {'planDigest': review['reviewedDigest'], 'takeoverDigest': plan['digest'],
+               'expectedVersionId': review['versionId'], 'snapshotScope': plan['snapshotScope'],
+               'acceptOpenDecisions': True}
+    if plan['requiresDestructiveConfirmation']:
+        denied = client.post(f'{path}/approve', json=consent)
+        assert denied.status_code == 409 and denied.json['error'] == 'IMPORT_DELETION_CONFIRMATION_REQUIRED'
+    approved = client.post(f'{path}/approve', json={**consent, 'confirmDestructiveChanges': True})
+    assert approved.status_code == 200, approved.json
+    result = client.post(f'{path}/import', json={'versionId': review['versionId'], 'planDigest': plan['digest']})
+    assert result.status_code == 200, result.json
+    return plan, result.json['summary']
+
+
+def test_takeover_explicit_cancellation_removes_single_wish_and_keeps_shared_booking(owner, events):
+    active = upload(owner, 'SB')
+    run(active, owner)
+    target = Athlete.query.filter_by(firstname='SyntheticSB0').one()
+    survivor = Athlete.query.filter_by(firstname='SyntheticSB1').one()
+    target_id, survivor_id = target.id, survivor.id
+    booking_id = booking([target, survivor]).id
+    approval = ImportApproval(session_id=int(active['session']['id']), version_id=int(active['session']['currentVersionId']),
+                              nation='ARG', username='test-admin', approval_type='NATION_APPROVED',
+                              description='Historical cancellation evidence', decision='APPROVED')
+    db.session.add(approval)
+    db.session.flush()
+    target.room_type, target.single_room_decision_id = 'Single', approval.id
+    other = Athlete(event_id=events[1].id, firstname=target.firstname, lastname=target.lastname,
+                    nation_code=target.nation_code, fis_code=target.fis_code, competitor_id=target.competitor_id)
+    db.session.add(other)
+    db.session.commit()
+    other_id, approval_id, approval_before = other.id, approval.id, approval.to_dict()
+    cancelled = upload(owner, 'SB', data=cancelled_rows())
+    plan, summary = confirm_takeover(cancelled)
+    assert [person['personId'] for person in plan['people']['remove']] == [target_id]
+    assert plan['operations']['bookingIds'] == [booking_id]
+    assert plan['operations']['deleteEmptyBookingIds'] == []
+    assert summary['peopleRemoved'] == 1
+    assert db.session.get(Athlete, target_id) is None
+    assert db.session.get(Athlete, other_id) is not None
+    assert db.session.get(ImportApproval, approval_id).to_dict() == approval_before
+    assert db.session.get(RoomBooking, booking_id) is not None
+    assert [row.athlete_id for row in RoomBookingOccupant.query.filter_by(room_booking_id=booking_id)] == [survivor_id]
+    archive = app.test_client().get(f"/api/import/sessions/{active['session']['id']}").json
+    assert archive['preview']['cancelledPeople'][0]['firstname'] == 'SyntheticSB0'
+    assert any(event['type'] == 'IMPORTED' for event in archive['history'])
+
+    registered = upload(owner, 'SB')
+    _, summary = confirm_takeover(registered)
+    assert summary['peopleCreated'] == 1
+    assert Athlete.query.filter_by(event_id=owner.id, firstname='SyntheticSB0').count() == 1
+
+
+def test_known_files_reopen_cancellation_retained_by_an_older_takeover(owner, monkeypatch):
+    from imports import change_plan
+
+    run(upload(owner, 'SB'), owner)
+    target = Athlete.query.filter_by(firstname='SyntheticSB0').one()
+    target.room_type = 'Single'
+    target_id = target.id
+    db.session.commit()
+
+    # Emulate the old distinction only on the takeover path. Preserve the
+    # actual cancellation evidence and the approved plan fingerprint.
+    build_plan = change_plan.build_plan
+
+    def legacy_build_plan(preview, context, **options):
+        if not options.get('preserve_protected_removals'):
+            return build_plan(preview, context, **options)
+        plan = build_plan({**preview, 'cancelledPeople': []}, context, **options)
+        plan['inputFingerprint'] = input_fingerprint(preview)
+        plan['digest'] = change_plan.digest({key: value for key, value in plan.items() if key != 'digest'})
+        return plan
+
+    workbooks = {}
+    files = cancelled_rows()
+    old = upload(owner, 'SB', data=files, workbooks=workbooks)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(change_plan, 'build_plan', legacy_build_plan)
+        plan, result = confirm_takeover(old)
+    assert result['peopleRemoved'] == 0
+    assert [person['personId'] for person in plan['people']['withheld']] == [target_id]
+
+    def resend():
+        entries, rooms = workbooks['SB']
+        response = app.test_client().post('/api/import/fis/preview', data={
+            'eventId': str(owner.id), 'createSession': 'true', 'reuseKnownFiles': 'true', 'snapshotScope': 'AUTO',
+            'files': [(io.BytesIO(entries), 'entries.xlsx'), (io.BytesIO(rooms), 'rooms.xlsx')],
+        })
+        assert response.status_code == 200, response.json
+        return response.json
+
+    same = resend()
+    assert same['reusedKnownFiles'] and same['knownFilesRequiresReview'] and not same['alreadyImported']
+    ready = compose(same, owner)
+    assert ready.status_code == 200, ready.json
+    _, result = confirm_takeover({'session': ready.json})
+    assert result['peopleRemoved'] == 1 and not result['peopleCreated']
+    assert db.session.get(Athlete, target_id) is None
+    again = resend()
+    assert again['alreadyImported'] and not again['knownFilesRequiresReview']
+    assert Athlete.query.filter_by(event_id=owner.id).count() == 3
+
+
+@pytest.mark.parametrize('missing_person', [False, True])
+def test_takeover_cancellation_with_withheld_person_imports_only_independent_changes(owner, missing_person):
+    run(upload(owner, 'SB'), owner)
+    target = Athlete.query.filter_by(firstname='SyntheticSB0').one()
+    withheld = Athlete.query.filter_by(firstname='SyntheticSB1').one()
+    survivor = Athlete.query.filter_by(firstname='SyntheticSB2').one()
+    missing = Athlete.query.filter_by(firstname='SyntheticSB3').one()
+    target_id, withheld_id, survivor_id, missing_id = target.id, withheld.id, survivor.id, missing.id
+    shared = booking([target, survivor])
+    shared_id = shared.id
+    protected = RoomBooking(event_id=owner.id, hotel_id=shared.hotel_id, room_type_id=shared.room_type_id,
+                            check_in_date=shared.check_in_date, check_out_date=shared.check_out_date)
+    db.session.add(protected); db.session.flush()
+    db.session.add(RoomBookingOccupant(room_booking_id=protected.id, athlete_id=withheld_id))
+    db.session.commit()
+    protected_before = protected.to_dict()
+    missing_before = snapshot([missing])
+    data = cancelled_rows()
+    data[1]['Room_type'] = 'No Room'
+    if missing_person:
+        data = data[:3]
+    data.append({**rows('SB')[2], 'Firstname': 'IndependentNew', 'Fiscode': '9000199',
+                 'Competitorid/Staff ID': 'staff9000199', 'Present': 'YES'})
+    draft = upload(owner, 'SB', data=data)
+    assert any(e['code'] == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' for e in draft['errors'])
+    plan, summary = confirm_takeover(draft)  # Also rejects approval without destructive consent.
+    assert summary['peopleCreated'] == summary['peopleWithheld'] == summary['peopleRemoved'] == 1
+    assert plan['requiresDestructiveConfirmation']
+    assert [p['personId'] for p in plan['people']['remove']] == [target_id]
+    assert db.session.get(Athlete, target_id) is None
+    assert RoomBookingOccupant.query.filter_by(room_booking_id=shared_id, athlete_id=survivor_id).count() == 1
+    assert db.session.get(RoomBooking, protected.id).to_dict() == protected_before
+    assert db.session.get(Athlete, withheld_id).accommodation_requirement == 'REQUIRED'
+    if missing_person:
+        assert snapshot([db.session.get(Athlete, missing_id)]) == missing_before
+    ids = {person.id for person in Athlete.query.all()}
+    _, repeated = confirm_takeover(upload(owner, 'SB', data=data))
+    assert repeated['peopleCreated'] == repeated['peopleRemoved'] == 0
+    assert {person.id for person in Athlete.query.all()} == ids
+
+
+@pytest.mark.parametrize('protection', ['source-key', 'fis-key', 'staff-key', 'name-key', 'person-id', 'weak-cancellation'])
+def test_partial_roster_does_not_remove_withheld_or_weakly_identified_cancellation(owner, protection):
+    from imports.change_plan import build_plan
+    from imports.identity import build_name_key
+    from imports.read_context import ImportReadContext
+
+    run(upload(owner, 'SB'), owner)
+    target = Athlete.query.filter_by(firstname='SyntheticSB0').one()
+    draft = upload(owner, 'SB', data=cancelled_rows())
+    preview = copy.deepcopy(draft)
+    entry = preview['cancelledPeople'][0]
+    withheld = {'groupKey': 'unrelated', 'reason': 'Unresolved test conflict'}
+    if protection == 'source-key':
+        entry['matchKey'] = withheld['groupKey'] = 'reviewed-source-alias'
+    elif protection == 'fis-key': withheld['groupKey'] = target.fis_code
+    elif protection == 'staff-key': withheld['groupKey'] = target.competitor_id
+    elif protection == 'name-key': withheld['groupKey'] = build_name_key(target.lastname, target.firstname, target.nation_code)
+    elif protection == 'person-id': withheld['personId'] = target.id
+    else: entry['fisCode'] = entry['competitorId'] = None
+    preview['withheldPeople'] = [withheld]
+    session = db.session.get(ImportSession, int(draft['session']['id']))
+    plan = build_plan(preview, ImportReadContext(owner.id), version=session.current_version,
+                      preserve_protected_removals=True)
+    assert not plan['people']['remove'] and not plan['memberships']['remove']
+    assert not plan['operations']['bookingIds']
+    assert Athlete.query.count() == 4
+
+
+def test_partial_roster_cancellation_preserves_other_sport_memberships(owner):
+    from imports.change_plan import build_plan
+    from imports.read_context import ImportReadContext
+    from test_partial_nation_snapshots import shared_fs
+
+    run(upload(owner, 'SB'), owner)
+    run(upload(owner, 'FS', data=shared_fs()), owner)
+    target = Athlete.query.filter_by(firstname='SyntheticSB0').one()
+    fs_ids = {c.id for c in target.competitions if c.import_code.startswith('WSC_HP_M_8')}
+    assert fs_ids
+    before = snapshot(Athlete.query.filter(Athlete.firstname.like('SyntheticFS%')).all())
+    draft = upload(owner, 'SB', data=cancelled_rows())
+    preview = copy.deepcopy(draft)
+    preview['withheldPeople'] = [{'groupKey': rows('SB')[1]['Fiscode'], 'reason': 'Unresolved test conflict'}]
+    session = db.session.get(ImportSession, int(draft['session']['id']))
+    plan = build_plan(preview, ImportReadContext(owner.id), version=session.current_version,
+                      preserve_protected_removals=True)
+    assert not plan['people']['remove']
+    assert not any(row['competitionId'] in fs_ids for row in plan['memberships']['remove'])
+    assert snapshot(Athlete.query.filter(Athlete.firstname.like('SyntheticFS%')).all()) == before

@@ -197,16 +197,37 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
 
     if preview.get('withheldPeople'):
         # Absence in a partial roster cannot establish an intentional removal.
-        # Keep all unmatched live people and their memberships in this plan.
+        # Explicit cancellations still use the existing reviewed removal path.
         people['withheld'] = list(preview['withheldPeople'])
-    absent = set() if preview.get('withheldPeople') else set(old)-matched
+    absent = set(old)-matched
+    if preview.get('withheldPeople'):
+        from .identity import build_name_key
+        withheld_keys = {p.get('groupKey') for p in preview['withheldPeople']} - {None}
+        withheld_ids = {str(p['personId']) for p in preview['withheldPeople'] if p.get('personId') is not None}
+        absent &= strong_cancellations
+        absent -= {i for i in absent if str(i) in withheld_ids or withheld_keys & {
+            canonical_fis_code(old[i]['fis_code']), normalize_whitespace(old[i]['competitor_id']),
+            build_name_key(old[i]['lastname'], old[i]['firstname'], old[i]['nation_code'])}}
+        absent -= {existing.id for entry in preview.get('cancelledPeople', [])
+                   if entry.get('matchKey') in withheld_keys
+                   and (existing := _find_existing_athlete(entry, read_context.athlete_maps)) is not None}
+    proven_unmapped = {i for i in absent & strong_cancellations if not memberships[i] and
+        cancellation_source_proven(i, family, event_id, nation, read_context)} if family else set()
     if preserve_protected_removals:
         booked = {o['athlete_id'] for o in snapshot['occupants']}
         booked.update(r[key] for r in snapshot['legacy'] for key in ('athlete_id', 'shared_with_athlete_id'))
         booked.update(r[key] for r in snapshot['fis'] for key in ('person1_id', 'person2_id'))
         split_stays = {p['id'] for p in snapshot['people'] if p.get('operative_stay_segments')}
         protected = booked | split_stays | protected_people
-        retained = {i for i in absent & protected if not family or not memberships[i] or memberships[i] & in_scope}
+        # An explicit withdrawal of every live sport family may use the
+        # reviewed booking-removal path. A missing row still proves nothing.
+        fully_cancelled = {i for i in (absent & strong_cancellations) - split_stays
+                           if i in proven_unmapped or memberships[i] and memberships[i] <= in_scope
+                           and all(cid in read_context.competitions_by_id
+                                   and competition_athlete_family(read_context.competitions_by_id[cid])
+                                   in (cancelled[i] - {None}) for cid in memberships[i])}
+        retained = {i for i in (absent & protected) - fully_cancelled
+                    if not family or not memberships[i] or memberships[i] & in_scope}
         for identity in sorted(retained):
             person = old[identity]
             reason = ('Bestehende Buchung oder Zimmerzuordnung bleibt erhalten.' if identity in booked else
@@ -216,8 +237,6 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
                 'personId': identity, 'name': f"{person['firstname']} {person['lastname']}", 'reason': reason,
             })
         absent -= retained
-    proven_unmapped = {i for i in absent & strong_cancellations if not memberships[i] and
-        cancellation_source_proven(i, family, event_id, nation, read_context)} if family else set()
     if family and any((not memberships[i] and i not in proven_unmapped) or any(cid not in read_context.competitions_by_id or competition_athlete_family(read_context.competitions_by_id[cid]) is None for cid in memberships[i]) for i in absent):
         raise ImportValidationError('IMPORT_SNAPSHOT_SCOPE_REQUIRED', 'Fehlende bestehende Personen ohne eindeutigen Sportbereich; Teilersatz nicht sicher prüfbar.')
     removed = {i for i in absent if not family or memberships[i] <= in_scope}

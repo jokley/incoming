@@ -2423,6 +2423,17 @@ def preview_fis_import():
                     withheld = bool(current.get('withheldPeople'))
                     complete = (session.status == 'IMPORTED' and not withheld
                                 and all(version.id in imported for version in heads.values()))
+                    # Earlier takeovers could retain an explicit cancellation
+                    # and still record a successful import of these exact files.
+                    if complete and not context_changed and current.get('cancelledPeople'):
+                        previous_plan = (current.get('_workflow') or {}).get('plan') or {}
+                        retained = {person.get('personId') for person in previous_plan.get('people', {}).get('withheld', [])}
+                        if retained:
+                            from imports.change_plan import build_plan
+                            plan = build_plan(payload['preview'], read_context, version=session.current_version,
+                                              preserve_protected_removals=True)
+                            context_changed = any(person['personId'] in retained and person.get('removalReason')
+                                                  for person in plan['people']['remove'])
                     if context_changed:
                         message = 'Dateien unverändert. Der Prüfkontext hat sich geändert. Gemeinsame Prüfung erforderlich.'
                     elif withheld and session.status == 'IMPORTED':
