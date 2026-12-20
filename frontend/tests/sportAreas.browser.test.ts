@@ -8,6 +8,51 @@ import type { AddressInfo } from 'node:net';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
+test('unchanged operative dates require an explicit field confirmation in the existing person form', async t => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const entry = '/import-confirmation-test.jsx';
+  const vite = await createServer({root, configFile:`${root}vite.config.ts`, envFile:false,
+    cacheDir:await mkdtemp(`${tmpdir()}/incoming-confirmation-browser-`),
+    plugins:[{name:'confirmation-test-fixture', resolveId:id => id === entry ? entry : undefined,
+      load:id => id === entry ? `
+        import React from 'react';
+        import {createRoot} from 'react-dom/client';
+        import {ImportPersonDialog} from '/src/app/components/ImportControl.tsx';
+        const person = {matchKey:'official',firstname:'Synthetic',lastname:'Official',function:'NSA Coach',
+          nationCode:'NZL',arrivalDate:'2027-03-06',departureDate:'2027-03-21',roomType:'Double shared',
+          accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',
+          operativeAccommodationDeviations:{departureDate:{reviewRequired:true}},competitionMemberships:[]};
+        const finding = {id:'stay',kind:'error',category:'accommodation',code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+          message:'Conflicting source departures',personKeys:['official'],details:{fields:['departureDate']}};
+        const preview = {people:[person],rooms:[],errors:[finding],warnings:[],quotaChecks:[],athleteQuotaChecks:[]};
+        createRoot(document.getElementById('root')).render(<ImportPersonDialog person={person} preview={preview}
+          session={null} findings={[finding]} canWrite busy={false} onClose={()=>{}}
+          onSave={async (correction,reason,advance)=>{window.savedCorrection={correction,reason,advance};return true;}}/>);
+      ` : undefined}],
+    server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
+  t.after(() => vite.close()); await vite.listen();
+  const browser = await chromium.launch({headless:true,
+    ...(existsSync('/usr/bin/chromium') ? {executablePath:'/usr/bin/chromium'} : {})});
+  t.after(() => browser.close()); const page = await browser.newPage();
+  await page.route('**/form-test', route => route.fulfill({contentType:'text/html',body:
+    `<div id="root"></div><script type="module" src="${entry}"></script>`}));
+  await page.route('**/api/**', route => route.abort());
+  await page.goto(`http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}/form-test`);
+  const save = page.getByRole('button',{name:'Speichern & weiter',exact:true});
+  await save.waitFor(); assert.equal(await save.isDisabled(),true);
+  assert.equal(await page.locator('input[type="date"]').nth(0).getAttribute('aria-invalid'),'false');
+  assert.equal(await page.locator('input[type="date"]').nth(1).getAttribute('aria-invalid'),'true');
+  const confirmation = page.getByRole('checkbox',{name:/Abreise .* ausdrücklich bestätigen/});
+  assert.equal(await confirmation.isChecked(),false);
+  await confirmation.check(); assert.equal(await save.isEnabled(),true);
+  await confirmation.uncheck(); assert.equal(await save.isDisabled(),true);
+  await confirmation.check(); await save.click();
+  await page.waitForFunction(() => Boolean((window as unknown as {savedCorrection?:unknown}).savedCorrection));
+  assert.deepEqual(await page.evaluate(() => (window as unknown as {savedCorrection:unknown}).savedCorrection),{
+    correction:{confirmOperativeFields:['departureDate'],operative:{departureDate:'2027-03-21'}},reason:'',advance:true});
+  assert.match(await page.getByRole('status').innerText(),/Noch offen: Aufenthalt/);
+});
+
 test('area filters and event mappings use two labels without changing API identities', async t => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const vite = await createServer({ root, configFile: `${root}vite.config.ts`, envFile: false,
