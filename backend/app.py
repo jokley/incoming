@@ -3482,6 +3482,8 @@ def decide_import_approval(session_id, approval_id):
                 approval_id=approval.id, event_type='SINGLE_ROOM_PERSON_APPROVED',
                 title='Zusätzliches Einzelzimmer genehmigt', description=str(key), username=username))
         # A completed batch remains immutable; the remainder is a new task.
+        if was_completed:
+            db.session.expire(session, ['approvals', 'history'])
         previous_status = session.status
         reconcile_single_room_tasks(session)
         if was_completed and not any(a.decision == 'PENDING' for a in session.current_approvals):
