@@ -21,13 +21,21 @@ test('unchanged operative dates require an explicit field confirmation in the ex
         const person = {matchKey:'official',firstname:'Synthetic',lastname:'Official',function:'NSA Coach',
           nationCode:'NZL',arrivalDate:'2027-03-06',departureDate:'2027-03-21',roomType:'Double shared',
           accommodationRequirement:'REQUIRED',accommodationRateCategory:'STANDARD',
+          reportedAccommodationRequests:[{family:'Freestyle',version:1,roomRows:[],arrivalDate:'2027-03-06',departureDate:'2027-03-09',roomType:'No room'},
+            {family:'Snowboard',version:2,roomRows:[],arrivalDate:'2027-03-06',departureDate:'2027-03-14',roomType:'No room'}],
           operativeAccommodationDeviations:{departureDate:{reviewRequired:true}},competitionMemberships:[]};
         const finding = {id:'stay',kind:'error',category:'accommodation',code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
           message:'Conflicting source departures',personKeys:['official'],details:{fields:['departureDate']}};
         const preview = {people:[person],rooms:[],errors:[finding],warnings:[],quotaChecks:[],athleteQuotaChecks:[]};
-        createRoot(document.getElementById('root')).render(<ImportPersonDialog person={person} preview={preview}
-          session={null} findings={[finding]} canWrite busy={false} onClose={()=>{}}
+        const root = createRoot(document.getElementById('root'));
+        const render = booked => root.render(<ImportPersonDialog key={booked?'booked':'unbooked'}
+          person={booked?{...person,accommodationRequirement:'NO_ROOM'}:person} preview={preview}
+          session={booked?{importControl:{people:[{personKey:'official',accommodationCoverage:{segments:[{
+            bookingId:'1',hotelName:'Synthetic Hotel',roomTypeName:'Single',roomNumber:'42',
+            checkInDate:'2027-03-06',checkOutDate:'2027-03-21'}],conflicts:[]}}]}}:null}
+          findings={[finding]} canWrite busy={false} onClose={()=>{}}
           onSave={async (correction,reason,advance)=>{window.savedCorrection={correction,reason,advance};return true;}}/>);
+        window.showBooking = () => render(true); render(false);
       ` : undefined}],
     server:{host:'127.0.0.1',port:0,open:false,hmr:false,ws:false}});
   t.after(() => vite.close()); await vite.listen();
@@ -41,8 +49,26 @@ test('unchanged operative dates require an explicit field confirmation in the ex
   const save = page.getByRole('button',{name:'Speichern & weiter',exact:true});
   await save.waitFor(); assert.equal(await save.isDisabled(),true);
   assert.equal(await page.locator('input[type="date"]').nth(0).getAttribute('aria-invalid'),'false');
-  assert.equal(await page.locator('input[type="date"]').nth(1).getAttribute('aria-invalid'),'true');
-  const confirmation = page.getByRole('checkbox',{name:/Abreise .* ausdrücklich bestätigen/});
+  assert.equal(await page.locator('input[type="date"]').nth(1).getAttribute('aria-invalid'),'false');
+  const departure = page.getByLabel('Abreise',{exact:true});
+  await departure.fill('2027-03-01');
+  assert.equal(await departure.getAttribute('aria-invalid'),'true');
+  assert.equal(await save.isDisabled(),true);
+  await departure.fill('2027-03-21');
+  assert.equal(await departure.getAttribute('aria-invalid'),'false');
+  assert.equal(await page.getByRole('button',{name:'FS: 09.03.2027',exact:true}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'SB: 14.03.2027',exact:true}).count(),1);
+  for (const need of ['Kein Zimmer benötigt','Nicht einplanen']) {
+    await page.getByRole('combobox',{name:/^Unterkunftsbedarf/}).click();
+    await page.getByRole('option',{name:need,exact:true}).click();
+    assert.equal(await page.getByRole('combobox',{name:/^Zimmerwunsch/}).count(),0);
+    assert.equal(await page.getByLabel('Zimmerpartner',{exact:true}).count(),0);
+    assert.equal(await page.getByRole('combobox',{name:/^Unterkunftstarif/}).count(),0);
+  }
+  await page.getByRole('combobox',{name:/^Unterkunftsbedarf/}).click();
+  await page.getByRole('option',{name:'Unterkunft benötigt',exact:true}).click();
+  assert.equal(await page.getByRole('combobox',{name:/^Zimmerwunsch/}).count(),1);
+  const confirmation = page.getByRole('checkbox',{name:/Abreise .* ausdrücklich beibehalten/});
   assert.equal(await confirmation.isChecked(),false);
   await confirmation.check(); assert.equal(await save.isEnabled(),true);
   await confirmation.uncheck(); assert.equal(await save.isDisabled(),true);
@@ -50,7 +76,15 @@ test('unchanged operative dates require an explicit field confirmation in the ex
   await page.waitForFunction(() => Boolean((window as unknown as {savedCorrection?:unknown}).savedCorrection));
   assert.deepEqual(await page.evaluate(() => (window as unknown as {savedCorrection:unknown}).savedCorrection),{
     correction:{confirmOperativeFields:['departureDate'],operative:{departureDate:'2027-03-21'}},reason:'',advance:true});
-  assert.match(await page.getByRole('status').innerText(),/Noch offen: Aufenthalt/);
+  assert.equal(await page.getByRole('status').count(),0, 'Save feedback must not persist inside the next person form');
+  await page.evaluate(() => (window as unknown as {showBooking:()=>void}).showBooking());
+  const booking = page.getByRole('region',{name:'Bestehende Hotelbuchung'});
+  await booking.waitFor();
+  assert.match(await booking.innerText(),/Synthetic Hotel/);
+  assert.match(await booking.innerText(),/Single · Zimmer 42/);
+  assert.match(await booking.innerText(),/06\.03\.2027 – 21\.03\.2027/);
+  assert.equal(await page.getByLabel('Zimmerpartner',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Bestehende Hotelbuchung trotz fehlendem Unterkunftsbedarf.',{exact:false}).count(),1);
 });
 
 test('area filters and event mappings use two labels without changing API identities', async t => {

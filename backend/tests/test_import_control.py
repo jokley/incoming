@@ -15,6 +15,31 @@ from imports.change_plan import input_fingerprint
 pytestmark=[pytest.mark.explicit_event_ownership,pytest.mark.quota_rule_lifecycle]
 
 
+def test_existing_booking_is_in_session_projection_without_changing_import_evidence(events, monkeypatch):
+    from test_safe_reimport import upload, booking
+    a, _ = events
+    bind(a)
+    monkeypatch.setitem(app.config, 'OPERATIONAL_EVENT_ID', str(a.id))
+    run(upload(a), a)
+    people = Athlete.query.order_by(Athlete.id).all()
+    booked = booking(people)
+    booked.room_number = '42'
+    db.session.commit()
+    draft = upload(a)
+    session = db.session.get(ImportSession, int(draft['session']['id']))
+    before = session.current_version.preview_json
+    response = app.test_client().get(f'/api/import/sessions/{session.id}?view=workspace')
+    assert response.status_code == 200, response.json
+    for row in response.json['importControl']['people']:
+        segment, = row['accommodationCoverage']['segments']
+        assert segment['bookingId'] == str(booked.id)
+        assert segment['hotelName'] == 'Snapshot hotel'
+        assert segment['roomTypeName'] == 'Snapshot DZ'
+        assert segment['roomNumber'] == '42'
+        assert (segment['checkInDate'], segment['checkOutDate']) == ('2027-03-03', '2027-03-09')
+    assert session.current_version.preview_json == before
+
+
 @pytest.mark.parametrize('code',list(EXPECTED))
 def test_display_and_note_preserve_original_results_confirm_and_reimport(events,code):
     a,_=events;bind(a);p=upload_pair(code,a);sid=int(p['session']['id'])

@@ -21,7 +21,7 @@ import { requirementLabel } from '../services/accommodationRequirement';
 import type { SingleRoomQuotaExemptReason } from '../types';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useSearchParams } from 'react-router';
-import { Tooltip, ToggleButton, ToggleButtonGroup } from '@mui/material';
+import { Snackbar, Tooltip, ToggleButton, ToggleButtonGroup } from '@mui/material';
 import { AlertTriangle, CheckCircle, Crown, FileCheck2, FileText, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
 
 import { api } from '../services/api';
@@ -90,6 +90,7 @@ export function DataImport() {
   const [loading, setLoading] = useState(false), [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string | null>(null), [success, setSuccess] = useState<string | null>(null);
   const [personKey,setPersonKey]=useState<string|null>(null);
+  const [personNotice,setPersonNotice]=useState<string|null>(null);
   const [personFilter,setPersonFilter]=useState<ImportListFilter>('all');
   const [displayFamily,setDisplayFamily]=useState<'all'|'Freestyle'|'Snowboard'>('all');
   const [grouped,setGrouped]=useState(true);
@@ -385,21 +386,20 @@ export function DataImport() {
           confirmOperativeFields: correction.confirmOperativeFields,
         }, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
-      const next = advance ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
-      if (renewedReview) {
-        personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
-      }
       setError(null);
       const person = preview.people.find(item => item.matchKey === key);
       const remaining = importFindings(updated.preview, updated.importControl)
         .filter(issue => issue.kind === 'error' && issue.personKeys.includes(key));
-      setSuccess(`${person?.firstname ?? ''} ${person?.lastname ?? ''}: Gespeichert und erneut geprüft. ${remaining.length
+      const next = advance && !remaining.length ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
+      const versionChanged = selected.currentVersionId !== updated.currentVersionId;
+      if (versionChanged) personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
+      setPersonNotice(`${person?.firstname ?? ''} ${person?.lastname ?? ''}: Gespeichert. ${remaining.length
         ? `Noch offen: ${[...new Set(remaining.map(findingField))].join(', ')}.`
         : 'Für diese Person sind keine Konflikte mehr offen.'}`.trim());
       setSelected(updated);
       setPreview(updated.preview);
       updateQueue(updated);
-      if (next && !renewedReview) showPerson(next);
+      if (next && !versionChanged) showPerson(next);
       return true;
     } finally {
       setSavingTask(false);
@@ -742,13 +742,15 @@ export function DataImport() {
     <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={activePerson ? null : currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
     {activePerson&&preview&&<ImportPersonDialog key={`${selected?.currentVersionId}:${activePerson.matchKey}`} person={activePerson}
       findings={findings} preview={preview} session={selected} busy={savingTask || confirming}
-      saveNotice={success ?? undefined}
       canWrite={canEditPreview && Boolean(preview.changePlan?.digest) && !preview.planStale}
       reviewNeeded={personReviewNeeded}
       onRecheck={personReviewNeeded && importAllowed && selected && !closedImportStatuses.has(selected.status)
         ? () => recheck(activePerson) : undefined}
       onSave={(correction,reason,advance)=>savePersonCorrection(activePerson.matchKey,correction,reason,advance)}
       onClose={()=>setPersonKey(null)} />}
+    <Snackbar open={Boolean(personNotice)} autoHideDuration={5000} message={personNotice}
+      anchorOrigin={{vertical:'top',horizontal:'center'}}
+      onClose={(_,reason)=>{if(reason!=='clickaway')setPersonNotice(null);}} />
     {takeover && selected?.id === takeover.sessionId && <EnterpriseDialog open title="Import bestätigen" size="medium"
       busy={confirming} onClose={() => setTakeover(null)} actions={<>
         <OpsButton disabled={confirming} onClick={() => setTakeover(null)}>Abbrechen</OpsButton>
