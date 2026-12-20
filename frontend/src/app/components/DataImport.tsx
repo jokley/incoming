@@ -382,6 +382,7 @@ export function DataImport() {
         : await api.stageOperativeAccommodation(selected.id, key, {
           accommodationRequirement: correction.requirement, accommodationRateCategory: correction.rate,
           operativeAccommodation: correction.operative, officialFields: correction.official, staySections: correction.staySections,
+          confirmOperativeFields: correction.confirmOperativeFields,
         }, review);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
       const next = advance ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
@@ -389,6 +390,12 @@ export function DataImport() {
         personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
       }
       setError(null);
+      const person = preview.people.find(item => item.matchKey === key);
+      const remaining = importFindings(updated.preview, updated.importControl)
+        .filter(issue => issue.kind === 'error' && issue.personKeys.includes(key));
+      setSuccess(`${person?.firstname ?? ''} ${person?.lastname ?? ''}: Gespeichert und erneut geprüft. ${remaining.length
+        ? `Noch offen: ${[...new Set(remaining.map(findingField))].join(', ')}.`
+        : 'Für diese Person sind keine Konflikte mehr offen.'}`.trim());
       setSelected(updated);
       setPreview(updated.preview);
       updateQueue(updated);
@@ -735,6 +742,7 @@ export function DataImport() {
     <DetailDialog quotaPreview={preview} displayFamily={displayFamily} accommodationCounts={accommodationCounts} roomDemandLabel={roomDemandLabel} error={error} deferredRows={deferredRows} hasDeferredPeople={deferredKeys.size>0} nn={selected?.nnPlanning?{planning:selected.nnPlanning,busy:false,error:null}:undefined} grouped={grouped} groupedRows={groupedRows} detail={activePerson ? null : currentPreviewDetail(detail, {people:filteredPeopleRows, rooms:filteredRoomRows, quota:quotaRows(viewPreview),athleteQuota:athleteQuotaRows(viewPreview)})} preview={viewPreview??(selected?.status==='ARCHIVED'?selected.preview??null:null)} control={viewControl} personFilter={personFilter} onFilter={setPersonFilter} search={personSearch} onSearch={setPersonSearch} quotaPeopleFilter={quotaPeopleFilter} onQuotaPeople={filter=>{setQuotaPeopleFilter(filter);setPersonFilter('all');setPersonSearch('');setDetail({title:'Personen der Importvorschau',headers:PEOPLE_HEADERS});}} onClose={() => setDetail(null)} />
     {activePerson&&preview&&<ImportPersonDialog key={`${selected?.currentVersionId}:${activePerson.matchKey}`} person={activePerson}
       findings={findings} preview={preview} session={selected} busy={savingTask || confirming}
+      saveNotice={success ?? undefined}
       canWrite={canEditPreview && Boolean(preview.changePlan?.digest) && !preview.planStale}
       reviewNeeded={personReviewNeeded}
       onRecheck={personReviewNeeded && importAllowed && selected && !closedImportStatuses.has(selected.status)

@@ -1027,6 +1027,7 @@ class ApiService {
     accommodationRequirement?: AccommodationRequirement | null;
     accommodationRateCategory?: 'STANDARD' | 'SPECIAL';
     operativeAccommodation?: import('../types').OperativeAccommodationChanges;
+    confirmOperativeFields?: import('../types').OperativeAccommodationField[];
     officialFields?: import('../types').SharedOfficialDecision[];
     staySections?: import('../types').OperativeStaySegment[];
   }, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {

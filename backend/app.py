@@ -2891,6 +2891,12 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         data = {**{key: data[key] for key in ('versionId', 'planDigest', 'reason') if key in data},
                 'accommodationRateCategory': data.get('accommodationRateCategory')}
     operative = data.get('operativeAccommodation')
+    confirmed_fields = data.get('confirmOperativeFields', [])
+    if (not isinstance(confirmed_fields, list)
+            or any(not isinstance(field, str) or field not in OPERATIVE_FIELDS for field in confirmed_fields)
+            or len(set(confirmed_fields)) != len(confirmed_fields)
+            or any(not isinstance(operative, dict) or field not in operative for field in confirmed_fields)):
+        return jsonify(error='INVALID_OPERATIVE_CONFIRMATION', message='Bitte die zu bestätigenden Felder ausdrücklich angeben.'), 400
     has_requirement = 'accommodationRequirement' in data
     has_rate = 'accommodationRateCategory' in data
     has_official = 'officialFields' in data
@@ -2924,6 +2930,14 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
     except ImportValidationError as exc:
         return jsonify(exc.to_dict()), 409
     previous_sections_draft = json.loads(session.current_version.preview_json) if has_sections else None
+    if confirmed_fields:
+        from imports.workflow import require_submission_sources
+        try:
+            require_submission_sources(session, preview)
+            recalculate_fis_import_preview(preview, read_context=read_context)
+        except ImportValidationError as exc:
+            return jsonify(exc.to_dict()), 409
+        target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     old = {}
     previous = {}
     if operative is not None:
@@ -2948,7 +2962,7 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         source = target.get('operativeAccommodationSource') or operative_source_values(target)
         source_rooms = [room for room in preview.get('rooms', [])
                         if person_key in (room.get('person1Key'), room.get('person2Key'))]
-        source_evidence = operative_source_evidence(target, source_rooms)
+        source_evidence = operative_source_evidence(target, source_rooms, preview.get('sharedAccommodationIssues', []))
         corrections = preview.setdefault('operativeAccommodationOverrides', {}).setdefault(person_key, {})
         for key, raw_value in operative.items():
             value = operative_value(key, raw_value)
@@ -2956,7 +2970,7 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                 message = {'roomType': 'Bitte einen gültigen Zimmertyp auswählen.',
                            'sharedWithName': 'Bitte einen Zimmerpartnerwunsch mit höchstens 200 Zeichen angeben.'}
                 return jsonify(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key), 400
-            if key == 'sharedWithName' or value != operative_value(key, old[key]):
+            if key == 'sharedWithName' or value != operative_value(key, old[key]) or key in confirmed_fields:
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
@@ -3089,7 +3103,10 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                                                'row': target.get('sourceRowNumber', target.get('rowNumber'))}]
     changes = []
     if operative:
-        changes.append(('OPERATIVE_ACCOMMODATION_MANUAL', 'Operative Unterkunftsdaten geändert',
+        confirmed_only = confirmed_fields and all(operative_value(key, value) == operative_value(key, old[key])
+                                                 for key, value in operative.items())
+        changes.append(('OPERATIVE_ACCOMMODATION_MANUAL',
+                        'Operative Unterkunftsdaten ausdrücklich bestätigt' if confirmed_only else 'Operative Unterkunftsdaten geändert',
                         {key: old[key] for key in operative}, {key: target.get(key) for key in operative}, False))
     if has_requirement:
         keys = ('accommodationRequirement', 'accommodationRequirementSource')
@@ -3106,7 +3123,8 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
             event_type=event_type, title=title,
             description=json.dumps({'personKey': person_key, 'old': before, 'new': after, 'released': released,
-                                     'reason': reason, 'sourceRows': source_rows}, ensure_ascii=False, default=str),
+                                     'reason': reason, 'sourceRows': source_rows,
+                                     **({'confirmedFields': confirmed_fields} if confirmed_fields and event_type == 'OPERATIVE_ACCOMMODATION_MANUAL' else {})}, ensure_ascii=False, default=str),
             username=current_user().username))
     pending = []
     for approval in session.current_approvals:

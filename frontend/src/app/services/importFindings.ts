@@ -16,6 +16,7 @@ export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 
  }
  if (finding.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT') {
   const fields = finding.details?.fields;
+  if (Array.isArray(fields) && fields.length > 0 && fields.every(field => field === 'arrivalDate' || field === 'departureDate')) return 'Aufenthalt';
   if (Array.isArray(fields) && fields.includes('accommodationRequirement')) return 'Unterkunftsbedarf';
   if (Array.isArray(fields) && fields.includes('roomType')) return 'Zimmertyp';
   return 'Zimmerpartner';
