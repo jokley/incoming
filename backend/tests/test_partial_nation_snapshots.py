@@ -1025,3 +1025,42 @@ def test_correct_missing_dates_and_partner_wish_before_import(owner):
     assert person.departure_date.isoformat() == '2027-03-10'
     assert person.shared_with_name == f"Partial, {sb[1]['Firstname']}"
     assert Athlete.query.count() == len(sb)
+
+
+def test_forecast_replays_full_and_partial_imports_with_only_effective_source_versions(owner, monkeypatch):
+    from types import SimpleNamespace
+    import arrival_planning
+    from models import Competition, ImportSessionEvent
+
+    workflow = ImportSession(event_id=owner.id, nation='ARG', status='IMPORTED')
+    db.session.add(workflow)
+    db.session.flush()
+    fs_id = Competition.query.filter_by(import_code=CODES['FS']).one().id
+
+    def version(number, preview, *, imported=False):
+        row = ImportSessionVersion(session_id=workflow.id, version=number, preview_json=json.dumps(preview), uploaded_by='test')
+        db.session.add(row)
+        db.session.flush()
+        if imported:
+            db.session.add(ImportSessionEvent(session_id=workflow.id, version_id=row.id,
+                                              event_type='IMPORTED', title='Imported', username='test'))
+        return row
+
+    version(1, {'replacementScope': {'kind': 'FULL_NATION'},
+                'people': [{'matchKey': 'full-fs', 'competitionIds': [fs_id]}]}, imported=True)
+    old_source = version(2, {'people': [{'matchKey': 'old-sb'}]})
+    scope = {'kind': 'SPORT_FAMILY', 'family': 'Snowboard'}
+    version(3, {'replacementScope': scope, 'submissionSources': {'Snowboard': old_source.id}}, imported=True)
+    current_source = version(4, {'people': [{'matchKey': 'current-sb'}]})
+    version(5, {'replacementScope': scope, 'submissionSources': {'Snowboard': current_source.id}}, imported=True)
+    version(6, {'replacementScope': scope, 'people': [{'matchKey': 'unimported-sb'}]})
+    db.session.commit()
+
+    decoded = []
+    def track(raw):
+        decoded.append(raw)
+        return json.loads(raw)
+
+    monkeypatch.setattr(arrival_planning, 'json', SimpleNamespace(loads=track))
+    assert [row['matchKey'] for row in arrival_planning.imported_entry_rows('ARG')] == ['full-fs', 'current-sb']
+    assert old_source.preview_json not in decoded

@@ -94,12 +94,14 @@ class ApprovalReadProjection:
         # Distinguish an explicitly supplied roster (possibly a preview target)
         # from the persisted event/nation roster. Never broaden that input.
         roster_key = self.roster_key(roster) if roster is not None else None
-        key = (id(approval), id(person), person_key, roster_key)
-        if key not in self.results:
+        # Keep one full roster key per request roster instead of one per person.
+        results = self.results.setdefault(roster_key, {})
+        key = (id(approval), id(person), person_key)
+        if key not in results:
             self.references.append(person)
-            self.results[key] = applicable_approval_groups(approval, person,
+            results[key] = applicable_approval_groups(approval, person,
                 person_key, roster, _projection=self)
-        return set(self.results[key])
+        return set(results[key])
 
 
 def projected_approval_groups(approval, person, person_key=None, roster=None):
