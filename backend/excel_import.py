@@ -234,6 +234,47 @@ def detect_fis_file_type(path, display_name=None):
     return 'unknown'
 
 
+def inspect_fis_upload(files, event):
+    """Classify an upload without creating sources or changing review decisions."""
+    mapping = active_competition_mapping(event)
+    result = []
+    for index, (path, filename) in enumerate(files):
+        frame = load_first_sheet(path, display_name=filename)
+        kind = detect_fis_file_type(path, display_name=filename)
+        if kind == 'unknown':
+            raise ValueError(f'{filename}: Keine FIS Entry List oder Room List erkannt.')
+        nations = {normalize_whitespace(value).upper() for value in frame.get('Nationcode', [])
+                   if normalize_whitespace(value)}
+        families = {competition_athlete_family(mapping[column]) for column in frame.columns if column in mapping}
+        # Room lists (including FIS's empty Data sheet) have no competition columns.
+        # Use the original FIS export name only for metadata absent from the sheet.
+        name = re.fullmatch(r'ENTRIES-(?:ROOM-LIST-DETAILED|LIST)_\d{4}_(SB|FS)_.+_([A-Z]{3})_\d{4}_\d{2}_\d{2}-.+\.xlsx?', filename, re.I)
+        named_family = ('Snowboard' if name[1].upper() == 'SB' else 'Freestyle') if name else None
+        named_nation = name[2].upper() if name else None
+        if len(nations) > 1 or len(families) > 1 or None in families:
+            raise ValueError(f'{filename}: Nation oder Sportbereich ist nicht eindeutig.')
+        nation = next(iter(nations), named_nation)
+        family = next(iter(families), named_family)
+        if (nations and named_nation and nation != named_nation) or (families and named_family and family != named_family):
+            raise ValueError(f'{filename}: Dateiname und Dateiinhalt widersprechen sich.')
+        result.append(dict(index=index, filename=filename, nation=nation, family=family, fileType=kind,
+                           metadataFromFilename=(not nations and bool(named_nation)) or (not families and bool(named_family))))
+    # Keep ordinary renamed single-pair uploads working. Never guess between SB/FS.
+    for item in result:
+        for field in ('nation', 'family'):
+            candidates = {source[field] for source in result if source[field]}
+            if not item[field] and len(candidates) == 1:
+                item[field] = next(iter(candidates))
+        if not item['nation'] or not item['family']:
+            raise ValueError(f"{item['filename']}: Nation oder Sportbereich fehlt. Bitte den ursprünglichen FIS-Dateinamen verwenden.")
+    if len({item['nation'] for item in result}) != 1:
+        raise ValueError('Bitte nur Dateien derselben Nation gemeinsam auswählen.')
+    slots = [(item['family'], item['fileType']) for item in result]
+    if len(slots) != len(set(slots)):
+        raise ValueError('Je Sportbereich ist nur eine Entry List und eine Room List möglich.')
+    return result
+
+
 def _coalesce_room_type(row):
     if normalize_whitespace(row.get('Room_type')):
         return normalize_whitespace(row.get('Room_type'))
@@ -540,7 +581,19 @@ def parse_entries_list(df, athlete_maps, competition_mapping=None, event_name=No
         person['existingAthleteId'] = existing.id if existing else None
         person['operation'] = 'update' if existing else 'create'
         person['matchKey'] = unique_key
+        if existing:
+            for field, attribute in (('function', 'function'), ('gender', 'gender'), ('forGender', 'for_gender'),
+                                     ('phone', 'phone'), ('email', 'email'), ('accredId', 'accred_id')):
+                if not person.get(field) and getattr(existing, attribute, None):
+                    person.setdefault('preservedMissingFields', []).append(field)
+                    person[field] = getattr(existing, attribute)
+            if person.get('preservedMissingFields'):
+                warnings.append(dict(code='ENTRY_MISSING_VALUES_RETAINED', message='Fehlende Angaben: bestehende Werte bleiben erhalten.',
+                                     details=dict(personKey=unique_key, fields=person['preservedMissingFields'])))
         resolve_current_quota_memberships(person, competition_mapping)
+        if not person.get('function'):
+            warnings.append(dict(code='ENTRY_FUNCTION_UNRESOLVED', message='Funktion fehlt; ohne erfundene Rollenangabe zur Klärung übernehmen.',
+                                 details=dict(personKey=unique_key, field='function', row=row_number)))
         if not person['quotaDisciplines']:
             warnings.append({'code': 'ENTRY_QUOTA_MEMBERSHIP_UNRESOLVED',
                 'message': 'Keine exakte Competition-Membership für die Quotenprüfung vorhanden',
@@ -2064,6 +2117,7 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
             person.update(person.pop('_staySectionOriginal'))
         person.pop('operativeStaySegments', None)
         person.pop('operativeStayReviewed', None)
+        person.pop('operativeDispositionRetained', None)
         person.pop('operativePartnerReviewOpen', None)
         person['fisCode'] = canonical_fis_code(person.get('fisCode')) or None
     people, rooms = preview.get('people', []), preview.get('rooms', [])
@@ -2171,28 +2225,20 @@ def recalculate_fis_import_preview(preview, *, read_context=None):
         + quota_gender_errors(people) + wsc_membership_errors(people, preview.get('eventId'))
         + missing_evidence + requirement_issues + operative_issues + single_room_context_errors(people, rooms))
     if 'sharedAccommodationIssues' in preview:
-        from imports.shared_accommodation import is_shared_requirement_conflict, operative_stay_resolves
+        from imports.shared_accommodation import reviewed_accommodation_resolves
         shared_issues = preview['sharedAccommodationIssues']
         preview['errors'] = [e for e in preview['errors'] if e not in shared_issues]
         people_by_key = {person['matchKey']: person for person in people}
-        for issue in shared_issues:
-            if section_resolves(issue, section_reviews) or operative_stay_resolves(issue, people_by_key):
-                continue
-            if issue.get('details', {}).get('conflictKind') == 'PARTNER_WISH' and any(
-                    person['matchKey'] == issue['details']['personKey']
-                    and (person.get('accommodationRequirement') == 'NO_ROOM'
-                         and person.get('accommodationRequirementSource') == 'MANUAL'
-                         or 'sharedWithName' in person.get('operativeAccommodationFields', ())) for person in people):
-                continue
-            key = (issue.get('details') or {}).get('personKey')
-            if key in shared_keys:
-                continue
-            command = commands.get(key, {})
-            if command.get('sharedRequirementDecision') and is_shared_requirement_conflict(issue):
-                continue
-            preview['errors'].append(issue)
+        preview['errors'].extend(issue for issue in shared_issues if not reviewed_accommodation_resolves(
+            issue, people_by_key, commands, section_reviews))
     preview['warnings'] = [w for w in preview.get('warnings', [])
-                           if w.get('code') not in {'ACCOMMODATION_DEFERRED', 'ROOM_PARTNER_REVIEW_OPEN'}]
+                           if w.get('code') not in {'ACCOMMODATION_DEFERRED', 'ROOM_PARTNER_REVIEW_OPEN', 'IMPORT_ACCOMMODATION_RETAINED'}]
+    preview['warnings'].extend(
+        {'code': 'IMPORT_ACCOMMODATION_RETAINED', 'message': 'Bestand bestätigt; abweichende FIS-Unterkunftsangaben bleiben offen.',
+         'details': {'personKey': person['matchKey']}}
+        for person in people if person.get('operativeDispositionRetained') and any(
+            issue.get('details', {}).get('personKey') == person['matchKey']
+            for issue in preview.get('sharedAccommodationIssues', [])))
     preview['warnings'].extend(
         {'code': 'ROOM_PARTNER_REVIEW_OPEN', 'message': 'Abweichenden Zimmerpartnerwunsch später klären.',
          'details': {'personKey': person['matchKey']}}
@@ -2255,7 +2301,7 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
         athlete.accommodation_rate_approval_id = person['accommodationRateApprovalId']
     athlete.function = person.get('function')
     athlete.competitor_id = person.get('competitorId') or athlete.competitor_id
-    athlete.accred_id = person.get('accredId')
+    athlete.accred_id = person.get('accredId') or athlete.accred_id
     athlete.fis_code = person.get('fisCode') or athlete.fis_code
     athlete.lastname = person.get('lastname')
     athlete.firstname = person.get('firstname')
@@ -2263,8 +2309,8 @@ def _apply_person_record(athlete, person, now, *, rate_override=None, preserve_m
     athlete.discipline = person.get('industryName') or athlete.discipline
     athlete.gender = person.get('gender')
     athlete.for_gender = person.get('forGender')
-    athlete.phone = person.get('phone')
-    athlete.email = person.get('email')
+    athlete.phone = person.get('phone') or athlete.phone
+    athlete.email = person.get('email') or athlete.email
     athlete.present = person.get('present', False)
     athlete.wc_sbx_w = person.get('wcSbxW', False)
     athlete.wc_sbx_m = person.get('wcSbxM', False)
@@ -2513,6 +2559,11 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
             person['singleRoomEntitlement'] = {'EXEMPT': 'QUOTA_EXEMPT', 'APPROVED_EXTRA': 'APPROVED_EXTRA',
                 'COVERED': 'IN_QUOTA', 'PENDING': 'APPROVAL_REQUIRED'}[item['status']]
 
+    if change_plan:
+        from imports.change_plan import apply_removals
+        apply_removals(change_plan, phase='bookings')
+        for athlete in read_context.athletes:
+            db.session.expire(athlete, ['room_booking_memberships'])
     with db.session.no_autoflush:
         for person in preview['people']:
             athlete = _find_existing_athlete(person, athlete_maps)
@@ -2667,7 +2718,7 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
     removed=0
     if change_plan:
         # The endpoint verified this exact server-owned plan under the transaction lock.
-        apply_removals(change_plan)
+        apply_removals(change_plan, phase='people')
         removed=len(change_plan['people']['remove'])
     deduplicated=0
     run.finished_at = datetime.utcnow()

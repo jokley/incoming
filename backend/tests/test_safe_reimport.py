@@ -52,6 +52,79 @@ def booking(people,counts=False):
     db.session.commit();return b
 
 
+@pytest.mark.parametrize('action', ['confirm', 'cancel', 'stale', 'rollback'])
+def test_reviewed_own_occupancy_release_preserves_roommate(events, monkeypatch, action):
+    event = events[0]
+    run(upload(event), event)
+    people = Athlete.query.filter_by(event_id=event.id).order_by(Athlete.id).all()
+    shared = booking(people)
+    solo = RoomBooking(event_id=event.id, hotel_id=shared.hotel_id, room_type_id=shared.room_type_id,
+                       counts_as_single=False, check_in_date=date(2027, 3, 9), check_out_date=date(2027, 3, 10))
+    db.session.add(solo)
+    db.session.flush()
+    db.session.add(RoomBookingOccupant(room_booking_id=solo.id, athlete_id=people[0].id))
+    db.session.commit()
+    ids = [person.id for person in people]
+    booked = [shared.id, solo.id]
+    pending = upload(event)
+    sid = pending['session']['id']
+    key = next(person['matchKey'] for person in pending['people'] if person['existingAthleteId'] == ids[0])
+    client = app.test_client()
+    url = f'/api/import/sessions/{sid}/accommodation-requirements/{key}'
+    command = dict(versionId=pending['session']['currentVersionId'], planDigest=pending['changePlan']['digest'],
+                   accommodationRequirement='NO_ROOM', releaseBookingIds=[str(i) for i in booked], requireComplete=True)
+    before = [(item.id, item.athlete_id, item.room_booking_id) for item in RoomBookingOccupant.query.order_by(RoomBookingOccupant.id)]
+    invalid = client.patch(url, json={**command, 'releaseBookingIds': [str(shared.id)] , 'validateOnly': True})
+    assert invalid.status_code == 409 and invalid.json['field'] == 'accommodationRequirement', invalid.json
+    checked = client.patch(url, json={**command, 'validateOnly': True})
+    assert checked.status_code == 200 and checked.json['canSave'], checked.json
+    saved = client.patch(url, json=command)
+    assert saved.status_code == 200, saved.json
+    plan = saved.json['preview']['changePlan']
+    assert not plan['people']['remove'] and plan['requiresDestructiveConfirmation']
+    assert {row['athlete_id'] for row in plan['operations']['removeOccupants']} == {ids[0]}
+    assert plan['operations']['deleteEmptyBookingIds'] == [solo.id]
+    assert before == [(item.id, item.athlete_id, item.room_booking_id) for item in RoomBookingOccupant.query.order_by(RoomBookingOccupant.id)]
+    pending = {'session': saved.json}
+    if action == 'cancel':
+        restored = client.patch(url, json=dict(versionId=saved.json['currentVersionId'], planDigest=plan['digest'],
+                                              accommodationRequirement='REQUIRED', requireComplete=True))
+        assert restored.status_code == 200, restored.json
+        assert restored.json['preview']['changePlan']['operations']['removeOccupants'] == []
+        response = client.post(f'/api/import/sessions/{sid}/cancel', json={'versionId': saved.json['currentVersionId']})
+        assert response.status_code == 200, response.json
+    elif action == 'stale':
+        shared.room_number = 'Changed concurrently'
+        db.session.commit()
+        assert review(pending, event, destructive=True).status_code == 409
+    elif action == 'rollback':
+        import excel_import
+        def fail(*args, **kwargs):
+            raise RuntimeError('Test failure after occupancy removal')
+        # Approve before installing the failure: plan construction also uses this function.
+        approved = review(pending, event, destructive=True)
+        assert approved.status_code == 200, approved.json
+        monkeypatch.setattr(excel_import, '_apply_person_record', fail)
+        try:
+            client.post(f'/api/import/sessions/{sid}/import', json={'versionId': saved.json['currentVersionId']})
+        except RuntimeError:
+            db.session.rollback()
+    else:
+        run(pending, event, destructive=True)
+        db.session.expire_all()
+        assert db.session.get(Athlete, ids[0]).accommodation_requirement == 'NO_ROOM'
+        assert db.session.get(RoomBooking, solo.id) is None
+        assert [item.athlete_id for item in db.session.get(RoomBooking, shared.id).occupants] == [ids[1]]
+        assert not db.session.get(RoomBooking, shared.id).counts_as_single
+        assert Athlete.query.filter_by(event_id=event.id).count() == 2
+        repeated = run(upload(event), event)
+        assert repeated['summary']['peopleCreated'] == 0
+        assert RoomBookingOccupant.query.count() == 1
+        assert RoomBooking.query.count() == 1
+        return
+    assert before == [(item.id, item.athlete_id, item.room_booking_id) for item in RoomBookingOccupant.query.order_by(RoomBookingOccupant.id)]
+
+
 def test_first_import_reimport_durable_and_two_events(events):
     for event in events:
         with patch.dict(app.config, OPERATIONAL_EVENT_ID=str(event.id)):
@@ -68,6 +141,39 @@ def test_first_import_reimport_durable_and_two_events(events):
                 (again['session']['id'], 2, 'IMPORTED', 0),
             ]
     assert Athlete.query.count()==4
+
+
+def test_missing_optional_source_values_keep_known_values_and_bookings(events):
+    event = events[0]
+    run(upload(event), event)
+    people = Athlete.query.filter_by(event_id=event.id).order_by(Athlete.id).all()
+    people[0].phone = '+43 123'
+    people[0].email = 'existing@example.test'
+    db.session.commit()
+    shared = booking(people)
+    before = [(item.id, item.athlete_id) for item in shared.occupants]
+    def incomplete(rows):
+        rows[0].update(Function=None, Gender=None, Phone=None, Email=None, Room_type=None,
+                       Arrival_date=None, Departure_date=None)
+    pending = upload(event, changed=incomplete)
+    retained = next(person for person in pending['people'] if person['existingAthleteId'] == people[0].id)
+    assert retained['function'] == 'Athlete' and retained['gender'] == 'M'
+    assert retained['phone'] == '+43 123' and retained['email'] == 'existing@example.test'
+    assert any(issue['code'] == 'ENTRY_MISSING_VALUES_RETAINED' for issue in pending['warnings'])
+    run(pending, event)
+    db.session.expire_all()
+    assert [(item.id, item.athlete_id) for item in shared.occupants] == before
+    assert people[0].arrival_date == date(2027, 3, 3)
+    assert people[0].departure_date == date(2027, 3, 9)
+    assert people[0].phone == '+43 123'
+
+
+def test_missing_function_is_an_open_task_without_an_invented_role(events):
+    event = events[0]
+    pending = upload(event, changed=lambda rows: rows[0].update(Function=None))
+    assert any(issue['code'] == 'ENTRY_FUNCTION_UNRESOLVED' for issue in pending['warnings'])
+    run(pending, event)
+    assert Athlete.query.filter_by(fis_code='9300953').one().function is None
 
 
 @pytest.mark.parametrize('explicit_event', [False, True])

@@ -50,6 +50,139 @@ def snapshot(people):
     return {p.id:({c.name:getattr(p,c.name) for c in Athlete.__table__.columns},sorted(c.id for c in p.competitions)) for p in people}
 
 
+def test_upload_assignment_is_read_only_and_rejects_ambiguous_sets(owner):
+    def workbook(frame):
+        value = io.BytesIO()
+        frame.to_excel(value, index=False, sheet_name='Data')
+        return value.getvalue()
+    entries = workbook(pd.DataFrame(rows('SB')))
+    empty = workbook(pd.DataFrame(columns=['no data available']))
+    def inspect(sources):
+        return app.test_client().post('/api/import/fis/preview', data={
+            'eventId':str(owner.id), 'inspectOnly':'true',
+            'files':[(io.BytesIO(content),name) for content,name in sources]})
+    # Generic names still work for one family, including the empty-room sentinel.
+    result = inspect([(empty,'rooms.xlsx'),(entries,'entries.xlsx')])
+    assert result.status_code == 200, result.json
+    assert [(item['family'],item['fileType'],item['nation']) for item in result.json['files']] == [
+        ('Snowboard','roomlist','ARG'),('Snowboard','entries','ARG')]
+    assert ImportSession.query.count() == ImportSessionVersion.query.count() == Athlete.query.count() == 0
+    assert inspect([(entries,'entries.xlsx')]*5).status_code == 400
+    assert inspect([(entries,'entries.xlsx'),(entries,'duplicate.xlsx')]).status_code == 400
+    assert inspect([(entries,'ENTRIES-LIST_2027_FS_WSC_Montafon_ARG_2026_12_19-15-43-54.xlsx')]).status_code == 400
+    foreign = workbook(pd.DataFrame([{**row,'Nationcode':'AUT'} for row in rows('FS')]))
+    assert inspect([(entries,'sb.xlsx'),(foreign,'fs.xlsx')]).status_code == 400
+
+
+def test_nzl_original_four_file_assignment_and_common_review(owner):
+    """Optional original-file acceptance: no personal workbooks committed to fixtures."""
+    import os
+    from pathlib import Path
+    from itertools import permutations
+    root = os.environ.get('FIS_ORIGINALS_DIR')
+    if not root:
+        pytest.skip('FIS_ORIGINALS_DIR is required for the original NZL acceptance case')
+    files = sorted(Path(root).glob('ENTRIES-*2027_*_WSC_Montafon_NZL_2026_12_19-*.xlsx'))
+    assert len(files) == 4
+    content = {path.name:path.read_bytes() for path in files}
+    client = app.test_client()
+    for order in permutations(content):
+        response = client.post('/api/import/fis/preview', data={'eventId':str(owner.id),'inspectOnly':'true',
+            'files':[(io.BytesIO(content[name]),name) for name in order]})
+        assert response.status_code == 200, response.json
+        assigned = response.json['files']
+        assert len({(item['family'],item['fileType']) for item in assigned}) == 4
+        for item in assigned:
+            assert item['nation'] == 'NZL'
+            assert item['family'] == ('Snowboard' if '_SB_' in item['filename'] else 'Freestyle')
+            assert item['fileType'] == ('roomlist' if 'ROOM-LIST' in item['filename'] else 'entries')
+            assert item['filename'] == order[item['index']]
+    assert ImportSession.query.count() == 0
+    # Same existing pair APIs used by the UI; no person correction between sources.
+    def upload_pair(pair):
+        return client.post('/api/import/fis/preview', data={'eventId':str(owner.id),
+            'createSession':'true','reuseKnownFiles':'true','snapshotScope':'AUTO',
+            'files':[(io.BytesIO(content[item['filename']]),item['filename']) for item in pair]})
+    for family in ('Freestyle','Snowboard'):
+        pair = [item for item in assigned if item['family'] == family]
+        response = upload_pair(pair)
+        if response.status_code == 422 and response.json.get('error') == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED':
+            # One explicit collective identity decision; no individual source corrections.
+            proposal = response.json['details']
+            assert len(proposal['candidates']) == 4
+            confirmed = client.post(f"/api/import/sessions/{proposal['sessionId']}/history", json={
+                'officialLinkAction':'CONFIRM','token':proposal['token'],
+                'candidateKeys':[item['key'] for item in proposal['candidates']],'confirmed':True})
+            assert confirmed.status_code == 201, confirmed.json
+            response = upload_pair(pair)
+        assert response.status_code == 200, response.json
+    session = response.json['session']
+    merged = client.post(f"/api/import/sessions/{session['id']}/recheck", json={
+        'sourceVersionIds':[item['versionId'] for item in session['submissions']]})
+    assert merged.status_code == 200, merged.json
+    joint = merged.json
+    people = joint['preview']['people']
+    assert set(joint['preview']['submissionSources']) == {'Freestyle','Snowboard'}
+    assert len({person['matchKey'] for person in people}) == len(people)
+    assert sum(person['firstname'].upper() == 'NICK' and person['lastname'].upper() == 'BROWN' for person in people) == 1
+    # Re-uploading each immutable pair must return the same joint review/version.
+    version_count = ImportSessionVersion.query.count()
+    for family in ('Snowboard','Freestyle'):
+        pair = [item for item in assigned if item['family'] == family]
+        repeat = client.post('/api/import/fis/preview', data={'eventId':str(owner.id),
+            'createSession':'true','reuseKnownFiles':'true','snapshotScope':'AUTO',
+            'files':[(io.BytesIO(content[item['filename']]),item['filename']) for item in pair]})
+        assert repeat.status_code == 200, repeat.json
+        assert repeat.json['reusedKnownFiles']
+        assert repeat.json['session']['currentVersionId'] == joint['currentVersionId']
+    assert ImportSessionVersion.query.count() == version_count
+    # Conflicting roles are edited only in the common review, with both sources visible.
+    originals = {identity:db.session.get(ImportSessionVersion,identity).preview_json
+                 for identity in joint['preview']['submissionSources'].values()}
+    for firstname,lastname in (('Luke','HETZEL'),('Jamie','MIDDLETON')):
+        person = next(p for p in joint['preview']['people'] if p['firstname'] == firstname and p['lastname'].upper() == lastname)
+        field = person['sharedOfficialReview']['fields']['function']
+        response = client.post(f"/api/import/sessions/{joint['id']}/recheck", json={
+            'versionId':joint['currentVersionId'],'planDigest':joint['preview']['changePlan']['digest'],
+            'sourceVersionIds':[str(identity) for identity in joint['preview']['submissionSources'].values()],
+            'officialFieldReview':{'personKey':person['matchKey'],'fields':[
+                {'field':'function','origin':'Freestyle','fingerprint':field['fingerprint']}]},
+            'reason':'Isolated acceptance: choose reported FS function'})
+        assert response.status_code == 200, response.json
+        joint = response.json
+    nick = next(p for p in joint['preview']['people'] if p['firstname'] == 'Nick')
+    response = client.patch(f"/api/import/sessions/{joint['id']}/accommodation-requirements/{nick['matchKey']}", json={
+        'versionId':joint['currentVersionId'],'planDigest':joint['preview']['changePlan']['digest'],
+        'operativeAccommodation':{'departureDate':'2027-03-14'},
+        'reason':'Isolated acceptance: confirm the reported SB departure'})
+    assert response.status_code == 200, response.json
+    joint = response.json
+    assert not joint['preview']['errors'], joint['preview']['errors']
+    assert {identity:db.session.get(ImportSessionVersion,identity).preview_json for identity in originals} == originals
+    from test_cancelled_entries import confirm_takeover
+    from models import RoomBooking, RoomBookingOccupant
+    confirm_takeover({'session':joint})
+    person_ids = {person.id for person in Athlete.query.filter_by(event_id=owner.id)}
+    assert len(person_ids) == 44
+    housed = Athlete.query.filter_by(event_id=owner.id,accommodation_requirement='REQUIRED').first()
+    booked = booking([housed])
+    booked.check_in_date,booked.check_out_date = housed.arrival_date,housed.departure_date
+    db.session.commit()
+    booking_before = {column.name:getattr(booked,column.name) for column in RoomBooking.__table__.columns}
+    occupants_before = [(row.id,row.athlete_id) for row in RoomBookingOccupant.query.all()]
+    for family in ('Snowboard','Freestyle'):
+        repeated = upload_pair([item for item in assigned if item['family'] == family])
+        assert repeated.status_code == 200 and repeated.json['reusedKnownFiles'], repeated.json
+    rechecked = compose({'session':joint},owner)
+    assert rechecked.status_code == 200, rechecked.json
+    _, imported = confirm_takeover({'session':rechecked.json})
+    assert imported['peopleCreated'] == 0
+    assert {person.id for person in Athlete.query.filter_by(event_id=owner.id)} == person_ids
+    assert {column.name:getattr(db.session.get(RoomBooking,booked.id),column.name)
+            for column in RoomBooking.__table__.columns} == booking_before
+    assert [(row.id,row.athlete_id) for row in RoomBookingOccupant.query.all()] == occupants_before
+
+
 @pytest.mark.parametrize('first,second',[('SB','FS'),('FS','SB')])
 @pytest.mark.parametrize('selected',[False,True])
 def test_union_in_both_orders_with_unchanged_foreign_data_and_identical_reimport(owner,first,second,selected):

@@ -75,6 +75,28 @@ def operative_stay_resolves(finding, people_by_key):
                 and not any(deviations.get(field, {}).get('reviewRequired') for field in fields)
                 and (requirements[0] == 'NO_ROOM' or person.get('operativeStayReviewed')))
 
+def reviewed_accommodation_resolves(finding, people_by_key, commands, sections):
+    """Use the same reviewed evidence during preview, save and final import."""
+    if finding.get('code') not in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS'}:
+        return False
+    details = finding.get('details') or {}
+    key = details.get('personKey')
+    person = people_by_key.get(key, {})
+    command = commands.get(key, {})
+    if section_resolves(finding, sections) or operative_stay_resolves(finding, people_by_key):
+        return True
+    if (finding.get('code') == 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'
+            and set(details.get('fields', ())) <= {'arrivalDate', 'departureDate', 'roomType', 'sharedWithName', 'accommodationRequirement'}
+            and person.get('operativeDispositionRetained')):
+        return True
+    if details.get('conflictKind') == 'PARTNER_WISH' and (
+            person.get('accommodationRequirement') == 'NO_ROOM' and person.get('accommodationRequirementSource') == 'MANUAL'
+            or 'sharedWithName' in person.get('operativeAccommodationFields', ())):
+        return True
+    return bool(command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'
+                or command.get('sharedRequirementDecision') and is_shared_requirement_conflict(finding))
+
+
 def requires_stay_clarification(finding):
     """A binary need conflict must not hide contradictory dates for that person."""
     details = finding.get('details') or {}
@@ -203,7 +225,7 @@ def apply_reviewed_stay_sections(preview, context, rooms):
     return applied, [room for room in rooms if room.get('sourceRowKey') not in evidence] if evidence else rooms
 
 
-def confirm_stay_sections(session, fresh, previous, key, context, username, reason, rows=None):
+def confirm_stay_sections(session, fresh, previous, key, context, username, reason, rows=None, *, events=None):
     import json
     from accommodation_requirements import validate_operative_stay_segments
     from models import db, ImportSessionEvent
@@ -240,8 +262,10 @@ def confirm_stay_sections(session, fresh, previous, key, context, username, reas
             section['reviewedSourceFacts'] = source_facts
     if saved == old:
         return old
-    db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
+    event = ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type='OPERATIVE_ACCOMMODATION_MANUAL', title='Getrennte FIS-Aufenthalte operativ bestätigt',
         description=json.dumps(dict(personKey=key, old=old or [], new=saved, reason=reason), ensure_ascii=False),
-        username=username))
+        username=username)
+    if events is None: db.session.add(event)
+    else: events.append(event)
     return saved

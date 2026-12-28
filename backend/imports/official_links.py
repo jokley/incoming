@@ -232,7 +232,7 @@ def shared_field_review(person, incoming, prior, current, previous_source, curre
     return dict(sources=sources, roles=list(REVIEW_ROLES), fields=fields) if fields else None
 
 
-def record_field_review(session, preview, command, username, reason):
+def record_field_review(session, preview, command, username, reason, *, persist=True):
     from models import db, ImportSessionEvent
     from .normalization import parse_date
     from .workflow import require_submission_sources
@@ -261,8 +261,11 @@ def record_field_review(session, preview, command, username, reason):
         return
     record = dict(personKey=key, field=field, origin=origin, value=value,
                   fingerprint=item['fingerprint'], sources=review['sources'], reason=reason)
-    db.session.add(ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
+    event = ImportSessionEvent(session_id=session.id, version_id=session.current_version_id,
         event_type=REVIEW_EVENT, title='Gemeinsame Official-Angabe geprüft',
-        description=json.dumps(record, ensure_ascii=False), username=username))
-    db.session.flush()
-    db.session.expire(session, ['history'])
+        description=json.dumps(record, ensure_ascii=False), username=username)
+    if persist:
+        db.session.add(event)
+        db.session.flush()
+        db.session.expire(session, ['history'])
+    return event

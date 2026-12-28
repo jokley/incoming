@@ -1,4 +1,5 @@
 import type { ExcelDemand } from './planningCalculations';
+import { fisUploadPairs, previewFisSelection, type FisUploadFile } from './importPreview';
 import { DatabaseGeneration } from './databaseGeneration';
 import { EventRequestScope } from '../events/eventRequestScope';
 import type { EventCapabilities } from '../events/activeEventStore';
@@ -995,9 +996,27 @@ class ApiService {
     return this.request(`/admin/world-champions${value.id ? '/' + value.id : ''}`, { method: value.id ? 'PUT' : 'POST', body: JSON.stringify(value) });
   }
 
+  async inspectFisFiles(files: File[]): Promise<{files: FisUploadFile[]}> {
+    const selected = this.eventScope.eventId;
+    if (!selected) throw new Error('Bitte ein Event auswählen.');
+    const body = new FormData();
+    body.append('eventId', selected);
+    body.append('inspectOnly', 'true');
+    files.forEach(file => body.append('files', file));
+    return this.request('/import/fis/preview', {method: 'POST', body});
+  }
+
   async previewFisImport(files: File[], createSession = false, sessionId?: string, eventId?: string, snapshotScope:'AUTO'|'FULL_NATION'='AUTO'): Promise<FisImportPreview & { session?: ImportSession; alreadyImported?: boolean; knownFiles?:boolean; reusedKnownFiles?:boolean; knownFilesRequiresReview?:boolean; message?: string }> {
     const selected = this.eventScope.eventId;
     if (!selected || (eventId && eventId !== selected)) throw new Error('Importsession und aktiver Eventkontext müssen übereinstimmen.');
+    if (files.length > 2) {
+      if (!createSession || snapshotScope !== 'AUTO') throw new Error('Gemeinsamer Upload benötigt die gemeinsame Nationsprüfung.');
+      const inspected = await this.inspectFisFiles(files);
+      const pairs = fisUploadPairs(files, inspected.files);
+      return previewFisSelection(pairs,
+        pair => this.previewFisImport(pair, true, sessionId, eventId, 'AUTO'),
+        (id, selection) => this.recheckImportSession(id, selection));
+    }
     const formData = new FormData();
     formData.append('snapshotScope',snapshotScope);
     if (createSession && snapshotScope === 'AUTO') formData.append('reuseKnownFiles','true');
@@ -1023,16 +1042,17 @@ class ApiService {
   async getImportSessionHistory(id: string): Promise<Pick<ImportSession, 'history'>> {
     return this.request(`/import/sessions/${id}?view=history`);
   }
-  async stageOperativeAccommodation(sessionId: string, personKey: string, changes: {
+  async stageOperativeAccommodation<Validate extends boolean = false>(sessionId: string, personKey: string, changes: {
     accommodationRequirement?: AccommodationRequirement | null;
     accommodationRateCategory?: 'STANDARD' | 'SPECIAL';
     operativeAccommodation?: import('../types').OperativeAccommodationChanges;
     confirmOperativeFields?: import('../types').OperativeAccommodationField[];
+    releaseBookingIds?: string[];
     officialFields?: import('../types').SharedOfficialDecision[];
     staySections?: import('../types').OperativeStaySegment[];
-  }, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+  }, review: {versionId: string; planDigest: string; reason: string}, validateOnly?: Validate): Promise<Validate extends true ? {canSave: boolean; fieldErrors: {field: string; message: string}[]} : ImportSession> {
     return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {
-      method: 'PATCH', body: JSON.stringify({...changes, ...review}),
+      method: 'PATCH', body: JSON.stringify({...changes, ...review, validateOnly, requireComplete: true}),
     });
   }
   async stageSingleRoomQuotaExemption(sessionId: string, personKey: string, reason: SingleRoomQuotaExemptReason): Promise<ImportSession> {

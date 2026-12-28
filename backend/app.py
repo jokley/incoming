@@ -2290,6 +2290,18 @@ def preview_fis_import():
 
     temp_files = []
     try:
+        if request.form.get('inspectOnly') == 'true':
+            if not 1 <= len(uploaded_files) <= 4:
+                raise ValueError('Bitte höchstens vier FIS-Dateien auswählen.')
+            from excel_import import inspect_fis_upload
+            sources = []
+            for _, file_storage in uploaded_files:
+                path = _save_uploaded_excel(file_storage)
+                temp_files.append(path)
+                sources.append((path, file_storage.filename))
+            return jsonify(files=inspect_fis_upload(sources, event_context))
+        if len(uploaded_files) != 2:
+            raise ValueError('Eine Teilmeldung benötigt genau eine Entry List und eine Room List.')
         detected = {'entries': None, 'roomlist': None}
         detected_names = {'entries': None, 'roomlist': None}
         seen_names = set()
@@ -2854,19 +2866,23 @@ def check_import_correction(session, preview, data):
     return reason.strip(), verified_state
 
 
-def record_import_official_fields(session, preview, person_key, commands, reason):
+def record_import_official_fields(session, preview, person_key, commands, reason, *, persist=True, problems=None):
     from imports.official_links import record_field_review
     if (not isinstance(commands, list) or not 1 <= len(commands) <= 2
             or any(not isinstance(item, dict) or item.get('field') not in ('function', 'stay')
                    for item in commands)
             or len({item['field'] for item in commands}) != len(commands)):
         raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte Funktion oder Aufenthalt prüfen.')
+    events = []
     for item in commands:
         try:
-            record_field_review(session, preview, {**item, 'personKey': person_key}, current_user().username, reason)
+            event = record_field_review(session, preview, {**item, 'personKey': person_key}, current_user().username, reason, persist=persist)
+            if event is not None: events.append(event)
         except ImportValidationError as exc:
             exc.details = {**(exc.details or {}), 'field': item['field']}
-            raise
+            if problems is None: raise
+            problems.append(dict(field=item['field'], message=str(exc), error=exc.code))
+    return events
 
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-rates/<path:person_key>', methods=['PATCH'])
@@ -2876,7 +2892,7 @@ def stage_accommodation_rate(session_id, person_key):
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key, *, rates_only=False):
-    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence
+    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence, partner_identity
     from imports.identity import _find_existing_athlete
     from imports.read_context import ImportReadContext
     from imports.workflow import review_approvals
@@ -2887,6 +2903,12 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify(error='The current import version is no longer editable'), 409
     data = request.get_json(silent=True) or {}
+    validate_only = data.get('validateOnly') is True
+    problems = []
+    official_events = []
+    def invalid():
+        first = problems[0]
+        return jsonify(**first, fieldErrors=problems, canSave=False), 409
     if rates_only:
         data = {**{key: data[key] for key in ('versionId', 'planDigest', 'reason') if key in data},
                 'accommodationRateCategory': data.get('accommodationRateCategory')}
@@ -2934,30 +2956,28 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         from imports.workflow import require_submission_sources
         try:
             require_submission_sources(session, preview)
-            recalculate_fis_import_preview(preview, read_context=read_context)
         except ImportValidationError as exc:
             return jsonify(exc.to_dict()), 409
-        target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     old = {}
     previous = {}
     if operative is not None:
         if ('stay' in (target.get('sharedOfficialReview') or {}).get('fields', {})
                 and {'arrivalDate', 'departureDate'}.intersection(operative)):
-            return jsonify(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'), 409
+            problems.append(dict(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'))
         if not data.get('versionId') or not data.get('planDigest'):
             return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
-        if existing and (set(operative) != {'sharedWithName'} or operative['sharedWithName'] != '') and (
-                existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+        changed_fields = {key for key, value in operative.items() if existing and (
+            partner_identity(value, target['nationCode'], preview['people']) != partner_identity(existing.shared_with_name, target['nationCode'], preview['people'])
+            if key == 'sharedWithName' else operative_value(key, value) != getattr(existing, OPERATIVE_FIELDS[key]))}
+        protected_changes = changed_fields - ({'sharedWithName'} if operative.get('sharedWithName') == '' else set())
+        if existing and protected_changes and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
                 or existing.fis_room_assignments_as_person2):
-            return jsonify(message='Für diese Person bestehen Unterkunftszuweisungen.',
-                           field=next(iter(operative))), 409
+            problems.extend(dict(message='Für diese Person bestehen Unterkunftszuweisungen.', field=key) for key in sorted(protected_changes))
         if existing and existing.operative_stay_segments:
-            return jsonify(message='Operative Aufenthaltsabschnitte bitte in der Athletenverwaltung bearbeiten.',
-                           field=next(iter(operative))), 409
-        if ('roomType' in operative and existing
+            problems.append(dict(message='Operative Aufenthaltsabschnitte bitte in der Athletenverwaltung bearbeiten.', field=next(iter(operative))))
+        if ('roomType' in changed_fields and existing
                 and (existing.single_room_decision_id or existing.single_room_status == 'APPROVED_EXTRA')):
-            return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.',
-                           field='roomType'), 409
+            problems.append(dict(message='Für den Zimmertyp besteht bereits eine Genehmigung.', field='roomType'))
         old = {key: target.get(key) for key in operative}
         source = target.get('operativeAccommodationSource') or operative_source_values(target)
         source_rooms = [room for room in preview.get('rooms', [])
@@ -2969,13 +2989,14 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             if value is None:
                 message = {'roomType': 'Bitte einen gültigen Zimmertyp auswählen.',
                            'sharedWithName': 'Bitte einen Zimmerpartnerwunsch mit höchstens 200 Zeichen angeben.'}
-                return jsonify(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key), 400
+                problems.append(dict(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key))
+                continue
             if key == 'sharedWithName' or value != operative_value(key, old[key]) or key in confirmed_fields:
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
         if {'arrivalDate', 'departureDate'}.intersection(operative) and early and late and early >= late:
-            return jsonify(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'), 400
+            problems.append(dict(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'))
     if has_requirement:
         old.update({key: target.get(key) for key in ('accommodationRequirement', 'accommodationRequirementSource')})
         overrides = preview.setdefault('accommodationRequirementOverrides', {})
@@ -3007,6 +3028,14 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         if requested is None and previous.get('requirement') == 'NO_DISPO':
             requested = previous.get('beforeNoDispo')
         override = {'requirement': requested, 'base': requirement_projection(existing)}
+        releases = data.get('releaseBookingIds', previous.get('releaseBookingIds', []) if requested == 'NO_ROOM' else [])
+        owned = {str(item.room_booking_id) for item in existing.room_booking_memberships} if existing else set()
+        if (not isinstance(releases, list) or any(not isinstance(item, str) or item not in owned for item in releases)
+                or len(set(releases)) != len(releases) or releases and requested != 'NO_ROOM'):
+            problems.append(dict(field='accommodationRequirement', error='BOOKING_RELEASE_INVALID',
+                                 message='Bitte nur eigene Belegungen für No Room auswählen.'))
+        elif releases:
+            override['releaseBookingIds'] = releases
         from imports.shared_accommodation import is_shared_requirement_conflict
         deferred_source_decision = (existing is None and target.get('unresolvedSourceAccommodation')
                                     and (target.get('fisCode') or target.get('competitorId')))
@@ -3014,12 +3043,12 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
                 for issue in preview.get('sharedAccommodationIssues', []))):
             if (requested == 'REQUIRED' and not deferred_source_decision
-                    and (operative or {}).get('sharedWithName') != ''
+                    and 'sharedWithName' not in (operative or {})
                     and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
                     for room in preview.get('rooms', [])))):
-                return jsonify(message='Bitte Zimmerpartnerwunsch prüfen oder offenlassen.', field='sharedWithName'), 409
+                problems.append(dict(message='Bitte Zimmerpartnerwunsch prüfen oder offenlassen.', field='sharedWithName'))
             if not data.get('versionId') or not data.get('planDigest'):
                 return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
             override['sharedRequirementDecision'] = True
@@ -3036,15 +3065,15 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         overrides[person_key] = override
     effective_requirement = requested if has_requirement and requested is not None else target.get('accommodationRequirement')
     if operative and 'roomType' in operative and effective_requirement != 'REQUIRED':
-        return jsonify(message='Bitte „Unterkunft benötigt“ wählen.', field='roomType'), 409
+        problems.append(dict(message='Bitte „Unterkunft benötigt“ wählen.', field='roomType'))
     if has_rate:
         if 'versionId' in data and (
                 effective_requirement in NO_BOOKABLE_DEMAND
                 or target.get('accommodationRateSource') == 'APPROVAL'
                 or target.get('accommodationRateApprovalIds')
                 or (existing and (existing.room_booking_memberships or existing.accommodation_rate_approval_id))):
-            return jsonify(error='ACCOMMODATION_RATE_PROTECTED', field='accommodationRateCategory',
-                           message='Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.'), 409
+            problems.append(dict(error='ACCOMMODATION_RATE_PROTECTED', field='accommodationRateCategory',
+                           message='Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.'))
         old['accommodationRateCategory'] = target.get('accommodationRateCategory', 'STANDARD')
         preview.setdefault('accommodationRateOverrides', {})[person_key] = {
             'category': category, 'base': rate_projection(existing)}
@@ -3056,16 +3085,18 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                 raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte den gemeinsamen Entwurf erneut öffnen.')
             require_submission_sources(session, preview)
             versions = [version for version in submission_heads(session).values() if version.id in sources.values()]
-            fresh = merge_submission_previews(versions, read_context=read_context)
+            fresh = merge_submission_previews(versions, read_context=read_context, read_only=True)
             if has_sections:
                 from imports.shared_accommodation import confirm_stay_sections
                 section_review = confirm_stay_sections(session, fresh, previous_sections_draft, person_key,
                                                        read_context, current_user().username, reason,
-                                                       rows=data['staySections'])
+                                                       rows=data['staySections'], events=official_events)
             if has_official:
-                record_import_official_fields(session, fresh, person_key, data['officialFields'], reason)
+                official_events += record_import_official_fields(session, fresh, person_key, data['officialFields'], reason, persist=False, problems=problems)
+                records = [json.loads(event.description) for event in official_events if event.event_type == 'OFFICIAL_FIELD_REVIEW']
+                read_context.official_field_reviews = {(record['personKey'], record['field']): record for record in records}
                 read_context.merged_previews.clear()
-            merged = merge_submission_previews(versions, read_context=read_context)
+            merged = merge_submission_previews(versions, read_context=read_context, read_only=True)
             for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
                           'operativeAccommodationOverrides', 'staySectionReviews',
                           'singleRoomQuotaExemptOverrides', 'singleRoomQuotaExemptOverrideRevisions'):
@@ -3075,29 +3106,38 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             preview = merged
         except ImportValidationError as exc:
             db.session.rollback()
-            return jsonify({**exc.to_dict(), 'field': (exc.details or {}).get('field')}), 409
+            problems.append(dict(error=exc.code, message=str(exc), field=(exc.details or {}).get('field', 'stay')))
     preview['_currentApprovalIds'] = [a.id for a in review_approvals(session, preview)]
     if previous.get('requirement') == 'UNRESOLVED':
         target.update(previous.get('roomWish', {}))
     try:
         recalculate_fis_import_preview(preview, read_context=read_context)
-        if operative is not None:
-            issue = next((e for e in preview.get('errors', []) if e.get('code', '').startswith('OPERATIVE_ACCOMMODATION_')
-                          and e.get('details', {}).get('personKey') == person_key), None)
-            if issue:
-                db.session.rollback()
-                return jsonify(message=issue['message'], field=issue['details']['field']), 409
-        if (has_requirement or operative) and any(e.get('code') == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' and e.get('details', {}).get('personKey') == person_key for e in preview.get('errors', [])):
-            raise RequirementConflict(f"{target['accommodationRequirement']}_HAS_BOOKINGS", BOOKING_MESSAGE)
-    except RequirementConflict as exc:
-        db.session.rollback()
-        return jsonify(error=exc.code, reasonCode=exc.code, message=exc.message, field='accommodationRequirement'), 409
-    except ImportValidationError as exc:
-        db.session.rollback()
-        return jsonify(exc.to_dict()), 409
-    except ImportValidationError as exc:
-        db.session.rollback()
-        return jsonify(exc.to_dict()), 409
+        for issue in preview.get('errors', []):
+            details = issue.get('details') or {}
+            if details.get('personKey') != person_key:
+                continue
+            code = issue.get('code', '')
+            if code.startswith('OPERATIVE_ACCOMMODATION_') or code == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' or data.get('requireComplete'):
+                fields = details.get('fields') or [details.get('field') or ('accommodationRequirement' if 'ACCOMMODATION' in code else 'stay')]
+                for field in fields:
+                    problems.append(dict(field=field, message=issue['message'], error=(f"{requested or target['accommodationRequirement']}_HAS_BOOKINGS" if code == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' else code)))
+    except (RequirementConflict, ImportValidationError) as exc:
+        problems.append(dict(error=exc.code, message=str(exc), field='accommodationRequirement'))
+    if problems:
+        return invalid()
+    if validate_only:
+        from imports.change_plan import build_plan
+        try:
+            build_plan(preview, read_context, version=session.current_version, verified_state=verified_state)
+        except ImportValidationError as exc:
+            fields = (exc.details or {}).get('fields') or ['']
+            problems.extend(dict(field=field, error=exc.code, message=str(exc)) for field in fields)
+            return invalid()
+        return jsonify(canSave=True, fieldErrors=[], versionId=str(session.current_version_id), planDigest=data.get('planDigest'))
+    db.session.add_all(official_events)
+    if official_events:
+        db.session.flush()
+        db.session.expire(session, ['history'])
     target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     source_rows = target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id,
                                                'row': target.get('sourceRowNumber', target.get('rowNumber'))}]

@@ -22,10 +22,11 @@ import type { SingleRoomQuotaExemptReason } from '../types';
 import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useSearchParams } from 'react-router';
 import { Snackbar, Tooltip, ToggleButton, ToggleButtonGroup } from '@mui/material';
-import { AlertTriangle, CheckCircle, Crown, FileCheck2, FileText, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle, Crown, FileCheck2, Loader2, RefreshCcw, Upload, XCircle } from 'lucide-react';
 
 import { api } from '../services/api';
-import { currentPreviewDetail } from '../services/importPreview';
+import { currentPreviewDetail, fisUploadPairs, fisUploadSlot, nationReviewSelection, type FisUploadFile } from '../services/importPreview';
+export { nationReviewSelection } from '../services/importPreview';
 import { archiveImportSessionChecked, importConfirmationMessage, importErrorMessage } from '../services/importConfirmation';
 import { competitionDisplayName, competitionSearchText, competitionSummary, competitionMembershipList, previewEventGroupLabel, sportAreaLabel, sportAreaValue } from '../services/competitionPresentation';
 import type { FisImportIssue, FisImportPreview, ImportChange } from '../types';
@@ -57,23 +58,13 @@ function importScopeLabel(preview: FisImportPreview | null): string {
     : scope?.kind === 'FULL_NATION' ? 'Sonderaktion · vollständiger Nationsersatz' : '';
 }
 
-/** Opening an up-to-date joint review must preserve its approvals and version. */
-export function nationReviewSelection(session: import('../data/importSessions').ImportRecheckContext, force = false) {
-  if (closedImportStatuses.has(session.status)) return undefined;
-  const sources = session.submissions ?? [];
-  if (!sources.length || session.preview?.replacementScope?.kind === 'FULL_NATION') return undefined; // Historical FULL_NATION reviews retain their scope.
-  const selected = session.preview?.submissionSources;
-  const current = selected && Object.keys(selected).length === sources.length
-    && sources.every(source => String(selected[source.family]) === source.versionId);
-  return force || !current || session.preview?.planStale || session.preview?.quotaRulesChanged
-    ? {sourceVersionIds: sources.map(source => source.versionId)} : undefined;
-}
+type UploadHandler = (files: FileList | File[] | null, replaceIndex?: number) => void;
 
 export function DataImport() {
   const [officialProposal,setOfficialProposal]=useState<OfficialLinkProposal|null>(null);
   const reportImportError=(e:unknown,fallback:string)=>{
     const issue=e as {error?:string;details?:OfficialLinkProposal};
-    if(issue?.error==='OFFICIAL_IDENTITY_REVIEW_REQUIRED'&&issue.details?.token)setOfficialProposal(issue.details);
+    if(issue?.error==='OFFICIAL_IDENTITY_REVIEW_REQUIRED'&&issue.details?.token){setOfficialProposal(issue.details);setError(null);return;}
     setError(importErrorMessage(e,fallback));
   };
   const permissions = usePermissions();
@@ -84,6 +75,8 @@ export function DataImport() {
   const [closeError,setCloseError]=useState<string|null>(null);
   const [sessions, setSessions] = useState<ImportQueueSession[]>([]);
   const [files, setFiles] = useState<File[]>([]);
+  const [fileAssignments, setFileAssignments] = useState<FisUploadFile[]>([]);
+  const [uploadedFiles, setUploadedFiles] = useState<{sessionId:string;files:File[];assignments:FisUploadFile[]}|null>(null);
   const [fullReplacement,setFullReplacement]=useState(false);
   const [preview, setPreview] = useState<FisImportPreview | null>(null);
 
@@ -239,15 +232,36 @@ export function DataImport() {
     finally { setLoading(false); }
   };
 
-  const handleFiles = (incoming: FileList | File[] | null | undefined) => {
-    if (!incoming) return; setFullReplacement(false); const accepted = Array.from(incoming).filter(f => /\.xlsx?$/i.test(f.name));
-    if (!accepted.length) { setError('Bitte Excel-Dateien (.xlsx, .xls) hochladen.'); return; }
-    setFiles([...new Map(accepted.map(f => [f.name.toLowerCase(), f])).values()]); setPreview(null); setSuccess(null); setError(null);
-    const input=document.getElementById('fis-files-input') as HTMLInputElement|null;
-    if(input)input.value=''; // The same file pair may be selected again for a reimport.
+  const handleFiles = async (incoming: FileList | File[] | null, replaceIndex?: number) => {
+    if (!incoming || !importAllowed || navigationBusy || editorOpen) return;
+    const accepted = Array.from(incoming);
+    if (accepted.length > 4 || accepted.some(f => !/\.xlsx?$/i.test(f.name))) {
+      setError('Bitte höchstens vier Excel-Dateien (.xlsx, .xls) auswählen.'); return;
+    }
+    setLoading(true); setError(null); setSuccess(null); setFullReplacement(false);
+    try {
+      const inspected = accepted.length ? (await api.inspectFisFiles(accepted)).files : [];
+      const saved = uploadedFiles && uploadedFiles.sessionId === selected?.id
+        && (!inspected.length || uploadedFiles.assignments[0]?.nation === inspected[0].nation) ? uploadedFiles : null;
+      const previous = files.length ? fileAssignments : saved?.assignments ?? [];
+      const previousFiles = files.length ? files : saved?.files ?? [];
+      if (replaceIndex !== undefined && inspected.length && (!previous[replaceIndex] || fisUploadSlot(inspected[0]) !== fisUploadSlot(previous[replaceIndex])))
+        throw new Error('Die Ersatzdatei muss zum gewählten Sportbereich und Dateityp gehören.');
+      const incomingSlots = new Set(inspected.map(fisUploadSlot));
+      const retained = previous.filter(item => item.index !== replaceIndex && !incomingSlots.has(fisUploadSlot(item)));
+      const next = [...retained.map(item => previousFiles[item.index]), ...accepted];
+      const assignments = [...retained, ...inspected].map((item, index) => ({...item, index}));
+      if (new Set(assignments.map(item => item.nation)).size > 1) throw new Error('Bitte nur Dateien derselben Nation auswählen.');
+      setFiles(next); setFileAssignments(assignments); setPreview(null);
+    } catch (e) { reportImportError(e, 'Dateizuordnung fehlgeschlagen.'); }
+    finally {
+      setLoading(false);
+      const input=document.getElementById('fis-files-input') as HTMLInputElement|null;
+      if(input)input.value='';
+    }
   };
-  const cancel = () => { setFiles([]); setPreview(selected?.preview ?? null); setError(null); setSuccess(null); const input = document.getElementById('fis-files-input') as HTMLInputElement | null; if (input) input.value = ''; };
-  const runPreview = async () => { if (files.length < 2 || !eventId) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setFiles([]); updateQueue(uploaded);
+  const cancel = () => { setUploadedFiles(null); setFiles([]); setPreview(selected?.preview ?? null); setError(null); setSuccess(null); const input = document.getElementById('fis-files-input') as HTMLInputElement | null; if (input) input.value = ''; };
+  const runPreview = async () => { if (files.length < 2 || !eventId || navigationBusy) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { fisUploadPairs(files, fileAssignments); const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setUploadedFiles({sessionId:uploaded.id,files,assignments:fileAssignments}); setFiles([]); updateQueue(uploaded);
       if(result.reusedKnownFiles){
         setPreview(uploaded.preview ? {...uploaded.preview,planStale:uploaded.preview.planStale||result.knownFilesRequiresReview} : null);
         return;
@@ -365,26 +379,20 @@ export function DataImport() {
     finally { setSavingTask(false); }
   };
 
+  const personCorrectionRequest = <Validate extends boolean>(key: string, correction: ImportPersonCorrection, reason: string, validateOnly: Validate) => {
+    if (!selected?.currentVersionId || !preview?.changePlan?.digest) throw new Error('Bitte die Vorschau erneut öffnen.');
+    return api.stageOperativeAccommodation(selected.id, key, {
+      accommodationRequirement: correction.requirement, accommodationRateCategory: correction.rate,
+      operativeAccommodation: correction.operative, officialFields: correction.official, staySections: correction.staySections,
+      confirmOperativeFields: correction.confirmOperativeFields,
+      releaseBookingIds: correction.releaseBookingIds,
+    }, {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason}, validateOnly);
+  };
   const savePersonCorrection = async (key: string, correction: ImportPersonCorrection, reason: string, advance: boolean) => {
     if (!selected?.currentVersionId || !preview?.changePlan?.digest || savingTask) return false;
-    const review = {versionId: selected.currentVersionId, planDigest: preview.changePlan.digest, reason};
     setSavingTask(true);
     try {
-      const renewedReview = Object.keys(correction).length === 1 && Boolean(correction.official || correction.staySections);
-      const sources = Object.values(preview.submissionSources ?? {}).map(String);
-      const updated = renewedReview && correction.staySections
-        ? await api.recheckImportSession(selected.id, {...review,
-          sourceVersionIds: sources, staySectionsPersonKey: key, staySections: correction.staySections,
-        })
-        : renewedReview && correction.official
-        ? await api.recheckImportSession(selected.id, {...review, sourceVersionIds: sources,
-          officialFieldReview: {fields: correction.official, personKey: key},
-        })
-        : await api.stageOperativeAccommodation(selected.id, key, {
-          accommodationRequirement: correction.requirement, accommodationRateCategory: correction.rate,
-          operativeAccommodation: correction.operative, officialFields: correction.official, staySections: correction.staySections,
-          confirmOperativeFields: correction.confirmOperativeFields,
-        }, review);
+      const updated = await personCorrectionRequest(key, correction, reason, false);
       if (!updated.preview) throw new Error('Die aktualisierte Vorschau fehlt. Bitte Entwurf neu öffnen.');
       setError(null);
       const person = preview.people.find(item => item.matchKey === key);
@@ -620,12 +628,12 @@ export function DataImport() {
         Import Center
         {selected && <a className="text-xs font-semibold text-[var(--ops-primary)] underline xl:hidden" href="#nation-workspace">Zu {selected.nation}</a>}
       </span>} className="px-4 py-2 [&_h1]:text-lg" />
-    {files.length>0&&<details className="mx-5 mb-3 text-sm"><summary className="cursor-pointer">Sonderaktion: vollständige Nation ersetzen</summary><label className="mt-2 flex gap-2"><input type="checkbox" checked={fullReplacement} onChange={e=>setFullReplacement(e.target.checked)} disabled={loading||confirming}/>Diese Dateien bilden die vollständige Nation. Fehlende Personen können nach Prüfung und Bestätigung entfernt werden.</label></details>}
+    {files.length===2&&<details className="mx-5 mb-3 text-sm"><summary className="cursor-pointer">Sonderaktion: vollständige Nation ersetzen</summary><label className="mt-2 flex gap-2"><input type="checkbox" checked={fullReplacement} onChange={e=>setFullReplacement(e.target.checked)} disabled={loading||confirming}/>Diese Dateien bilden die vollständige Nation. Fehlende Personen können nach Prüfung und Bestätigung entfernt werden.</label></details>}
       <div className="flex flex-col gap-3 xl:min-h-0 xl:flex-1 xl:flex-row">
         <ImportQueue sessions={sessions} selectedId={selected?.id ?? null} onSelect={chooseSession} onClose={importAllowed?session=>{setCloseError(null);setClosingSession(session);}:undefined} busy={navigationBusy||editorOpen} />
         <ContentCard surface="raised" className="min-w-0 shrink-0 overflow-hidden xl:min-h-0 xl:flex-1">
           <div ref={workspaceScroll} id="nation-workspace" tabIndex={-1} className="xl:h-full xl:overflow-y-auto">
-            {!selected ? <NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
+            {!selected ? <NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
             <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] px-4 pt-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="text-lg font-extrabold">{selected.nation} <span className="ml-1 text-xs font-medium text-[var(--ops-text-muted)]">Prüfstand {selected.version} · {importScopeLabel(preview) || 'Nationsentwurf'}</span></h2>
@@ -650,7 +658,7 @@ export function DataImport() {
               </p> : null}
               {closedImportStatuses.has(selected.status) && <InfoPanel tone="info" title="Importsession geschlossen">Historische Entscheidungen bleiben erhalten. Für eine neue Prüfung Dateien erneut hochladen.</InfoPanel>}
               <section aria-label="Import" hidden={workspace!=='Import'} className="space-y-3">
-              {closedImportStatuses.has(selected.status)?<NewSessionWorkspace canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel}/>:<>
+              {closedImportStatuses.has(selected.status)?<NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel}/>:<>
               {Boolean(selected.submissions?.length)&&<section aria-label="Erfasste Meldungen" className="text-sm">
                 <div className="flex flex-wrap gap-x-5 gap-y-1">{selected.submissions?.map(part=><span key={part.versionId}>{sportAreaLabel(part.family)} · {part.people} Personen · {IMPORT_SESSION_STATUS[part.status]}</span>)}</div>
                 {selected.submissionTotal?.conflict&&<p className="mt-1 text-[var(--ops-warning)]">{selected.submissionTotal.conflict}</p>}
@@ -666,7 +674,7 @@ export function DataImport() {
                   {row.family} · Zeile {row.row}{row.previousRow != null ? ` / ${row.previousRow}` : ''} · {row.reason}
                 </p>)}
               </details>}
-              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2 max-w-lg"><UploadCard files={files} onChange={handleFiles}/></div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onImport={() => void openTakeover()} onOpenQuestions={()=>showQuestion()}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
+              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace assignments={fileAssignments} busy={navigationBusy} files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2">{uploadedFiles?.sessionId===selected.id?<UploadWorkspace assignments={uploadedFiles.assignments} busy={navigationBusy||!importAllowed} files={uploadedFiles.files} preview={preview} onFiles={handleFiles} onCancel={cancel}/>:<UploadCard files={files} onChange={handleFiles}/>}</div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onImport={() => void openTakeover()} onOpenQuestions={()=>showQuestion()}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
                 <OpsButton onClick={abortSession} disabled={!importAllowed||confirming||loading} className="border-transparent bg-transparent px-2 text-[var(--ops-text-muted)] shadow-none hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface)]"><XCircle className="mr-2 inline h-4 w-4"/>Aktuelle Prüfung abbrechen</OpsButton>
               </div></details>} />
               {preview?.cancelledPeople?.length? <details className="rounded-xl border border-[var(--ops-border)] p-3 text-sm"><summary>{preview.cancelledPeople.length} stornierte Meldung(en) · im betroffenen Sportbereich inaktiv</summary><p className="mt-2 text-xs">Bestehende Personen und Competition-Zuordnungen werden ausschließlich über den geprüften Änderungsplan entfernt. Andere Sportbereiche bleiben geschützt.</p><ul className="mt-2 space-y-1">{preview.cancelledPeople.map((p,index)=><li key={index}>{p.firstname} {p.lastname} · {p.sourceFamily?sportAreaLabel(p.sourceFamily):'Nationsmeldung'} · Present = CANCELLED · Entry-Zeile {p.rowNumber}</li>)}</ul></details>:null}
@@ -747,6 +755,7 @@ export function DataImport() {
       onRecheck={personReviewNeeded && importAllowed && selected && !closedImportStatuses.has(selected.status)
         ? () => recheck(activePerson) : undefined}
       onSave={(correction,reason,advance)=>savePersonCorrection(activePerson.matchKey,correction,reason,advance)}
+      onValidate={(correction,reason)=>personCorrectionRequest(activePerson.matchKey,correction,reason,true)}
       onClose={()=>setPersonKey(null)} />}
     <Snackbar open={Boolean(personNotice)} autoHideDuration={5000} message={personNotice}
       anchorOrigin={{vertical:'top',horizontal:'center'}}
@@ -760,7 +769,7 @@ export function DataImport() {
         hasOpenDecisions={selected.approvals.some(item => item.decision !== 'APPROVED')
           || Boolean(selected.nationClarifications?.items.some(item => item.state === 'OPEN'))
           || Boolean(preview?.people.some(person => person.accommodationRequirement === 'UNRESOLVED'))
-          || Boolean(preview?.warnings.some(issue => issue.code === 'ROOM_PARTNER_NOT_FOUND'))} />
+          || Boolean(preview?.warnings.some(issue => ['ROOM_PARTNER_NOT_FOUND', 'ROOM_PARTNER_REVIEW_OPEN', 'IMPORT_ACCOMMODATION_RETAINED'].includes(issue.code)))} />
     </EnterpriseDialog>}
     {closingSession&&<EnterpriseDialog open title="Importsession schließen?" size="medium" onClose={()=>{if(!confirming)setClosingSession(null);}} actions={<><OpsButton disabled={confirming} onClick={()=>setClosingSession(null)}>Abbrechen</OpsButton><OpsButton disabled={confirming} onClick={()=>void closeSession()}>Importsession schließen</OpsButton></>}>
       <p className="text-sm">Der aktuelle Importworkflow und alle offenen Prüfungen dieser Nation werden beendet. Die Nationsmeldung verschwindet aus der aktiven Importwarteschlange. Bereits importierte Personen, Zimmer und Genehmigungen bleiben unverändert.</p>
@@ -771,7 +780,7 @@ export function DataImport() {
         const saved=await api.documentImportClarification(selected.id,data);
         setSelected(saved);setPreview(saved.preview??null);updateQueue(saved);
       }}/>}
-    {officialProposal&&permissions.canManageImports&&<OfficialLinkDialog key={officialProposal.token} proposal={officialProposal} onClose={()=>setOfficialProposal(null)} onConfirm={async keys=>{
+    {officialProposal&&permissions.canManageImports&&<OfficialLinkDialog key={officialProposal.token} jointUpload={files.length>2} proposal={officialProposal} onClose={()=>setOfficialProposal(null)} onConfirm={async keys=>{
       await api.documentImportClarification(officialProposal.sessionId,{officialLinkAction:'CONFIRM',token:officialProposal.token,candidateKeys:keys,confirmed:true});
       const sessionId=officialProposal.sessionId;setOfficialProposal(null);
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
@@ -782,15 +791,35 @@ export function DataImport() {
   </div>;
 }
 
-function NewSessionWorkspace({canWrite,files,preview,loading,error,success,onFiles,onPreview,onCancel}:{canWrite:boolean;files:File[];preview:FisImportPreview|null;loading:boolean;error:string|null;success:string|null;onFiles:(files:FileList|null)=>void;onPreview:()=>void;onCancel:()=>void}) { return <>
+function NewSessionWorkspace({assignments,canWrite,files,preview,loading,error,success,onFiles,onPreview,onCancel}:{assignments:FisUploadFile[];canWrite:boolean;files:File[];preview:FisImportPreview|null;loading:boolean;error:string|null;success:string|null;onFiles:UploadHandler;onPreview:()=>void;onCancel:()=>void}) { return <>
   <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] p-5"><SectionHeader title="Importprüfung"/><h2 className="mt-2 text-2xl font-extrabold">Nationsmeldung prüfen</h2></div>
-  <div className="space-y-4 p-5"><Workflow session={null} actionStep="validation" upload={<UploadWorkspace files={files} preview={preview} onFiles={onFiles} onCancel={onCancel}/>} action={<OpsButton onClick={onPreview} disabled={!canWrite||files.length<2||loading}>{loading?<Loader2 className="mr-2 inline h-4 w-4 animate-spin"/>:<FileCheck2 className="mr-2 inline h-4 w-4"/>}Dateien prüfen</OpsButton>}/>{error&&<InfoPanel tone="error" title="Aktion fehlgeschlagen"><span className="whitespace-pre-line">{error}</span></InfoPanel>}{success&&<InfoPanel tone="success" title="Import abgeschlossen">{success}</InfoPanel>}</div>
+  <div className="space-y-4 p-5"><Workflow session={null} actionStep="validation" upload={<UploadWorkspace assignments={assignments} busy={loading||!canWrite} files={files} preview={preview} onFiles={onFiles} onCancel={onCancel}/>} action={<OpsButton onClick={onPreview} disabled={!canWrite||files.length<2||loading}>{loading?<Loader2 className="mr-2 inline h-4 w-4 animate-spin"/>:<FileCheck2 className="mr-2 inline h-4 w-4"/>}Dateien prüfen</OpsButton>}/>{error&&<InfoPanel tone="error" title="Aktion fehlgeschlagen"><span className="whitespace-pre-line">{error}</span></InfoPanel>}{success&&<InfoPanel tone="success" title="Import abgeschlossen">{success}</InfoPanel>}</div>
 </>; }
 
-function UploadWorkspace({files,preview,onFiles,onCancel}:{files:File[];preview:FisImportPreview|null;onFiles:(files:FileList|null)=>void;onCancel:()=>void}) { return <div className="grid items-start gap-3 lg:grid-cols-2"><UploadCard files={files} onChange={onFiles}/><SelectedFiles files={files} preview={preview} onCancel={onCancel}/></div>; }
+function UploadWorkspace({files,assignments,busy,preview,onFiles,onCancel}:{files:File[];assignments:FisUploadFile[];busy:boolean;preview:FisImportPreview|null;onFiles:UploadHandler;onCancel:()=>void}) { return <fieldset disabled={busy} className="grid min-w-0 items-start gap-3 lg:grid-cols-2"><UploadCard files={files} onChange={onFiles}/><SelectedFiles files={files} assignments={assignments} onFiles={onFiles} onCancel={onCancel}/></fieldset>; }
 
+function SelectedFiles({files,assignments,onFiles,onCancel}:{files:File[];assignments:FisUploadFile[];onFiles:UploadHandler;onCancel:()=>void}) {
+  const current = files.length ? assignments : [];
+  return <ContentCard surface="elevated" className="p-2"><SectionHeader title={current.length ? 'Dateizuordnung · '+current[0].nation : 'Dateizuordnung'}/>
+    <div className="mt-2 space-y-3">{(['Snowboard','Freestyle'] as const).map(family => <div key={family}>
+      <h3 className="text-sm font-bold">{family === 'Snowboard' ? 'Snowboard (SB)' : 'Freestyle / Freeski (FS)'}</h3>
+      {(['entries','roomlist'] as const).map(kind => {
+        const item = current.find(source => source.family === family && source.fileType === kind);
+        const label = kind === 'entries' ? 'Entry List' : 'Room List';
+        return <div key={kind} className="mt-1 rounded-lg bg-[var(--ops-surface)] px-3 py-2 text-sm">
+          <div className="flex items-center justify-between gap-2"><strong>{label}</strong>{item && <span className="flex shrink-0 gap-2">
+            <label className="cursor-pointer text-[var(--ops-primary)]">Austauschen<input type="file" accept=".xlsx,.xls" className="sr-only" aria-label={family+' '+label+' austauschen'} onChange={e=>{onFiles(e.target.files,item.index);e.target.value='';}}/></label>
+            <button type="button" aria-label={family+' '+label+' entfernen'} onClick={()=>onFiles([],item.index)}><XCircle className="h-4 w-4"/></button>
+          </span>}</div>
+          <p className="break-all text-xs text-[var(--ops-text-muted)]">{item ? item.filename : 'Nicht ausgewählt'}</p>
+          {item?.metadataFromFilename && <p className="mt-1 text-xs text-[var(--ops-text-muted)]">Fehlende Metadaten aus dem FIS-Dateinamen ergänzt.</p>}
+        </div>;
+      })}
+    </div>)}</div>
+    <div className="mt-2"><OpsButton onClick={onCancel} disabled={!files.length}><RefreshCcw className="mr-2 inline h-4 w-4"/>Auswahl zurücksetzen</OpsButton></div>
+  </ContentCard>;
+}
 
-function SelectedFiles({files,preview,onCancel}:{files:File[];preview:FisImportPreview|null;onCancel:()=>void}) { return <ContentCard surface="elevated" className="p-2"><SectionHeader title="Ausgewählte Dateien"/><div className="mt-2 space-y-1.5">{files.length?files.map(file=><div key={file.name} className="flex items-center justify-between rounded-lg bg-[var(--ops-surface)] px-3 py-1.5 text-sm"><span className="flex min-w-0 items-center gap-2"><FileText className="h-4 w-4 shrink-0"/><span className="truncate">{file.name}</span></span><span className="font-mono text-xs text-[var(--ops-text-muted)]">{(file.size/1024).toFixed(1)} KB</span></div>):<p className="rounded-lg bg-[var(--ops-surface)] px-3 py-2 text-sm font-bold text-[var(--ops-text-muted)]">Noch keine Dateien</p>}</div><div className="mt-2"><OpsButton onClick={onCancel} disabled={!files.length}><RefreshCcw className="mr-2 inline h-4 w-4"/>Auswahl zurücksetzen</OpsButton></div></ContentCard>; }
 
 function visibleWorkflow(session: ImportSession | null): WorkflowStep[] {
   if (!session) return [{ id: 'validation', label: 'Technische Validierung', complete: false, current: true }, { id: 'decision', label: 'Entscheidung (falls erforderlich)', complete: false, current: false }, { id: 'approval', label: 'Freigeben', complete: false, current: false }, { id: 'import', label: 'Importieren', complete: false, current: false }];
@@ -923,7 +952,7 @@ function SessionHistory({session,onShowDecision}:{session:ImportSession;onShowDe
     </> : <EmptyState title="Noch keine Historieneinträge"/>)}
   </details>;
 }
-function UploadCard({files,onChange}:{files:File[];onChange:(f:FileList|null)=>void}) { return <ContentCard surface="elevated" className="p-2"><div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Dateien hinzufügen oder aktualisieren"/></div><button type="button" onClick={()=>document.getElementById('fis-files-input')?.click()} className="mt-2 block w-full cursor-pointer rounded-xl border-2 border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface)] p-3 text-center hover:bg-[var(--ops-tone-primary-surface)]"><Upload className="mx-auto h-7 w-7 text-[var(--ops-primary)]"/><p className="mt-1 font-bold">{files.length ? `${files.length} Datei(en) ausgewählt` : 'Dateien auswählen oder ablegen'}</p><p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">{REQUIRED_FILE_HINTS.join(' + ')}</p></button></ContentCard>; }
+function UploadCard({files,onChange}:{files:File[];onChange:UploadHandler}) { return <ContentCard surface="elevated" className="p-2"><div className="flex flex-wrap items-center justify-between gap-2"><SectionHeader title="Dateien hinzufügen oder aktualisieren"/></div><button type="button" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();onChange(e.dataTransfer.files);}} onClick={()=>document.getElementById('fis-files-input')?.click()} className="mt-2 block w-full cursor-pointer rounded-xl border-2 border-dashed border-[var(--ops-border-strong)] bg-[var(--ops-surface)] p-3 text-center hover:bg-[var(--ops-tone-primary-surface)]"><Upload className="mx-auto h-7 w-7 text-[var(--ops-primary)]"/><p className="mt-1 font-bold">{files.length ? `${files.length} Datei(en) ausgewählt` : 'Dateien auswählen oder ablegen'}</p><p className="mt-0.5 text-xs text-[var(--ops-text-muted)]">Bis zu vier Dateien · ein oder beide Sportbereiche<br/>{REQUIRED_FILE_HINTS.join(' + ')}</p></button></ContentCard>; }
 
 type FisImportPreviewPersonWithKey = FisImportPreview['people'][number] & { matchKey?: string };
 function usePreviewRoomDemand(preview:FisImportPreview|null,planning?:NNPlanningControls['planning']) {

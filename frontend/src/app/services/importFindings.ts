@@ -4,9 +4,11 @@ import type {ImportSession} from '../data/importSessions.ts';
 export interface ImportFinding {
  id:string;code:string;message:string;kind:ImportControlKind;personKeys:string[];
  category:'technical'|'accommodation'|'stay';details?:Record<string,unknown>;source?:string;row?:number;
+ resolution?: 'AUTO'|'MANUAL'|'CLARIFY'|'PROTECTED';
 }
 const category=(code:string):ImportFinding['category']=>/STAY|ARRIVAL|DEPARTURE/.test(code)?'stay':/ROOM|ACCOMMODATION|PARTNER/.test(code)?'accommodation':'technical';
 export function findingField(finding: Pick<ImportFinding, 'category' | 'code' | 'details'>) {
+ if (finding.details?.field === 'function') return 'Funktion';
  if (finding.category === 'stay') return 'Aufenthalt';
  if (finding.code === 'IMPORT_SHARED_PERSON_CONFLICT' && Array.isArray(finding.details?.fields)) {
   const fields = finding.details.fields;
@@ -59,7 +61,7 @@ export function importFindings(preview:FisImportPreview,control?:ImportControl):
   const projected=matches.length===1?matches[0]:undefined;
   if(projected)used.add(projected.index);
   if(!keys.length&&projected&&!version)keys=projected.item.personKeys;
-  result.push({id,code:issue.code,message:issue.message,kind:kind==='error'?'error':projected?.item.kind??'info',
+  result.push({id,code:issue.code,message:issue.message,kind:kind==='error'?'error':projected?.item.kind??'info',resolution:projected?.item.resolution,
    personKeys:[...new Set(keys)].filter(k=>people.some(p=>p.matchKey===k)),category:category(issue.code),details:d,source:projected?.item.source??undefined,row});
  }
  (control?.issues??[]).forEach((issue,index)=>{

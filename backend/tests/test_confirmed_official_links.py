@@ -1610,6 +1610,11 @@ def test_person_editor_saves_official_and_accommodation_changes_together(owner):
     result = client.patch(f'{path}/accommodation-requirements/{key}', json=rejected)
     assert result.status_code == 409, result.json
     assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
+    audit_count = ImportSessionEvent.query.count()
+    checked = client.patch(f'{path}/accommodation-requirements/{key}', json={**command, 'validateOnly': True, 'requireComplete': True})
+    assert checked.status_code == 200 and checked.json['canSave'], checked.json
+    assert ImportSessionEvent.query.count() == audit_count
+    assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
     result = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
     assert result.status_code == 200, result.json
     assert Athlete.query.count() == 0
@@ -1740,7 +1745,7 @@ def test_operative_confirmation_requires_explicit_field_values(owner, fields, op
     assert response.json['error'] == 'INVALID_OPERATIVE_CONFIRMATION'
 
 
-def test_same_value_confirmation_cannot_bypass_existing_booking_protection(owner):
+def test_same_value_confirmation_preserves_bookings_but_actual_change_is_blocked(owner):
     from test_safe_reimport import booking
     run(upload(owner, 'SB'), owner)
     person = Athlete.query.order_by(Athlete.id).first()
@@ -1751,5 +1756,65 @@ def test_same_value_confirmation_cannot_bypass_existing_booking_protection(owner
     result = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
         json={'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
               'operativeAccommodation': {'departureDate': person.departure_date.isoformat()}, 'confirmOperativeFields': ['departureDate']})
-    assert result.status_code == 409, result.json
+    assert result.status_code == 200, result.json
+    from datetime import timedelta
+    command = {'versionId': result.json['currentVersionId'], 'planDigest': result.json['preview']['changePlan']['digest'],
+               'operativeAccommodation': {'departureDate': (person.departure_date + timedelta(days=1)).isoformat()},
+               'confirmOperativeFields': ['departureDate']}
+    for validate in (True, False):
+        denied = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
+                                         json={**command, 'validateOnly': validate})
+        assert denied.status_code == 409, denied.json
+        assert any(issue['field'] == 'departureDate' for issue in denied.json['fieldErrors'])
     assert db.session.get(RoomBooking, booked.id).to_dict() == before
+
+
+@pytest.mark.parametrize('open_partner', [False, True])
+def test_complete_disposition_confirmation_resolves_source_conflicts_without_booking_changes(owner, open_partner):
+    from test_safe_reimport import booking
+    _, incoming, _ = paired(owner, import_first=True,
+        left=staff('SB', room='No room'), right=staff('FS', room='Single', arrival='05.03.2027', departure='20.03.2027'))
+    person = Athlete.query.one()
+    person.accommodation_requirement = 'REQUIRED'
+    person.accommodation_requirement_source = 'MANUAL'
+    person.room_type = 'Double shared'
+    person.shared_with_name = 'Existing Partner'
+    db.session.commit()
+    booked = booking([person])
+    def booking_state():
+        return ({c.name: getattr(booked, c.name) for c in booked.__table__.columns},
+                [{c.name: getattr(item, c.name) for c in item.__table__.columns} for item in booked.occupants])
+    before = booking_state()
+    joint = compose(incoming, owner)
+    assert joint.status_code == 200, joint.json
+    draft = joint.json
+    preview = draft['preview']
+    key = preview['people'][0]['matchKey']
+    assert preview['errors']
+    path = f"/api/import/sessions/{draft['id']}/accommodation-requirements/{key}"
+    command = dict(versionId=draft['currentVersionId'], planDigest=preview['changePlan']['digest'], requireComplete=True,
+        accommodationRequirement='REQUIRED', confirmOperativeFields=['arrivalDate', 'departureDate', 'roomType', 'sharedWithName'],
+        operativeAccommodation=dict(arrivalDate=person.arrival_date.isoformat(), departureDate=person.departure_date.isoformat(),
+                                    roomType=person.room_type, sharedWithName='' if open_partner else person.shared_with_name))
+    client = app.test_client()
+    for _ in range(2):
+        checked = client.patch(path, json={**command, 'validateOnly': True})
+        assert checked.status_code == 200 and checked.json['canSave'], checked.json
+        assert booking_state() == before
+    saved = client.patch(path, json=command)
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    assert booking_state() == before
+    run({'session': saved.json}, owner)
+    db.session.refresh(person)
+    assert person.shared_with_name == 'Existing Partner'
+    assert booking_state() == before
+    repeated = compose(incoming, owner)
+    assert repeated.status_code == 200 and not repeated.json['preview']['errors'], repeated.json
+    run({'session': repeated.json}, owner)
+    assert booking_state() == before
+    assert Athlete.query.count() == 1
+    changed = upload(owner, 'FS', data=staff('FS', room='Single', arrival='06.03.2027', departure='20.03.2027'))
+    renewed = compose(changed, owner)
+    assert renewed.status_code == 200 and renewed.json['preview']['errors'], renewed.json
+    assert not renewed.json['preview']['people'][0].get('operativeDispositionRetained')

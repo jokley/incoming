@@ -480,6 +480,17 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     path = f'/requirements/{session.id}/{key}'
     protected = {'versionId': version.id, 'planDigest': reviewed['_workflow']['plan']['digest']}
     changes = {'arrivalDate': '2027-03-08', 'departureDate': '2027-03-20', 'roomType': 'Double alone'}
+    before = (version.preview_json, ImportSessionEvent.query.count(), Athlete.query.count(), RoomBooking.query.count())
+    invalid = {**protected, 'operativeAccommodation': {'arrivalDate': 'invalid', 'roomType': 'invalid'}}
+    validation = client.patch(path, json={**invalid, 'validateOnly': True})
+    rejected = client.patch(path, json=invalid)
+    assert validation.status_code == rejected.status_code == 409
+    assert validation.json == rejected.json
+    assert {'arrivalDate', 'roomType'} <= {issue['field'] for issue in validation.json['fieldErrors']}
+    checked = client.patch(path, json={**protected, 'operativeAccommodation': changes, 'validateOnly': True})
+    assert checked.status_code == 200 and checked.json['canSave'], checked.json
+    db.session.refresh(version)
+    assert before == (version.preview_json, ImportSessionEvent.query.count(), Athlete.query.count(), RoomBooking.query.count())
     stored = client.patch(path, json={**protected, 'operativeAccommodation': changes})
     assert stored.status_code == 200, stored.json
     stored_preview = stored.json['preview']
