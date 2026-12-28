@@ -218,36 +218,63 @@ def get_athletes():
 
 
 def fis_accommodation_decisions(athletes):
-    """Bulk read of imported reviews and their source snapshots for a person read model."""
-    manual = [a for a in athletes if a.accommodation_requirement_source == 'MANUAL']
-    manual_nations = {a.nation_code for a in manual}
-    reviews_by_nation = {}
-    if manual_nations:
-        for nation, review in (db.session.query(ImportSession.nation, ImportSessionVersion)
-                .join(ImportSession, ImportSessionVersion.session_id == ImportSession.id)
-                .join(ImportSessionEvent, ImportSessionEvent.version_id == ImportSessionVersion.id)
-                .filter(ImportSession.event_id == accommodation_event_id(), ImportSession.nation.in_(manual_nations),
-                        ImportSessionEvent.event_type == 'IMPORTED').order_by(ImportSessionEvent.id.desc())):
-            reviews_by_nation.setdefault(nation, []).append(review)
+    """Resolve the latest imported evidence per person without retaining review history."""
+    from types import SimpleNamespace
+    from sqlalchemy import select
 
-    source_cache = {}
+    manual = [a for a in athletes if a.accommodation_requirement_source == 'MANUAL']
+    pending = {}
+    for athlete in manual:
+        if identity := athlete.fis_code or athlete.competitor_id:
+            pending.setdefault(athlete.nation_code, set()).add(identity)
+
+    version_columns = (ImportSessionVersion.id, ImportSessionVersion.session_id,
+                       ImportSessionVersion.version, ImportSessionVersion.preview_json)
+    matches = {}
     sources = set()
-    for reviews in reviews_by_nation.values():
-        for review in reviews:
-            preview = json.loads(review.preview_json or '{}')
-            source_cache[review.id] = (review, preview)
-            sources.update(preview.get('submissionSources', {}).values())
-    missing = sources - source_cache.keys()
-    if missing:
-        for source in ImportSessionVersion.query.filter(ImportSessionVersion.id.in_(missing)):
-            source_cache[source.id] = (source, json.loads(source.preview_json or '{}'))
-        for source_id in missing - source_cache.keys():
-            source_cache[source_id] = (None, {})
+    if pending:
+        reviews = (select(ImportSession.nation, *version_columns)
+                   .select_from(ImportSession)
+                   .join(ImportSessionVersion, ImportSessionVersion.session_id == ImportSession.id)
+                   .join(ImportSessionEvent, ImportSessionEvent.version_id == ImportSessionVersion.id)
+                   .where(ImportSession.event_id == accommodation_event_id(), ImportSession.nation.in_(pending),
+                          ImportSessionEvent.event_type == 'IMPORTED')
+                   .order_by(ImportSessionEvent.id.desc()).execution_options(yield_per=4))
+        with db.session.execute(reviews) as rows:
+            for nation, version_id, session_id, version, raw in rows:
+                identities = pending.get(nation)
+                if not identities:
+                    continue
+                preview = json.loads(raw or '{}')
+                view = {key: preview[key] for key in ('rooms', 'submissionSources', 'replacementScope') if key in preview}
+                review = SimpleNamespace(id=version_id, session_id=session_id, version=version)
+                source_versions = set(view.get('submissionSources', {}).values())
+                for person in preview.get('people', []):
+                    identity = person.get('matchKey')
+                    if identity in identities:
+                        identities.remove(identity)
+                        matches[nation, identity] = (person, view, review)
+                        sources.update(row['versionId'] for row in person.get('sourceRows') or []
+                                       if row.get('versionId') in source_versions)
+                if not identities:
+                    del pending[nation]
+                    if not pending:
+                        break
+
+    source_cache = dict.fromkeys(sources, (None, {}))
+    if sources:
+        query = select(*version_columns).where(ImportSessionVersion.id.in_(sources)).execution_options(yield_per=4)
+        with db.session.execute(query) as rows:
+            for version_id, session_id, version, raw in rows:
+                source = SimpleNamespace(id=version_id, session_id=session_id, version=version)
+                source_cache[version_id] = (source, {'people': json.loads(raw or '{}').get('people', [])})
+
     result = {}
     for athlete in manual:
         data = {}
-        add_accommodation_decision(data, athlete, reported_accommodation_requests(
-            athlete, reviews_by_nation.get(athlete.nation_code, []), source_cache))
+        match = matches.get((athlete.nation_code, athlete.fis_code or athlete.competitor_id))
+        requests = accommodation_requests_from_preview(*match, source_cache) if match else []
+        add_accommodation_decision(data, athlete, requests)
         result[athlete.id] = data
     return result
 

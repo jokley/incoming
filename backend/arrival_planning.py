@@ -36,48 +36,63 @@ def imported_entry_rows(nation=None, *, read_context=None):
     clarification cases, so unrelated source files need no invented global order.
     Archived sessions retain their successfully imported evidence.
     """
-    from models import ImportSession, ImportSessionEvent, ImportSessionVersion
+    from sqlalchemy import select
+    from models import Competition, ImportSession, ImportSessionEvent, ImportSessionVersion
+
     owner = read_context.event_id if read_context is not None else accommodation_event_id()
-    query = (db.session.query(ImportSessionEvent, ImportSessionVersion, ImportSession)
-        .join(ImportSessionVersion, ImportSessionEvent.version_id == ImportSessionVersion.id)
-        .join(ImportSession, ImportSessionVersion.session_id == ImportSession.id)
-        .filter(ImportSession.event_id == owner, ImportSessionEvent.session_id == ImportSessionVersion.session_id, ImportSessionEvent.event_type == 'IMPORTED'))
+    query = (select(ImportSession.nation, ImportSessionVersion.preview_json)
+             .select_from(ImportSessionEvent)
+             .join(ImportSessionVersion, ImportSessionEvent.version_id == ImportSessionVersion.id)
+             .join(ImportSession, ImportSessionVersion.session_id == ImportSession.id)
+             .where(ImportSession.event_id == owner, ImportSessionEvent.session_id == ImportSessionVersion.session_id,
+                    ImportSessionEvent.event_type == 'IMPORTED'))
     if nation:
-        query = query.filter(ImportSession.nation == nation)
-    records = []
-    source_ids = set()
-    for history, version, session in query.order_by(ImportSessionEvent.created_at, ImportSessionEvent.id):
-        preview = json.loads(version.preview_json or '{}')
-        records.append((history, version, session, preview))
-        source_ids.update((preview.get('submissionSources') or {}).values())
-    source_versions = {version.id: version for _, version, _, _ in records}
-    missing = source_ids - source_versions.keys()
-    if missing:
-        source_versions.update({version.id: version for version in ImportSessionVersion.query.join(
-            ImportSession, ImportSessionVersion.session_id == ImportSession.id).filter(
-                ImportSession.event_id == owner, ImportSessionVersion.id.in_(missing))})
+        query = query.where(ImportSession.nation == nation)
+
     sources = {}
-    for history, version, session, preview in records:
-        scope = preview.get('replacementScope') or {}
-        code = session.nation
-        if scope.get('kind') == 'FULL_NATION':
-            sources[code] = {'FULL': preview.get('people', [])}
-        elif scope.get('kind') == 'SPORT_FAMILY':
-            families = scope.get('families') or [scope.get('family')]
-            previous = sources.setdefault(code, {})
-            # A prior full list contributes only the families not replaced now.
-            if 'FULL' in previous:
-                from models import Competition
-                comps = {str(c.id): c for c in Competition.query.all()}
-                for record in previous.pop('FULL'):
-                    groups = {competition_athlete_family(comps[str(cid)]) for cid in record.get('competitionIds', []) if str(cid) in comps}
-                    for family in groups - set(families):
-                        previous.setdefault(family, []).append(record)
-            for family in families:
-                source_id = (preview.get('submissionSources') or {}).get(family)
-                source = source_versions.get(source_id)
-                previous[family] = json.loads(source.preview_json).get('people', []) if source else preview.get('people', [])
-    return [p for code in sorted(sources) for family in sorted(sources[code]) for p in sources[code][family]]
+    comps = None
+    query = query.order_by(ImportSessionEvent.created_at, ImportSessionEvent.id).execution_options(yield_per=4)
+    with db.session.execute(query) as rows:
+        for code, raw in rows:
+            preview = json.loads(raw or '{}')
+            scope = preview.get('replacementScope') or {}
+            people = preview.get('people', [])
+            if scope.get('kind') == 'FULL_NATION':
+                sources[code] = {'FULL': (None, people)}
+            elif scope.get('kind') == 'SPORT_FAMILY':
+                families = scope.get('families') or [scope.get('family')]
+                previous = sources.setdefault(code, {})
+                # A prior full list contributes only the families not replaced now.
+                if 'FULL' in previous:
+                    if comps is None:
+                        comps = {str(c.id): c for c in Competition.query.all()}
+                    _, full = previous.pop('FULL')
+                    for record in full:
+                        groups = {competition_athlete_family(comps[str(cid)]) for cid in record.get('competitionIds', []) if str(cid) in comps}
+                        for family in groups - set(families):
+                            previous.setdefault(family, (None, []))[1].append(record)
+                version_ids = preview.get('submissionSources') or {}
+                for family in families:
+                    previous[family] = (version_ids.get(family), people)
+
+    # Resolve only the source versions that survived the replay.
+    source_ids = {version_id for families in sources.values() for version_id, _ in families.values()
+                  if version_id is not None}
+    source_people = {}
+    if source_ids:
+        query = (select(ImportSessionVersion.id, ImportSessionVersion.preview_json)
+                 .join(ImportSession, ImportSessionVersion.session_id == ImportSession.id)
+                 .where(ImportSession.event_id == owner, ImportSessionVersion.id.in_(source_ids))
+                 .execution_options(yield_per=4))
+        with db.session.execute(query) as rows:
+            for version_id, raw in rows:
+                source_people[version_id] = json.loads(raw).get('people', [])
+    entries = []
+    for _, families in sorted(sources.items()):
+        for family in sorted(families):
+            version_id, fallback = families[family]
+            entries.extend(source_people.get(version_id, fallback))
+    return entries
 
 
 
