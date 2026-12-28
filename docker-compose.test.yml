@@ -11,7 +11,7 @@ services:
       postgres: {condition: service_healthy}
       backup: {condition: service_healthy}
     <<: *test-env
-    environment: !reset {}
+    environment: !override {PYTHONFAULTHANDLER: "1"}
     volumes: !override
       - test-postgres-backups:/backups:ro
     networks: !override
@@ -41,7 +41,7 @@ services:
   backup:
     image: ghcr.io/jokley/incoming-backup:${INCOMING_TEST_IMAGE_BRANCH:-dev}-${INCOMING_IMAGE_VERSION:-unset}
     <<: *test-env
-    environment: !reset {}
+    environment: !override {PYTHONFAULTHANDLER: "1"}
     container_name: incoming-test-backup
     volumes: !override
       - test-postgres-backups:/backups
@@ -68,7 +68,7 @@ services:
     depends_on: !override
       postgres: {condition: service_healthy}
     <<: *test-env
-    environment: !reset {}
+    environment: !override {PYTHONFAULTHANDLER: "1"}
     volumes: !reset []
     networks: !override
       incoming-test-net: {}

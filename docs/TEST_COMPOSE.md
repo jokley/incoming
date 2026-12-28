@@ -122,3 +122,23 @@ unter `backend/tests/fixtures/postgres.compose.yml`; sie gehört nicht zum Webst
 und ist kein zusätzlicher CodeServer-Dienst. `scripts/dev_local.py` bleibt nur
 für historische isolierte Restore-Prüfungen mit explizitem `--env-file` erhalten;
 es erzeugt keine `.env.local` und ist nicht der normale CodeServer-Startweg.
+
+## Bereits eingerichteten TEST-Stack separat bedienen
+
+Im TEST-Checkout mit den bestehenden Image-Variablen und derselben Projekt-ID:
+
+```sh
+test_stack() {
+  docker compose -p incoming-test --env-file incoming.test.env \
+    -f docker-compose.yml -f docker-compose.test.yml "$@"
+}
+test_stack start
+# Bei Bedarf später
+test_stack stop
+```
+
+Für die erstmalige Übernahme der geänderten Konfiguration den bisherigen
+[TEST-Deploymentweg](DEPLOYMENT.md#test) verwenden. Start allein übernimmt
+keine neuen Variablen. Nur TEST setzt PYTHONFAULTHANDLER=1 für Backend,
+Backup und optionalen ETL. ETL bleibt im Profil. Die regulären Dienste
+starten mit unless-stopped nach einem Reboot, sofern zuvor nicht gestoppt.
