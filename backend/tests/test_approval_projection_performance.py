@@ -206,3 +206,53 @@ def test_person_projection_batches_distinct_historical_versions_and_keeps_decisi
     assert lost['singleRoom']['storedApprovalId']==active['singleRoom']['storedApprovalId']
     assert lost['singleRoom']['applicableApprovalId'] is None
     assert before=={d.id:(d.quota_details_json,d.approved_person_keys_json) for d in ImportApproval.query.all()}
+
+
+def test_accommodation_overview_reads_latest_matching_review_and_only_referenced_sources(events, monkeypatch):
+    from types import SimpleNamespace
+    from models import ImportSessionEvent, ImportSessionVersion
+    from routes import athletes as routes
+
+    owner, _ = events
+    monkeypatch.setitem(app.config, 'OPERATIONAL_EVENT_ID', owner.id)
+    import_session = session(owner)
+    newest, fallback = [Athlete(event_id=owner.id, firstname=key, lastname='Test', nation_code='JPN', fis_code=key, room_type='Double shared',
+                                accommodation_requirement='REQUIRED', accommodation_requirement_source='MANUAL')
+                        for key in ('9000001', '9000002')]
+    db.session.add_all([newest, fallback])
+
+    def version(number, preview, *, imported=False):
+        record = ImportSessionVersion(session_id=import_session.id, version=number,
+                                      preview_json=json.dumps(preview), uploaded_by='test')
+        db.session.add(record)
+        db.session.flush()
+        if imported:
+            db.session.add(ImportSessionEvent(session_id=import_session.id, version_id=record.id,
+                                              event_type='IMPORTED', title='Imported', username='test'))
+        return record
+
+    ancient = version(2, {'people': [{'matchKey': newest.fis_code, 'roomType': 'Single'}]}, imported=True)
+    version(3, {'people': [{'matchKey': fallback.fis_code, 'roomType': 'No room'}]}, imported=True)
+    source = version(4, {'people': [{'sourceRowNumber': 7, 'roomType': 'Double shared'}]})
+    unrelated = version(5, {'people': [{'sourceRowNumber': 7, 'roomType': 'No room'}]})
+    version(6, {'submissionSources': {'Snowboard': source.id, 'Freestyle': unrelated.id},
+                'people': [{'matchKey': newest.fis_code, 'sourceRows': [{'versionId': source.id, 'row': 7}]}]},
+            imported=True)
+    db.session.commit()
+
+    db.session.refresh(newest)
+    db.session.refresh(fallback)
+
+    decoded = []
+    def track(raw):
+        decoded.append(raw)
+        return json.loads(raw)
+
+    monkeypatch.setattr(routes, 'json', SimpleNamespace(loads=track))
+    with measured() as queries:
+        decisions = routes.fis_accommodation_decisions([newest, fallback])
+    assert decisions[newest.id]['accommodationDecisionLabel'] == 'FIS-Meldung bestätigt'
+    assert decisions[fallback.id]['fisAccommodationDeviationReasons'] == ['Unterkunftsbedarf']
+    assert ancient.preview_json not in decoded
+    assert unrelated.preview_json not in decoded
+    assert len(queries) == 2
