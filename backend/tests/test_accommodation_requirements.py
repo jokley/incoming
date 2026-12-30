@@ -482,17 +482,28 @@ def test_import_operative_fields_are_used_and_preserved_on_reimport(database, mo
     changes = {'arrivalDate': '2027-03-08', 'departureDate': '2027-03-20', 'roomType': 'Double alone'}
     before = (version.preview_json, ImportSessionEvent.query.count(), Athlete.query.count(), RoomBooking.query.count())
     invalid = {**protected, 'operativeAccommodation': {'arrivalDate': 'invalid', 'roomType': 'invalid'}}
+    locks = []
+    lock = routes.lock_accommodation_writes
+    def track_lock():
+        locks.append(True)
+        return lock()
+    monkeypatch.setattr(routes, 'lock_accommodation_writes', track_lock)
+    versions = ImportSessionVersion.query.count()
     validation = client.patch(path, json={**invalid, 'validateOnly': True})
+    assert not locks
     rejected = client.patch(path, json=invalid)
+    locks.clear()
     assert validation.status_code == rejected.status_code == 409
     assert validation.json == rejected.json
     assert {'arrivalDate', 'roomType'} <= {issue['field'] for issue in validation.json['fieldErrors']}
     checked = client.patch(path, json={**protected, 'operativeAccommodation': changes, 'validateOnly': True})
+    assert not locks and ImportSessionVersion.query.count() == versions
     assert checked.status_code == 200 and checked.json['canSave'], checked.json
     db.session.refresh(version)
     assert before == (version.preview_json, ImportSessionEvent.query.count(), Athlete.query.count(), RoomBooking.query.count())
     stored = client.patch(path, json={**protected, 'operativeAccommodation': changes})
     assert stored.status_code == 200, stored.json
+    assert locks
     stored_preview = stored.json['preview']
     stored_person = next(p for p in stored_preview['people'] if p['matchKey'] == key)
     assert {field: stored_person[field] for field in changes} == changes
@@ -792,3 +803,140 @@ def test_adjacent_stay_segments_keep_independent_partner_wishes(state, athlete_s
     assert [row['matchesDecision'] for row in result.json['reportedAccommodationRequests']] == [False, True]
     assert [row['departureDate'] for row in result.json['reportedAccommodationRequests']] == ['2027-03-15', '2027-03-21']
     assert RoomBooking.query.count() == 0
+
+
+@pytest.mark.parametrize('official', [False, True])
+def test_joint_upload_atomic_and_reusable(database, monkeypatch, official):
+    import io
+    import app as routes
+    from models import ImportSessionEvent, ImportApproval
+
+    app, event = database
+    app.config['OPERATIONAL_EVENT_ID'] = str(event.id)
+    app.add_url_rule('/api/import/fis/preview', view_func=routes.preview_fis_import, methods=['POST'])
+    monkeypatch.setattr(routes, 'current_user', lambda: SimpleNamespace(username='reviewer'))
+    files = []
+    for family, code in [('SB', 'WSC_HP_M_6174'), ('FS', 'WSC_HP_M_8171')]:
+        person = dict(Firstname=family, Lastname='Test', Nationcode='ARG', Function='Athlete',
+                      Gender='M', Fiscode=str(9000100 + len(files)), Room_type='Single',
+                      Arrival_date='04.03.2027', Departure_date='22.03.2027',
+                      **{'Competitorid/Staff ID': family, code: 'YES'})
+        if official:
+            person.update(Firstname='Shared', Function='NSA Coach', Fiscode=None)
+        for kind, frame in [('LIST', pd.DataFrame([person])),
+                            ('ROOM-LIST-DETAILED', pd.DataFrame(columns=['no data available']))]:
+            buf = io.BytesIO()
+            frame.to_excel(buf, index=False, sheet_name='Data')
+            files.append((buf.getvalue(), f'ENTRIES-{kind}_2027_{family}_WSC_Montafon_ARG_2026_12_19-12.xlsx'))
+
+    reads = []
+    load = imports.load_first_sheet
+    def track(path, **kwargs):
+        reads.append(path)
+        return load(path, **kwargs)
+    monkeypatch.setattr(imports, 'load_first_sheet', track)
+    def submit(reuse=True, confirmation=None):
+        reads.clear()
+        return app.test_client().post('/api/import/fis/preview', data=dict(
+            eventId=str(event.id), createSession='true', snapshotScope='AUTO',
+            reuseKnownFiles='true' if reuse else 'false', officialConfirmation=json.dumps(confirmation or {}),
+            files=[(io.BytesIO(raw), name) for raw, name in files]))
+
+    def state():
+        return ([(s.id, s.status, s.current_version_id) for s in ImportSession.query.all()],
+                [(v.id, v.preview_json) for v in ImportSessionVersion.query.all()],
+                ImportSessionEvent.query.count(), ImportApproval.query.count(), set(imports.PREVIEW_STORE))
+
+    create = routes.create_fis_import_preview
+    def check_failure():
+        before = state()
+        calls = []
+        def fail_second(*args, **kwargs):
+            calls.append(True)
+            if len(calls) == 2:
+                raise ValueError('second pair')
+            return create(*args, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setattr(routes, 'create_fis_import_preview', fail_second)
+            failed = submit(False)
+            assert failed.status_code == 400 and failed.json['message'] == 'second pair', failed.json
+        assert state() == before
+
+    if not official:
+        check_failure()
+    result = submit()
+    if official:
+        assert result.status_code == 422 and result.json['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED', result.json
+        proposal = result.json['details']
+        assert ImportSession.query.count() == ImportSessionVersion.query.count() == 0
+        assert ImportSessionEvent.query.count() == 0
+        result = submit(confirmation=dict(token=proposal['token'], confirmed=True,
+                                         candidateKeys=[item['key'] for item in proposal['candidates']]))
+        assert result.status_code == 200, result.json
+        assert len(result.json['session']['preview']['people']) == 1
+        assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count() == 1
+        assert proposal['token'] not in imports.PREVIEW_STORE
+    assert result.status_code == 200, result.json
+    assert len(reads) == len(set(reads)) == 4
+    assert ImportSession.query.count() == 1
+    assert set(result.json['session']['preview']['submissionSources']) == {'Snowboard', 'Freestyle'}
+    check_failure()
+    session = ImportSession.query.one()
+    session.status = 'APPROVED'
+    db.session.commit()
+    before = state()
+    repeated = submit()
+    assert repeated.status_code == 200 and repeated.json['knownFiles'], repeated.json
+    assert state() == before
+
+
+def test_batch_confirms_both_families_after_prior_snowboard_upload(database, monkeypatch):
+    import io
+    import app as routes
+    from models import ImportSessionEvent
+
+    app, event = database
+    app.config['OPERATIONAL_EVENT_ID'] = str(event.id)
+    app.add_url_rule('/api/import/fis/preview', view_func=routes.preview_fis_import, methods=['POST'])
+    monkeypatch.setattr(routes, 'current_user', lambda: SimpleNamespace(username='reviewer'))
+    files = []
+    for family, code in [('SB', 'WSC_HP_M_6174'), ('FS', 'WSC_HP_M_8171')]:
+        person = dict(Firstname=family, Lastname='Test', Nationcode='ARG', Function='Athlete',
+                      Gender='M', Fiscode=str(9000100 + len(files)), Room_type='Single',
+                      Arrival_date='04.03.2027', Departure_date='22.03.2027',
+                      **{'Competitorid/Staff ID': family, code: 'YES'})
+        people = [dict(person, Firstname=name, Function='NSA Coach', Fiscode=None,
+                       **{'Competitorid/Staff ID': family + name}) for name in ('Anna','Eva')]
+        for kind, frame in [('LIST', pd.DataFrame(people)),
+                            ('ROOM-LIST-DETAILED', pd.DataFrame(columns=['no data available']))]:
+            buf = io.BytesIO()
+            frame.to_excel(buf, index=False, sheet_name='Data')
+            files.append((buf.getvalue(), f'ENTRIES-{kind}_2027_{family}_WSC_Montafon_ARG_2026_12_19-12.xlsx'))
+
+
+    def submit(selected, confirmation=None):
+        return app.test_client().post('/api/import/fis/preview', data=dict(
+            eventId=str(event.id), createSession='true', snapshotScope='AUTO', reuseKnownFiles='true',
+            officialConfirmation=json.dumps(confirmation or {}),
+            files=[(io.BytesIO(raw), name) for raw, name in selected]))
+
+    # Only Anna was in the old Snowboard source. Eva first appears in the new pair.
+    prior = io.BytesIO()
+    pd.read_excel(io.BytesIO(files[0][0])).iloc[:1].to_excel(prior, index=False, sheet_name='Data')
+    initial = submit([(prior.getvalue(), files[0][1]), files[1]])
+    assert initial.status_code == 200, initial.json
+    original = ImportSession.query.one().current_version_id
+    response = submit(files)
+    for name in ('Anna', 'Eva'):
+        assert response.status_code == 422 and response.json['error'] == 'OFFICIAL_IDENTITY_REVIEW_REQUIRED', response.json
+        proposal = response.json['details']
+        assert len(proposal['candidates']) == 1 and name in proposal['candidates'][0]['name']
+        assert ImportSession.query.one().current_version_id == original
+        assert ImportSessionVersion.query.count() == 1
+        assert not ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count()
+        response = submit(files, dict(token=proposal['token'], confirmed=True,
+                                      candidateKeys=[proposal['candidates'][0]['key']]))
+    assert response.status_code == 200, response.json
+    assert len(response.json['session']['preview']['people']) == 2
+    assert ImportSession.query.count() == 1
+    assert ImportSessionEvent.query.filter_by(event_type='OFFICIAL_SOURCE_LINK').count() == 2

@@ -111,24 +111,55 @@ def proposals(incoming, family, session, context):
     return pending
 
 
-def issue_proposal(session, candidates, *, source_hash=None):
+def issue_proposal(session, candidates, *, source_hash=None, batch_scope=None, base_digest=None, previous_confirmation=None):
     from excel_import import PREVIEW_STORE
     from .change_plan import state,digest
     token='official-link-'+uuid.uuid4().hex
     PREVIEW_STORE[token]=dict(createdAt=datetime.utcnow(),kind=FORMAT,eventId=session.event_id,nation=session.nation,
-        sessionId=session.id,versionId=session.current_version_id,stateDigest=digest(state(session.event_id,session.nation)),
-        sourceHash=source_hash,candidates=candidates)
+        sessionId=session.id,versionId=session.current_version_id,stateDigest=base_digest or digest(state(session.event_id,session.nation)),
+        sourceHash=source_hash,candidates=candidates,batchScope=batch_scope,previousConfirmation=previous_confirmation)
     raise ImportValidationError('OFFICIAL_IDENTITY_REVIEW_REQUIRED',
         'Mögliche identische Officials mit unterschiedlichen Staff-IDs. Einmalige ausdrückliche Zuordnung erforderlich; noch keine Vereinigung.',
         event_id=session.event_id,details=dict(token=token,sessionId=str(session.id),candidates=candidates))
 
 
-def confirm_links(session, data, username):
+def confirm_batch_links(session, candidates, source_hash, batch, username):
+    from excel_import import PREVIEW_STORE
+    from models import db
+    from .change_plan import digest
+    # A rollback can change sequence IDs. Bind consent to both files, the
+    # original workflow and freshly recomputed identities, not transient IDs.
+    def stable(item):
+        return dict(item, key=None, identities=[{k:v for k,v in row.items() if k != 'sourceVersionId'}
+                                              for row in item['identities']])
+    scope = digest([batch['hashes'], source_hash, list(map(stable, candidates))])
+    data = batch['confirmation']
+    token = data.get('token') if isinstance(data, dict) else None
+    proposal = PREVIEW_STORE.get(token) if isinstance(token, str) else None
+    # A second prompt rolls back the first pair too. Replay only its explicitly
+    # selected keys, through the same file, identity, state and expiry checks.
+    if proposal and proposal.get('batchScope') != scope and proposal.get('previousConfirmation'):
+        data = proposal['previousConfirmation']
+        token = data['token']
+        proposal = PREVIEW_STORE.get(token)
+    if not proposal or proposal.get('batchScope') != scope:
+        issue_proposal(session, candidates, source_hash=source_hash, batch_scope=scope,
+                       base_digest=batch['base'], previous_confirmation=batch.get('confirmed'))
+    fresh = [dict(item, key=old['key']) for item, old in zip(candidates, proposal['candidates'])]
+    confirm_links(session, data, username, base_digest=batch['base'], batch_proposal=dict(proposal, candidates=fresh,
+                  sessionId=session.id, versionId=session.current_version_id, batchScope=None))
+    batch['confirmed'] = dict(token=token, confirmed=True, candidateKeys=list(data['candidateKeys']))
+    batch['confirmed_tokens'].append(token)
+    db.session.flush()
+    db.session.expire(session, ['history'])
+
+
+def confirm_links(session, data, username, *, batch_proposal=None, base_digest=None):
     from excel_import import PREVIEW_STORE,PREVIEW_TTL_SECONDS
     from models import db,ImportSessionEvent
     from .change_plan import state,digest
-    proposal=PREVIEW_STORE.get(data.get('token'))
-    if not proposal or proposal.get('kind')!=FORMAT or (datetime.utcnow()-proposal['createdAt']).total_seconds()>PREVIEW_TTL_SECONDS or proposal['sessionId']!=session.id or proposal['eventId']!=session.event_id or proposal['nation']!=session.nation or proposal['versionId']!=session.current_version_id or proposal['stateDigest']!=digest(state(session.event_id,session.nation)):
+    proposal=batch_proposal or PREVIEW_STORE.get(data.get('token'))
+    if not proposal or proposal.get('batchScope') or proposal.get('kind')!=FORMAT or (datetime.utcnow()-proposal['createdAt']).total_seconds()>PREVIEW_TTL_SECONDS or proposal['sessionId']!=session.id or proposal['eventId']!=session.event_id or proposal['nation']!=session.nation or proposal['versionId']!=session.current_version_id or proposal['stateDigest']!=(base_digest or digest(state(session.event_id,session.nation))):
         raise ImportValidationError('OFFICIAL_LINK_STALE','Zuordnungsvorschlag veraltet oder gehört zu einem anderen Event; Dateien erneut prüfen.')
     keys=data.get('candidateKeys')
     if not isinstance(keys,list) or not keys or any(not isinstance(k,str) for k in keys) or len(set(keys))!=len(keys):

@@ -216,14 +216,14 @@ def is_empty_fis_room_list(df):
             and normalize_string(df.columns[0]) == 'no data available')
 
 
-def detect_fis_file_type(path, display_name=None):
+def detect_fis_file_type(path, display_name=None, *, frame=None):
     filename = normalize_string(path.split('\\')[-1].split('/')[-1])
     if 'roomlistdetailed' in filename or 'roomlist' in filename:
         return 'roomlist'
     if 'entrieslist' in filename and 'room' not in filename:
         return 'entries'
 
-    df = load_first_sheet(path, display_name=display_name)
+    df = frame if frame is not None else load_first_sheet(path, display_name=display_name)
     if is_empty_fis_room_list(df):
         return 'roomlist'
     columns = set(df.columns)
@@ -234,13 +234,15 @@ def detect_fis_file_type(path, display_name=None):
     return 'unknown'
 
 
-def inspect_fis_upload(files, event):
+def inspect_fis_upload(files, event, *, frames=None):
     """Classify an upload without creating sources or changing review decisions."""
     mapping = active_competition_mapping(event)
     result = []
     for index, (path, filename) in enumerate(files):
         frame = load_first_sheet(path, display_name=filename)
-        kind = detect_fis_file_type(path, display_name=filename)
+        if frames is not None:
+            frames[path] = frame
+        kind = detect_fis_file_type(path, display_name=filename, frame=frame)
         if kind == 'unknown':
             raise ValueError(f'{filename}: Keine FIS Entry List oder Room List erkannt.')
         nations = {normalize_whitespace(value).upper() for value in frame.get('Nationcode', [])
@@ -1854,10 +1856,10 @@ def cleanup_preview_store():
         PREVIEW_STORE.pop(token, None)
 
 
-def create_fis_import_preview(entries_path, roomlist_path, event=None, *, read_context=None, snapshot_scope=None):
+def create_fis_import_preview(entries_path, roomlist_path, event=None, *, read_context=None, snapshot_scope=None, frames=None):
     cleanup_preview_store()
-    entries_df = load_first_sheet(entries_path)
-    room_df = load_first_sheet(roomlist_path)
+    entries_df = frames[entries_path] if frames is not None else load_first_sheet(entries_path)
+    room_df = frames[roomlist_path] if frames is not None else load_first_sheet(roomlist_path)
     event, _ = revalidate_confirmation_event(import_event_id(event.id if event else None), [], validate_codes=False)
     read_context = read_context or ImportReadContext(event.id)
     rules_for_event(event.id)
