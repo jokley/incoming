@@ -275,7 +275,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             or existing.single_room_quota_exempt_reason
         ))
 
-    def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False):
+    def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False, reopening=False):
         key = person['matchKey']
         rooms = [r for r in source.get('rooms', []) if key in (r.get('person1Key'), r.get('person2Key'))]
         paired = [r for r in rooms if r.get('person2Key') or r.get('sharedWithRawName')]
@@ -325,6 +325,15 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     or any(r not in paired and member_key in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
                 return False
             existing = _find_existing_athlete(member, context.athlete_maps)
+            # A fresh pair of files has no imported version IDs. A source-only
+            # partner still has their own stay, never an operative pairing.
+            if (reopening and existing and not existing.shared_with_name
+                    and (existing.arrival_date, existing.departure_date) == periods[member_key]
+                    and (existing.accommodation_requirement == 'UNRESOLVED' or (
+                        existing.accommodation_requirement == 'REQUIRED'
+                        and normalize_string(existing.room_type) == 'double shared'))
+                    and can_defer_imported_requirement(existing, reopen=True)):
+                continue
             if existing and staggered:
                 member_start, member_end = periods[member_key]
                 if identical and protected_accommodation(existing, member_start, member_end):
@@ -471,23 +480,23 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                                          and not existing.room_booking_memberships)
                         imported_requirement = (left if prior_version.id in imported and version.id not in imported
                                                 else right if version.id in imported and prior_version.id not in imported else None)
+                        same_stay = same_person and existing.arrival_date == agreed_start and existing.departure_date == agreed_end
+                        reopening = same_stay and existing.accommodation_requirement == 'UNRESOLVED'
                         importing_remaining = bool(
-                            same_person and not identical and imported_requirement
-                            and (
-                                existing.accommodation_requirement == existing.accommodation_requirement_import_value == imported_requirement
-                                or (existing.accommodation_requirement == 'UNRESOLVED'
-                                    and existing.accommodation_requirement_import_value is None)
-                            )
-                            and can_defer_imported_requirement(existing)
-                            and existing.arrival_date == agreed_start and existing.departure_date == agreed_end
+                            same_stay and (reopening or (
+                                not identical and imported_requirement
+                                and existing.accommodation_requirement == existing.accommodation_requirement_import_value == imported_requirement
+                            ))
+                            and can_defer_imported_requirement(existing, reopen=reopening)
                         )
                         protected = same_person and protected_accommodation(existing, agreed_start, agreed_end)
-                        if protected:
+                        if protected or (reopening and not importing_remaining):
                             retained_decision = existing
                         else:
                             safe_conflict = all(
                                 p['matchKey'] not in facts.get('accommodationRequirementOverrides', {})
-                                and compatible_partner(p, facts, agreed_start, agreed_end, identical=identical, importing_remaining=importing_remaining)
+                                and compatible_partner(p, facts, agreed_start, agreed_end, identical=identical,
+                                                       importing_remaining=importing_remaining, reopening=reopening)
                                 for p, facts in ((target, prior_source), (incoming, source))
                             )
                             can_defer = safe_conflict and ((existing is None and other is None) or importing_remaining)
@@ -503,10 +512,11 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 if can_defer or (retained_decision is not None and retained_decision.accommodation_requirement == 'UNRESOLVED'):
                     warning = issue(target, incoming, conflicts, left, right)
                     warning['code'] = 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'
-                    warning['message'] = 'Person kann importiert werden. Unterkunftsbedarf bleibt offen; Disposition erst nach Entscheidung im Athletendetail.'
+                    warning['message'] = ('Unterkunftsbedarf hier entscheiden oder nach dem Import im Athletendetail klären.'
+                                          if can_defer else 'Unterkunftsbedarf bleibt offen. Bestehende Unterkunft im Athletendetail prüfen.')
                     unresolved_warnings.append(warning)
                     if deferred_imported_id is not None:
-                        target['deferredImportedPersonId'] = deferred_imported_id
+                        target.update(deferredImportedPersonId=deferred_imported_id, existingAthleteId=deferred_imported_id)
                     required_source = target if left == 'REQUIRED' else incoming
                     required_type = (required_source.get('entryAccommodationSource') or required_source).get('roomType')
                     target.update(

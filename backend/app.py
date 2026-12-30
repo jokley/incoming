@@ -3083,6 +3083,9 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                            and preview.get('submissionSources') and any(
                                (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('sharedAccommodationIssues', [])))
+        deferred_source_decision = (target.get('unresolvedSourceAccommodation')
+                                    and (existing is None or target.get('deferredImportedPersonId') == existing.id)
+                                    and (target.get('fisCode') or target.get('competitorId')))
         if requested == 'UNRESOLVED':
             from accommodation_requirements import DEFERABLE_REQUIREMENT_ERRORS
             from imports.shared_accommodation import requires_stay_clarification
@@ -3095,7 +3098,7 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             unresolved_partner = any(w.get('code') == 'ROOM_PARTNER_NOT_FOUND'
                                      and (w.get('details') or {}).get('row') in room_rows
                                      for w in preview.get('warnings', []))
-            if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
+            if ((existing is not None and not deferred_source_decision) or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
                     or not (shared_deferral or unresolved_partner or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
@@ -3114,8 +3117,6 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         elif releases:
             override['releaseBookingIds'] = releases
         from imports.shared_accommodation import is_shared_requirement_conflict
-        deferred_source_decision = (existing is None and target.get('unresolvedSourceAccommodation')
-                                    and (target.get('fisCode') or target.get('competitorId')))
         if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
                 for issue in preview.get('sharedAccommodationIssues', []))):
