@@ -2562,8 +2562,10 @@ def confirm_fis_import(preview_token, approved_extra_single_room_decisions=None,
     if change_plan:
         from imports.change_plan import apply_removals
         apply_removals(change_plan, phase='bookings')
+        released_people = {row['athlete_id'] for row in change_plan['operations']['removeOccupants']}
         for athlete in read_context.athletes:
-            db.session.expire(athlete, ['room_booking_memberships'])
+            if athlete.id in released_people:
+                db.session.expire(athlete, ['room_booking_memberships'])
     with db.session.no_autoflush:
         for person in preview['people']:
             athlete = _find_existing_athlete(person, athlete_maps)
