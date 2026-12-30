@@ -1,6 +1,5 @@
 import type { ImportSession } from '../data/importSessions.ts';
 import { closedImportStatuses } from '../data/importSessions.ts';
-import type { FisImportPreview } from '../types.ts';
 
 export type FisUploadFile = {
   index: number; filename: string; nation: string;
@@ -37,31 +36,23 @@ export function nationReviewSelection(session: import('../data/importSessions.ts
     ? {sourceVersionIds: sources.map(source => source.versionId)} : undefined;
 }
 
-export type FisUploadResult = FisImportPreview & {session?: ImportSession; alreadyImported?: boolean;
-  knownFiles?: boolean; reusedKnownFiles?: boolean; knownFilesRequiresReview?: boolean; message?: string};
-
-/** Store both source pairs before exposing any person review; reuse the canonical merge. */
-export async function previewFisSelection(pairs: File[][],
-  upload: (files: File[]) => Promise<FisUploadResult>,
-  recheck: (id: string, selection: {sourceVersionIds: string[]}) => Promise<ImportSession>,
-): Promise<FisUploadResult> {
-  let result: FisUploadResult | undefined;
-  let known = true, requiresReview = false;
-  for (const pair of pairs) {
-    const next = await upload(pair);
-    if (!next.session || (result?.session && next.session.id !== result.session.id))
-      throw new Error('Die Dateien konnten keiner gemeinsamen Nationsmeldung zugeordnet werden.');
-    result = next;
-    known &&= Boolean(next.reusedKnownFiles);
-    requiresReview ||= Boolean(next.knownFilesRequiresReview);
-  }
-  if (!result?.session) throw new Error('Keine vollständige FIS-Teilmeldung ausgewählt.');
-  const selection = nationReviewSelection(result.session, requiresReview);
-  const session = selection ? await recheck(result.session.id, selection) : result.session;
-  return {...result, ...session.preview, session, knownFiles: known, reusedKnownFiles: true,
-    knownFilesRequiresReview: false, alreadyImported: known && !selection && result.alreadyImported,
-    message: known ? 'Dateien unverändert. Der gemeinsame Prüfstand wurde geladen.' : undefined};
+export function previewFisSelection(files: File[], createSession: boolean, scope: 'AUTO'|'FULL_NATION') {
+  if (files.length > 2 && !(files.length === 4 && createSession && scope === 'AUTO'))
+    throw new Error('Bitte eine vollständige Teilmeldung oder beide Dateipaare zur gemeinsamen Nationsprüfung auswählen.');
+  const form = new FormData();
+  files.forEach(file => form.append('files', file));
+  return form;
 }
+
+export function scheduleImportValidation<T>(validate: () => Promise<T>, apply: (result:T) => void,
+  fail: (error: Error) => void, delay = 650) {
+  let active = true;
+  const timer = setTimeout(() => {
+    void validate().then(result => { if (active) apply(result); }, error => { if (active) fail(error); });
+  }, delay);
+  return () => { active = false; clearTimeout(timer); };
+}
+
 /** Open dialogs display the latest canonical preview, including after crown mutations. */
 export function currentPreviewDetail<T extends { title: string; rows?: unknown[][] }>(
   detail: T | null, rows: { people: NonNullable<T['rows']>; rooms: NonNullable<T['rows']>; quota: NonNullable<T['rows']>; athleteQuota?:NonNullable<T['rows']> },

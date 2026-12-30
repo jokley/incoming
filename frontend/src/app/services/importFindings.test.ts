@@ -71,3 +71,13 @@ test('guided navigation advances to the next open person after saving', () => {
   assert.equal(nextImportCorrectionPerson(fixed, undefined, 'a'), 'b');
   assert.equal(nextImportCorrectionPerson(preview(), undefined, 'a'), undefined);
 });
+
+test('guided navigation skips info and wraps to unresolved accommodation clarifications', () => {
+  const p = preview({people: [person('a'), person('b', 3), person('c', 4)]});
+  const clarification = {code: 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', kind: 'clarification', message: 'Unterkunft bleibt offen.'};
+  const info = {code: 'INFO_OFFICIALS_OVER_BASIS', kind: 'info', message: 'Informativ', personKeys: ['b']};
+  const open = control([{...clarification, personKeys: ['a']}, info, {...clarification, personKeys: ['c']}]);
+  assert.equal(nextImportCorrectionPerson(p, open, 'a'), 'c');
+  assert.equal(nextImportCorrectionPerson(p, open, 'c'), 'a');
+  assert.equal(nextImportCorrectionPerson(p, control([info]), 'a'), undefined);
+});

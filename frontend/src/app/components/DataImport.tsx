@@ -261,7 +261,7 @@ export function DataImport() {
     }
   };
   const cancel = () => { setUploadedFiles(null); setFiles([]); setPreview(selected?.preview ?? null); setError(null); setSuccess(null); const input = document.getElementById('fis-files-input') as HTMLInputElement | null; if (input) input.value = ''; };
-  const runPreview = async () => { if (files.length < 2 || !eventId || navigationBusy) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { fisUploadPairs(files, fileAssignments); const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO'); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setUploadedFiles({sessionId:uploaded.id,files,assignments:fileAssignments}); setFiles([]); updateQueue(uploaded);
+  const runPreview = async (confirmation?: {token:string;candidateKeys:string[];confirmed:true}) => { if (files.length < 2 || !eventId || navigationBusy) return; setLoading(true); setError(null); setSuccess(null); setPreview(null); try { fisUploadPairs(files, fileAssignments); const result = await api.previewFisImport(files, true, undefined, eventId, fullReplacement?'FULL_NATION':'AUTO',confirmation); setPreview(result); if(result.knownFiles)setSuccess(result.message ?? 'Bekannte Dateien erneut geprüft.'); if (result.session) { const uploaded = {...result.session, preview: result.session.preview ?? result}; loadedSessionId.current = uploaded.id; setSelected(uploaded); setUploadedFiles({sessionId:uploaded.id,files,assignments:fileAssignments}); setFiles([]); updateQueue(uploaded);
       if(result.reusedKnownFiles){
         setPreview(uploaded.preview ? {...uploaded.preview,planStale:uploaded.preview.planStale||result.knownFilesRequiresReview} : null);
         return;
@@ -397,7 +397,7 @@ export function DataImport() {
       setError(null);
       const person = preview.people.find(item => item.matchKey === key);
       const remaining = importFindings(updated.preview, updated.importControl)
-        .filter(issue => issue.kind === 'error' && issue.personKeys.includes(key));
+        .filter(issue => issue.kind !== 'info' && issue.personKeys.includes(key));
       const next = advance && !remaining.length ? nextImportCorrectionPerson(updated.preview, updated.importControl, key) : undefined;
       const versionChanged = selected.currentVersionId !== updated.currentVersionId;
       if (versionChanged) personDialogAfterReview.current = {sessionId: updated.id, versionId: updated.currentVersionId ?? null, personKey: next ?? key};
@@ -633,7 +633,7 @@ export function DataImport() {
         <ImportQueue sessions={sessions} selectedId={selected?.id ?? null} onSelect={chooseSession} onClose={importAllowed?session=>{setCloseError(null);setClosingSession(session);}:undefined} busy={navigationBusy||editorOpen} />
         <ContentCard surface="raised" className="min-w-0 shrink-0 overflow-hidden xl:min-h-0 xl:flex-1">
           <div ref={workspaceScroll} id="nation-workspace" tabIndex={-1} className="xl:h-full xl:overflow-y-auto">
-            {!selected ? <NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel} /> : <>
+            {!selected ? <NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={() => runPreview()} onCancel={cancel} /> : <>
             <div className="sticky top-0 z-10 border-b border-[var(--ops-divider)] bg-[var(--ops-surface-raised)] px-4 pt-3">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <h2 className="text-lg font-extrabold">{selected.nation} <span className="ml-1 text-xs font-medium text-[var(--ops-text-muted)]">Prüfstand {selected.version} · {importScopeLabel(preview) || 'Nationsentwurf'}</span></h2>
@@ -658,7 +658,7 @@ export function DataImport() {
               </p> : null}
               {closedImportStatuses.has(selected.status) && <InfoPanel tone="info" title="Importsession geschlossen">Historische Entscheidungen bleiben erhalten. Für eine neue Prüfung Dateien erneut hochladen.</InfoPanel>}
               <section aria-label="Import" hidden={workspace!=='Import'} className="space-y-3">
-              {closedImportStatuses.has(selected.status)?<NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={runPreview} onCancel={cancel}/>:<>
+              {closedImportStatuses.has(selected.status)?<NewSessionWorkspace assignments={fileAssignments} canWrite={importAllowed} files={files} preview={preview} loading={loading} error={error} success={success} onFiles={handleFiles} onPreview={() => runPreview()} onCancel={cancel}/>:<>
               {Boolean(selected.submissions?.length)&&<section aria-label="Erfasste Meldungen" className="text-sm">
                 <div className="flex flex-wrap gap-x-5 gap-y-1">{selected.submissions?.map(part=><span key={part.versionId}>{sportAreaLabel(part.family)} · {part.people} Personen · {IMPORT_SESSION_STATUS[part.status]}</span>)}</div>
                 {selected.submissionTotal?.conflict&&<p className="mt-1 text-[var(--ops-warning)]">{selected.submissionTotal.conflict}</p>}
@@ -674,14 +674,16 @@ export function DataImport() {
                   {row.family} · Zeile {row.row}{row.previousRow != null ? ` / ${row.previousRow}` : ''} · {row.reason}
                 </p>)}
               </details>}
-              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace assignments={fileAssignments} busy={navigationBusy} files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2">{uploadedFiles?.sessionId===selected.id?<UploadWorkspace assignments={uploadedFiles.assignments} busy={navigationBusy||!importAllowed} files={uploadedFiles.files} preview={preview} onFiles={handleFiles} onCancel={cancel}/>:<UploadCard files={files} onChange={handleFiles}/>}</div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={runPreview} onRecheck={() => recheck()} onOpenTask={setActiveTask} onImport={() => void openTakeover()} onOpenQuestions={()=>showQuestion()}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
+              <Workflow session={selected} actionStep={primaryActionStep(selected, files, preview)} upload={files.length ? <UploadWorkspace assignments={fileAssignments} busy={navigationBusy} files={files} preview={preview} onFiles={handleFiles} onCancel={cancel}/> : <details className="text-sm"><summary className="cursor-pointer font-semibold">FIS-Dateien hinzufügen</summary><div className="mt-2">{uploadedFiles?.sessionId===selected.id?<UploadWorkspace assignments={uploadedFiles.assignments} busy={navigationBusy||!importAllowed} files={uploadedFiles.files} preview={preview} onFiles={handleFiles} onCancel={cancel}/>:<UploadCard files={files} onChange={handleFiles}/>}</div></details>} action={<SessionPrimaryAction canWrite={importAllowed} session={selected} preview={preview} files={files} loading={loading} confirming={confirming} onPreview={() => runPreview()} onRecheck={() => recheck()} onOpenTask={setActiveTask} onImport={() => void openTakeover()} onOpenQuestions={()=>showQuestion()}/>} secondaryAction={!['IMPORTED','ARCHIVED','REPLACED','CANCELLED'].includes(selected.status)&&<details className="w-full text-sm"><summary className="cursor-pointer">Weitere Aktionen</summary><div className="mt-2 flex flex-wrap gap-2">
                 <OpsButton onClick={abortSession} disabled={!importAllowed||confirming||loading} className="border-transparent bg-transparent px-2 text-[var(--ops-text-muted)] shadow-none hover:border-[var(--ops-border)] hover:bg-[var(--ops-surface)]"><XCircle className="mr-2 inline h-4 w-4"/>Aktuelle Prüfung abbrechen</OpsButton>
               </div></details>} />
               {preview?.cancelledPeople?.length? <details className="rounded-xl border border-[var(--ops-border)] p-3 text-sm"><summary>{preview.cancelledPeople.length} stornierte Meldung(en) · im betroffenen Sportbereich inaktiv</summary><p className="mt-2 text-xs">Bestehende Personen und Competition-Zuordnungen werden ausschließlich über den geprüften Änderungsplan entfernt. Andere Sportbereiche bleiben geschützt.</p><ul className="mt-2 space-y-1">{preview.cancelledPeople.map((p,index)=><li key={index}>{p.firstname} {p.lastname} · {p.sourceFamily?sportAreaLabel(p.sourceFamily):'Nationsmeldung'} · Present = CANCELLED · Entry-Zeile {p.rowNumber}</li>)}</ul></details>:null}
               <details key={preview?.changePlan?.digest ?? 'no-plan'} open={Boolean(preview?.planStale)}
                 className="border-t border-[var(--ops-divider)] pt-2">
                 <summary className="cursor-pointer text-sm font-semibold">Änderungsplan ansehen</summary>
-              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} busy={confirming || loading}/>
+              <ImportChangePlan plan={preview?.changePlan} stale={preview?.planStale} busy={navigationBusy || editorOpen}
+                onRecheck={canEditPreview && !files.length && !preview?.planStale && !preview?.quotaRulesChanged
+                  ? () => void recheck() : undefined}/>
               </details>
 
               {workspace==='Import' && previewPanel}
@@ -781,6 +783,11 @@ export function DataImport() {
         setSelected(saved);setPreview(saved.preview??null);updateQueue(saved);
       }}/>}
     {officialProposal&&permissions.canManageImports&&<OfficialLinkDialog key={officialProposal.token} jointUpload={files.length>2} proposal={officialProposal} onClose={()=>setOfficialProposal(null)} onConfirm={async keys=>{
+      if (files.length === 4) {
+        setOfficialProposal(null);
+        await runPreview({token:officialProposal.token,candidateKeys:keys,confirmed:true});
+        return;
+      }
       await api.documentImportClarification(officialProposal.sessionId,{officialLinkAction:'CONFIRM',token:officialProposal.token,candidateKeys:keys,confirmed:true});
       const sessionId=officialProposal.sessionId;setOfficialProposal(null);
       if(files.length>=2)await runPreview();else await selectSession({id: sessionId});
@@ -886,7 +893,7 @@ export function SessionPrimaryAction({canWrite=true,session,preview,files,loadin
   const disabled = !canWrite || loading || confirming;
   if (files.length) return <OpsButton onClick={onPreview} disabled={disabled || files.length < 2}>Dateien prüfen</OpsButton>;
   const needsJointReview = (session.submissions?.length ?? 0) > 1
-    && nationReviewSelection({...session, preview:preview ?? undefined});
+    && nationReviewSelection({...session, preview:preview ?? undefined}, preview?.errors.some(issue => issue.code === 'IMPORT_SHARED_ACCOMMODATION_CONFLICT'));
   if (session.status === 'IMPORTED' && preview?.changePlan?.people.withheld?.some(item => item.groupKey))
     return <OpsButton onClick={onRecheck} disabled={disabled}>Zurückgestellte Personen prüfen</OpsButton>;
   if (session.status === 'IMPORTED' && !hasOpenSubmissions(session) && !pending && !preview?.planStale && !preview?.quotaRulesChanged) return null;

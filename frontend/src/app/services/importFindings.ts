@@ -108,7 +108,7 @@ export function sourceComparison(finding:ImportFinding,preview:FisImportPreview,
 /** Navigation follows the refreshed server findings in preview order. */
 export function nextImportCorrectionPerson(preview: FisImportPreview, control: ImportControl | undefined, current: string) {
   const open = new Set(importFindings(preview, control)
-    .filter(finding => finding.kind === 'error')
+    .filter(finding => finding.kind !== 'info')
     .flatMap(finding => finding.personKeys));
   const index = preview.people.findIndex(person => person.matchKey === current);
   return [...preview.people.slice(index + 1), ...preview.people.slice(0, index)]

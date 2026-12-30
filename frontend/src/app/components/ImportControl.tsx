@@ -1,3 +1,4 @@
+import {scheduleImportValidation} from '../services/importPreview';
 import type { OperativeStaySegment, SharedOfficialDecision } from '../types';
 import {FisAccommodationRequests, fisAccommodationRequirement} from './FisAccommodationRequests';
 import {AccommodationRequirementField, FisDeviationBadge} from './AccommodationRequirementField';
@@ -173,24 +174,21 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
       || !item.value?.arrivalDate || !item.value.departureDate || item.value.arrivalDate >= item.value.departureDate));
   const locallyValid = canWrite && !busy && pending !== null && !invalidDates && !invalidOfficialStay
     && (!pending.staySections || !invalidSections);
-  const validationKey = JSON.stringify([session?.currentVersionId, preview.changePlan?.digest, person.matchKey, pending]);
+  const validationKey = JSON.stringify([session?.id, session?.currentVersionId, preview.changePlan?.digest, person.matchKey, pending, reason.trim()]);
   const [validation, setValidation] = useState<{key: string; canSave: boolean; fieldErrors: {field: string; message: string}[]} | null>(null);
   const validator = useRef(onValidate);
   validator.current = onValidate;
   useEffect(() => {
-    if (!locallyValid || !pending) return;
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void validator.current(pending, reason.trim()).then(result => {
-        if (active) setValidation({key: validationKey, ...result});
-      }).catch(failure => {
-        if (active) setValidation({key: validationKey, canSave: false, fieldErrors: failure.fieldErrors ?? [
+    if (!locallyValid || !pending || validation?.key === validationKey) return;
+    return scheduleImportValidation(
+      () => validator.current(pending, reason.trim()),
+      result => setValidation({key: validationKey, ...result}),
+      (failure: Error & {field?: string; fieldErrors?: {field:string;message:string}[]}) =>
+        setValidation({key: validationKey, canSave: false, fieldErrors: failure.fieldErrors ?? [
           {field: failure.field ?? '', message: failure.message || 'Die Prüfung ist fehlgeschlagen.'},
-        ]});
-      });
-    }, 650);
-    return () => {active = false; window.clearTimeout(timer);};
-  }, [validationKey, locallyValid]);
+        ]}),
+    );
+  }, [validationKey, locallyValid, validation?.key]);
   const checked = validation?.key === validationKey ? validation : null;
   const canSave = locallyValid && checked?.canSave === true;
   const fieldError = (field: CorrectionField) => checked?.fieldErrors.filter(issue => issue.field === field
@@ -252,7 +250,9 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
   const allowOperative = !sections && canWrite && !busy && (!deferredByReview || correction.requirement === 'REQUIRED');
   const roomRelevant = requirement.accommodationRequirement === 'REQUIRED';
   const fieldIssues = (field: CorrectionField) => findings.filter(issue => issue.kind !== 'info'
-    && !(checked?.canSave && issue.kind === 'error')
+    && !(checked?.canSave && (issue.kind === 'error'
+      || issue.code === 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'
+        && correction.requirement !== undefined && requirement.accommodationRequirement !== 'UNRESOLVED'))
     && issue.personKeys.includes(person.matchKey) && (Array.isArray(issue.details?.fields)
       ? issue.details.fields.includes(field) || issue.details.fields.includes(field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`))
         || (field === 'arrivalDate' || field === 'departureDate') && issue.details.fields.includes('stay')
@@ -504,7 +504,6 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           ? '[&_.MuiOutlinedInput-notchedOutline]:!border-[var(--ops-warning)] [&_.MuiInputLabel-root]:!text-[var(--ops-warning)]' : ''}`}>
           <AccommodationRequirementField person={requirement} hiddenProvenance allowNoDispo
             error={false} disabled={!canWrite || !canDecideRequirement || busy}
-            unresolvedOnlyNoDispo={person.accommodationRequirement === 'UNRESOLVED' && !person.unresolvedSourceAccommodation}
             onChange={value => choose({field: 'requirement', value: value === (person.accommodationRequirement ?? 'REQUIRED') ? undefined : value})}/>
         </div>
         {fieldError('accommodationRequirement') ? <p className="text-xs text-[var(--ops-warning)]">{fieldError('accommodationRequirement')}</p>
@@ -514,6 +513,11 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
             ? 'Unterkunftsbedarf ist noch offen. Die bestehende Buchung bleibt erhalten; bitte den Bedarf prüfen.'
             : 'Bestehende Hotelbuchung trotz fehlendem Unterkunftsbedarf. Die Buchung bleibt erhalten; bitte den Bedarf prüfen.'}</p> : null}
         {sourcesFor('accommodationRequirement')}
+        {requirement.accommodationRequirement === 'UNRESOLVED' && <p className="text-xs text-[var(--ops-text-muted)]">
+          {!canWrite ? 'Diese Vorschau ist schreibgeschützt.'
+            : !canDecideRequirement ? 'Der Bedarf kann hier nicht sicher geändert werden. Bitte Unterkunft und Zuweisungen im Athletendetail prüfen.'
+            : 'Eine FIS-Quelle oder den Bedarf auswählen und mit „Speichern & weiter“ bestätigen. Bei offenem Bedarf bleibt die Zimmerzuweisung gesperrt.'}
+        </p>}
         {person.accommodationRequirementSource === 'MANUAL' && correction.requirement === undefined && <p className="text-xs text-[var(--ops-text-muted)]">Manuelle operative Entscheidung bleibt erhalten.</p>}
         <div className="flex flex-wrap gap-2">
           {person.accommodationRequirementSource === 'MANUAL' && <OpsButton disabled={!canWrite || busy || person.accommodationRequirement === 'UNRESOLVED'}
@@ -521,7 +525,7 @@ export function ImportPersonDialog({person, preview, session, findings, onClose,
           {bookedNeedConflict && <OpsButton disabled={!canWrite || busy} onClick={() => choose({field: 'requirement', value: 'REQUIRED'})}>Unterkunft und Buchung beibehalten</OpsButton>}
           {person.accommodationRequirementSource !== 'MANUAL' && needIssue && !stayBlocked && person.accommodationRequirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite || busy}
             onClick={() => choose({field: 'requirement', value: person.accommodationRequirement || 'REQUIRED'})}>Angezeigten Bedarf bestätigen</OpsButton>}
-          {person.unresolvedSourceAccommodation && correction.requirement === undefined && <OpsButton disabled={!canWrite || busy}
+          {person.unresolvedSourceAccommodation && correction.requirement !== 'UNRESOLVED' && <OpsButton disabled={!canWrite || busy}
             onClick={() => choose({field: 'requirement', value: 'UNRESOLVED'})}>Unterkunft offenlassen</OpsButton>}
           {stagedOpen && <OpsButton disabled={!canWrite || busy} onClick={() => choose({field: 'requirement', value: null})}>Offene Übernahme zurücknehmen</OpsButton>}
           {canDefer && !person.unresolvedSourceAccommodation && <OpsButton disabled={!canWrite || busy}

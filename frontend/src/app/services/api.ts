@@ -1,5 +1,5 @@
 import type { ExcelDemand } from './planningCalculations';
-import { fisUploadPairs, previewFisSelection, type FisUploadFile } from './importPreview';
+import { previewFisSelection, type FisUploadFile } from './importPreview';
 import { DatabaseGeneration } from './databaseGeneration';
 import { EventRequestScope } from '../events/eventRequestScope';
 import type { EventCapabilities } from '../events/activeEventStore';
@@ -1006,21 +1006,13 @@ class ApiService {
     return this.request('/import/fis/preview', {method: 'POST', body});
   }
 
-  async previewFisImport(files: File[], createSession = false, sessionId?: string, eventId?: string, snapshotScope:'AUTO'|'FULL_NATION'='AUTO'): Promise<FisImportPreview & { session?: ImportSession; alreadyImported?: boolean; knownFiles?:boolean; reusedKnownFiles?:boolean; knownFilesRequiresReview?:boolean; message?: string }> {
+  async previewFisImport(files: File[], createSession = false, sessionId?: string, eventId?: string, snapshotScope:'AUTO'|'FULL_NATION'='AUTO', officialConfirmation?: {token:string;candidateKeys:string[];confirmed:true}): Promise<FisImportPreview & { session?: ImportSession; alreadyImported?: boolean; knownFiles?:boolean; reusedKnownFiles?:boolean; knownFilesRequiresReview?:boolean; message?: string }> {
     const selected = this.eventScope.eventId;
     if (!selected || (eventId && eventId !== selected)) throw new Error('Importsession und aktiver Eventkontext müssen übereinstimmen.');
-    if (files.length > 2) {
-      if (!createSession || snapshotScope !== 'AUTO') throw new Error('Gemeinsamer Upload benötigt die gemeinsame Nationsprüfung.');
-      const inspected = await this.inspectFisFiles(files);
-      const pairs = fisUploadPairs(files, inspected.files);
-      return previewFisSelection(pairs,
-        pair => this.previewFisImport(pair, true, sessionId, eventId, 'AUTO'),
-        (id, selection) => this.recheckImportSession(id, selection));
-    }
-    const formData = new FormData();
+    const formData = previewFisSelection(files, createSession, snapshotScope);
+    if (officialConfirmation) formData.append('officialConfirmation', JSON.stringify(officialConfirmation));
     formData.append('snapshotScope',snapshotScope);
     if (createSession && snapshotScope === 'AUTO') formData.append('reuseKnownFiles','true');
-    files.forEach((file) => formData.append('files', file));
     if (createSession) formData.append('createSession', 'true');
     if (sessionId) formData.append('sessionId', sessionId);
     formData.append('eventId', selected);

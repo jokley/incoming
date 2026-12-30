@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { currentPreviewDetail, canApproveSingleRoomSelection, canonicalSessionState } from './importPreview.ts';
 import type { ImportSession } from '../data/importSessions.ts';
-import { fisUploadPairs, previewFisSelection, type FisUploadFile, type FisUploadResult } from './importPreview.ts';
+import { fisUploadPairs, previewFisSelection, type FisUploadFile, scheduleImportValidation } from './importPreview.ts';
 
 const assignments: FisUploadFile[] = [
   {index:0,filename:'sb-room.xlsx',nation:'NZL',family:'Snowboard',fileType:'roomlist',metadataFromFilename:true},
@@ -28,31 +28,32 @@ test('single family remains supported; missing pairs, duplicates and mixed natio
   assert.throws(()=>fisUploadPairs(uploads,[assignments[0],assignments[0],assignments[2],assignments[3]]),/einmal/);
 });
 
-test('both source uploads finish before the single common review is returned', async () => {
-  const calls:string[]=[];
-  const session = {id:'1',status:'DRAFT',submissions:[{family:'Freestyle',versionId:'10'},{family:'Snowboard',versionId:'11'}],preview:{replacementScope:{kind:'SPORT_FAMILY',family:'Snowboard'}}} as ImportSession;
-  const result = await previewFisSelection(fisUploadPairs(uploads,assignments), async files => {
-    calls.push(files[0].name);return {session} as FisUploadResult;
-  },async (id,selection)=>{
-    calls.push('review');assert.equal(id,'1');assert.deepEqual(selection.sourceVersionIds,['10','11']);
-    return {...session,preview:{...session.preview,submissionSources:{Freestyle:10,Snowboard:11}}} as ImportSession;
-  });
-  assert.deepEqual(calls,['fs-entry.xlsx','sb-entry.xlsx','review']);
-  assert.deepEqual(result.session?.preview?.submissionSources,{Freestyle:10,Snowboard:11});
+test('one atomic upload contains both pairs and rejects partial or full-replacement batches', () => {
+  const form = previewFisSelection(uploads, true, 'AUTO');
+  assert.deepEqual(form.getAll('files'), uploads);
+  assert.throws(() => previewFisSelection(uploads.slice(0,3), true, 'AUTO'));
+  assert.throws(() => previewFisSelection(uploads, false, 'AUTO'));
+  assert.throws(() => previewFisSelection(uploads, true, 'FULL_NATION'));
 });
 
-test('identical upload preserves the current common review and approvals without a new revision', async () => {
-  const session = {id:'1',status:'APPROVED',currentVersionId:'12',approvals:[{id:'approval'}],submissions:[{family:'Freestyle',versionId:'10'},{family:'Snowboard',versionId:'11'}],preview:{submissionSources:{Freestyle:10,Snowboard:11}}} as unknown as ImportSession;
-  const result=await previewFisSelection(fisUploadPairs(uploads,assignments),async()=>({session,reusedKnownFiles:true} as FisUploadResult),async()=>{throw Error('must not recheck');});
-  assert.equal(result.session,session);assert.equal(result.knownFiles,true);
-});
-
-test('failed second source never exposes a partial person review', async () => {
-  let count=0;
-  await assert.rejects(previewFisSelection(fisUploadPairs(uploads,assignments),async()=>{
-    if (++count===2) throw Error('upload failed');
-    return {session:{id:'1'}} as FisUploadResult;
-  },async()=>{throw Error('must not recheck partial upload');}),/upload failed/);
+test('superseded validation ignores late success and failure and cancels pending requests', async () => {
+  const seen:string[]=[];
+  const apply = (value:string) => seen.push(value);
+  const fail = (error:Error) => seen.push(error.message);
+  scheduleImportValidation(async () => {seen.push('sent');return 'early';}, apply, fail, 0)();
+  for (const reject of [false,true]) {
+    let finish!: () => void;
+    const pending = new Promise<string>((resolve, fail) => {
+      finish = () => reject ? fail(Error('obsolete')) : resolve('obsolete');
+    });
+    const cancel = scheduleImportValidation(() => pending, apply, fail, 0);
+    await new Promise(resolve => setTimeout(resolve, 5));
+    cancel();
+    finish();
+  }
+  scheduleImportValidation(async () => 'current', apply, fail, 0);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(seen,['current']);
 });
 
 test('open person and quota dialogs reflect crown set/remove without reopening', () => {
