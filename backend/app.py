@@ -2290,6 +2290,25 @@ def preview_fis_import():
 
     temp_files = []
     try:
+        inspect_only = request.form.get('inspectOnly') == 'true'
+        if inspect_only or len(uploaded_files) == 4:
+            if not 1 <= len(uploaded_files) <= 4:
+                raise ValueError('Bitte höchstens vier FIS-Dateien auswählen.')
+            from excel_import import inspect_fis_upload
+            sources = []
+            for _, file_storage in uploaded_files:
+                path = _save_uploaded_excel(file_storage)
+                temp_files.append(path)
+                sources.append((path, file_storage.filename))
+            frames = {}
+            assigned = inspect_fis_upload(sources, event_context, frames=frames)
+            if inspect_only:
+                return jsonify(files=assigned)
+            if request.form.get('snapshotScope') != 'AUTO' or request.form.get('createSession') != 'true':
+                raise ValueError('Gemeinsamer Upload benötigt die gemeinsame Nationsprüfung.')
+            return _preview_fis_batch(event_context, sources, assigned, frames)
+        if len(uploaded_files) != 2:
+            raise ValueError('Eine Teilmeldung benötigt genau eine Entry List und eine Room List.')
         detected = {'entries': None, 'roomlist': None}
         detected_names = {'entries': None, 'roomlist': None}
         seen_names = set()
@@ -2334,251 +2353,7 @@ def preview_fis_import():
                 'error': 'Could not identify both required files. Please upload one ENTRIES-LIST and one ENTRIES-ROOM-LIST-DETAILED file.'
             }), 400
 
-        entries_path = detected['entries']
-        room_path = detected['roomlist']
-        source_hash = hashlib.sha256(
-            Path(entries_path).read_bytes() + b'\0' + Path(room_path).read_bytes()
-            + b'\0event:' + str(event_context.id).encode('ascii')
-        ).hexdigest()
-        from imports.read_context import ImportReadContext
-        read_context=ImportReadContext(event_context.id)
-        from imports.official_links import proposals, issue_proposal
-        from imports.normalization import normalize_whitespace,canonical_fis_code
-        from excel_import import load_first_sheet
-        frame=load_first_sheet(entries_path)
-        def preflight_fis(value):
-            try:return canonical_fis_code(value) or None
-            except ValueError:return '__INVALID_FIS__'
-        raw_people=[dict(firstname=normalize_whitespace(r.get('Firstname')),lastname=normalize_whitespace(r.get('Lastname')),
-            nationCode=normalize_whitespace(r.get('Nationcode')).upper(),function=normalize_whitespace(r.get('Function')),
-            fisCode=preflight_fis(r.get('Fiscode')),competitorId=normalize_whitespace(r.get('Competitorid/Staff ID')),
-            rowNumber=int(i)+2) for i,r in frame.iterrows() if normalize_whitespace(r.get('Present')).upper()!='CANCELLED']
-        raw_nations={p['nationCode'] for p in raw_people if p['nationCode']}
-        if len(raw_nations)==1:
-            from imports.event_context import active_competition_mapping
-            from competitions import competition_athlete_family
-            mapping=active_competition_mapping(event_context)
-            families={competition_athlete_family(mapping[c]) for c in frame.columns if c in mapping}
-            prior=ImportSession.query.filter_by(event_id=event_context.id,nation=next(iter(raw_nations))).first()
-            candidates=proposals(raw_people,next(iter(families)) if len(families)==1 else None,prior,read_context)
-            if candidates:issue_proposal(prior,candidates,source_hash=source_hash)
-        result = create_fis_import_preview(entries_path, room_path, event_context,read_context=read_context,snapshot_scope=request.form.get('snapshotScope'))
-        session_id = request.form.get('sessionId')
-        if request.form.get('createSession') == 'true' or session_id:
-            nations = sorted({person.get('nationCode') for person in result['people'] + result.get('cancelledPeople', []) if person.get('nationCode')})
-            if not nations and session_id:
-                owner=db.session.get(ImportSession,normalize_event_id(session_id))
-                validate_session_event(owner,event_id=event_context.id)
-                nations=[owner.nation]
-            if len(nations) != 1:
-                return jsonify({'error': 'Eine Import Session muss genau eine Nation enthalten.', 'nations': nations}), 400
-            nation = nations[0]
-            user = current_user()
-            session = ImportSession.query.get(int(session_id)) if session_id else None
-            if session:
-                validate_session_event(session, event_id=event_context.id)
-            if session and session.nation != nation:
-                return jsonify({'error': 'Eine Version kann nur zur Session derselben Nation hinzugefügt werden.'}), 409
-            if not session:
-                # There is exactly one durable workflow per nation, including completed workflows.
-                session = ImportSession.query.filter_by(event_id=event_context.id, nation=nation).first()
-            if (session and session.status not in {'ARCHIVED', 'CANCELLED', 'REPLACED'}
-                    and request.form.get('reuseKnownFiles') == 'true'
-                    and request.form.get('snapshotScope') == 'AUTO'):
-                from imports.workflow import submission_heads, imported_submission_ids
-                from imports.change_plan import digest, state
-                scope = result.get('replacementScope') or {}
-                heads = submission_heads(session)
-                known = heads.get(scope.get('family')) if scope.get('kind') == 'SPORT_FAMILY' else None
-                # A known workbook may need a fresh source revision when an old
-                # parser discarded a row from a provably active/cancelled pair.
-                reuse_known = known is not None and known.source_hash == source_hash
-                if reuse_known:
-                    recovered_pairs = {frozenset((row['rowNumber'], row['supersededByActiveRow']))
-                        for row in result.get('cancelledPeople', []) if row.get('supersededByActiveRow') is not None}
-                    if recovered_pairs:
-                        reuse_known = not any(
-                            error.get('code') == 'ENTRY_DUPLICATE_PERSON'
-                            and frozenset((error['details'].get('row'), error['details'].get('previousRow'))) in recovered_pairs
-                            for error in json.loads(known.preview_json).get('errors', []) if error.get('details')
-                        )
-                if reuse_known:
-                    def duplicate_rows_with_evidence(preview):
-                        return {error['details']['row'] for error in preview.get('errors', [])
-                                if error['code'] == 'ENTRY_DUPLICATE_PERSON'
-                                and error.get('details', {}).get('identityEvidence')}
-                    duplicate_rows = duplicate_rows_with_evidence(result)
-                    if duplicate_rows:
-                        reuse_known = duplicate_rows <= duplicate_rows_with_evidence(json.loads(known.preview_json))
-                if reuse_known:
-                    imported = imported_submission_ids(session)
-                    payload = _current_session_payload(session, include_preview=True, read_context=read_context,
-                                                       share_detail_context=True)
-                    current = load_version_preview(session.current_version)
-                    stored_context = (current.get('_workflow') or {}).get('importedStateFingerprint')
-                    rules_changed = any(current.get(key) != result.get(key) for key in ('quotaRulesRevision', 'quotaRulesDigest'))
-                    context_changed = rules_changed or (
-                        digest(state(session.event_id, session.nation)) != stored_context if stored_context else
-                        session.status != 'IMPORTED' and bool((payload.get('preview') or {}).get('planStale')))
-                    withheld = bool(current.get('withheldPeople'))
-                    complete = (session.status == 'IMPORTED' and not withheld
-                                and all(version.id in imported for version in heads.values()))
-                    # Earlier takeovers could retain an explicit cancellation
-                    # and still record a successful import of these exact files.
-                    if complete and not context_changed and current.get('cancelledPeople'):
-                        previous_plan = (current.get('_workflow') or {}).get('plan') or {}
-                        retained = {person.get('personId') for person in previous_plan.get('people', {}).get('withheld', [])}
-                        if retained:
-                            from imports.change_plan import build_plan
-                            plan = build_plan(payload['preview'], read_context, version=session.current_version,
-                                              preserve_protected_removals=True)
-                            context_changed = any(person['personId'] in retained and person.get('removalReason')
-                                                  for person in plan['people']['remove'])
-                    if context_changed:
-                        message = 'Dateien unverändert. Der Prüfkontext hat sich geändert. Gemeinsame Prüfung erforderlich.'
-                    elif withheld and session.status == 'IMPORTED':
-                        message = 'Dateien unverändert. Zurückgestellte Personen bleiben im Importplan sichtbar.'
-                    elif complete:
-                        message = 'Dateien unverändert und bereits importiert.'
-                        if not stored_context:
-                            message += ' Für diese frühere Importversion ist kein vollständiger Kontextvergleich verfügbar.'
-                    else:
-                        message = 'Dateien unverändert. Die vorhandene Prüfung kann fortgesetzt werden.'
-                    PREVIEW_STORE.pop(result['previewToken'], None)
-                    return jsonify({**(payload.get('preview') or {}), 'session': payload, 'knownFiles': True,
-                                    'reusedKnownFiles': True, 'alreadyImported': complete and not context_changed,
-                                    'knownFilesRequiresReview': context_changed, 'message': message})
-            if session and session.status == 'ARCHIVED' and not any(h.event_type == 'ARCHIVED' for h in session.history):
-                # Older archive calls had no history marker. Preserve their source boundary on first reuse.
-                boundary = max(session.versions, key=lambda v: v.version, default=None)
-                db.session.add(ImportSessionEvent(session_id=session.id, version_id=boundary.id if boundary else None,
-                    event_type='ARCHIVED', title='Früheren Sessionabschluss übernommen',
-                    description='Historische Quellen bleiben geschlossen; neue Dateien beginnen eine neue Prüfung.', username=user.username))
-                db.session.flush()
-                db.session.expire(session, ['history'])
-            if session and session.current_version and session.status != 'ARCHIVED':
-                previous_preview = json.loads(session.current_version.preview_json or '{}')
-                keys = {p.get('matchKey') for p in result['people']}
-                commands = {key: value for key, value in previous_preview.get('singleRoomQuotaExemptOverrides', {}).items()
-                            if key in keys and value in {None, 'WORLD_CHAMPION'}}
-                if commands:
-                    result['singleRoomQuotaExemptOverrides'] = commands
-                    result['carriedSingleRoomQuotaExemptKeys'] = list(commands)
-                    result['singleRoomQuotaExemptOverrideRevisions'] = {key: value for key, value in previous_preview.get('singleRoomQuotaExemptOverrideRevisions', {}).items() if key in commands}
-                    recalculate_fis_import_preview(result)
-                    raw = PREVIEW_STORE.get(result['previewToken'])
-                    if raw is not None:
-                        raw['singleRoomQuotaExemptOverrides'] = dict(commands)
-                        raw['carriedSingleRoomQuotaExemptKeys'] = list(commands)
-                        raw['singleRoomQuotaExemptOverrideRevisions'] = dict(result['singleRoomQuotaExemptOverrideRevisions'])
-                        recalculate_fis_import_preview(raw)
-            quota_issues = [
-                issue for issue in result['warnings']
-                if issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
-                and (issue.get('code') != 'QUOTA_SINGLE_ROOMS_EXCEEDED'
-                     or (issue.get('details') or {}).get('openExcessCount',
-                                                        (issue.get('details') or {}).get('excessCount', 0)) > 0)
-            ]
-            preserved_issues = [
-                issue for issue in result['warnings']
-                if issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
-                and (issue.get('details') or {}).get('preservedApprovedPeople')
-            ]
-            status = 'DRAFT' if result['errors'] else ('WAITING_FOR_NATION' if quota_issues else 'PROFESSIONALLY_REVIEWED')
-            if session and any(version.source_hash==source_hash for version in session.versions):
-                result['knownFiles']=True
-                result['message']='Bekannte Dateien wurden erneut gegen den aktuellen Stand geprüft.'
-            is_new = session is None
-            if is_new:
-                session = ImportSession(event_id=event_context.id, nation=nation, discipline=result.get('detectedDiscipline'),
-                    status='DRAFT')
-                db.session.add(session)
-                db.session.flush()
-            next_version = session.next_version_number()
-            session.discipline = result.get('detectedDiscipline')
-            # A new version has already completed its technical preview here.
-            # Its workflow state must therefore be derived from the current
-            # result, not from the mere fact that the session existed before.
-            # In particular, an unchanged valid list has no open decision and
-            # can proceed directly to professional approval.
-            session.status = status
-            session.archived_at = None
-            session.approved_at = session.approved_by = None
-            version = ImportSessionVersion(session_id=session.id, version=next_version,
-                preview_token=result['previewToken'], preview_json=encoded(result),
-                entries_filename=detected_names['entries'], room_filename=detected_names['roomlist'],
-                source_hash=source_hash,
-                uploaded_by=user.username)
-            db.session.add(version)
-            db.session.flush()
-            session.current_version = version
-            for person in result['people']:
-                if person.get('singleRoomExemptionSource') == 'AUTO_REFERENCE' and person.get('worldChampionReferences'):
-                    audit_status(person.get('matchKey'), 'AUTO_REFERENCE', 'WORLD_CHAMPION', user.username,
-                        person['worldChampionReferences'], result.get('eventId'), person.get('fisCode'),
-                        person.get('existingAthleteId'), session.id)
-                    db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id,
-                        event_type='WORLD_CHAMPION_AUTO_REFERENCE', title='Weltmeisterstatus automatisch angewendet',
-                        description=json.dumps({'fisCode': person.get('fisCode'), 'references': person['worldChampionReferences']}, ensure_ascii=False), username=user.username))
-            for issue in preserved_issues:
-                details = issue.get('details') or {}
-                people = details.get('preservedApprovedPeople') or []
-                db.session.add(ImportApproval(
-                    session_id=session.id, version_id=version.id, nation=nation,
-                    approval_type='PRESERVED_APPROVED_EXTRA',
-                    description='Bestehende Genehmigung übernommen',
-                    quota_details_json=json.dumps(details, ensure_ascii=False),
-                    approved_person_keys_json=json.dumps([item['personKey'] for item in people]),
-                    decision='APPROVED', username=user.username))
-            db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id,
-                event_type='VERSION_RECEIVED', title=f'Version {next_version} erhalten',
-                description='Neue Meldeliste gespeichert; technische Prüfung abgeschlossen.' if not result['errors'] else 'Neue Meldeliste gespeichert; technische Fehler gefunden.',
-                username=user.username))
-            for issue in quota_issues:
-                details = dict(issue.get('details') or {})
-                combination = ' • '.join(filter(None, [details.get('nationCode'), details.get('discipline'), details.get('gender')]))
-                is_single_room = issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
-                if is_single_room and 'openExcessCount' in details:
-                    preserved_keys = {
-                        item.get('personKey')
-                        for item in details.get('preservedApprovedPeople', [])
-                    }
-                    details['excessCount'] = details['openExcessCount']
-                    details['singleRoomCandidates'] = [
-                        item for item in details.get('singleRoomCandidates', [])
-                        if item.get('personKey') not in preserved_keys
-                    ]
-                current = details.get('importedSingleRooms') if is_single_room else details.get('importedOfficials')
-                allowed = details.get('singleRoomsAllowed') if is_single_room else details.get('officialQuota')
-                quota_title = f"{'Single Rooms' if is_single_room else 'Officials'} überschritten ({current} / {allowed})"
-                db.session.add(ImportApproval(session_id=session.id, version_id=version.id, nation=nation,
-                    approval_type=issue.get('code', 'QUOTA'), description=quota_title,
-                    quota_details_json=json.dumps(details, ensure_ascii=False), decision='PENDING', username=user.username))
-                db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id, event_type='QUOTA_VIOLATION',
-                    title=quota_title,
-                    description=combination, username=user.username))
-            if not quota_issues and not result['errors'] and not any(row.get('decisionStatus')=='PENDING' for row in result.get('athleteQuotaChecks',[])):
-                db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id, event_type='QUOTA_PASSED',
-                    title='Quote erfüllt', description='Alle Kombinationen aus Nation, Disziplin und Gender sind erfüllt.',
-                    username=user.username))
-            reviewed=refresh_plan(session,result,read_context=read_context,recalculate=False)
-            if any(e.get('code')=='IMPORT_SHARED_ACCOMMODATION_CONFLICT' for e in reviewed.get('errors',[])):
-                result.update(errors=reviewed['errors'],isValid=False)
-                session.status='DRAFT'
-            present_plan(result,reviewed['changePlan'])
-            result['planStale']=False
-            from import_control import build_import_control
-            control = build_import_control(reviewed,read_context)
-            from import_control import record_clarification_corrections
-            record_clarification_corrections(session, reviewed, control, user.username, new_list=True)
-            db.session.commit()
-            response_context = (ImportReadContext(session.event_id)
-                                if (reviewed.get('replacementScope') or {}).get('kind') == 'SPORT_FAMILY' else None)
-            result['session'] = session.to_dict(include_preview=True, read_context=response_context)
-            result['session']['importControl'] = control
-            from import_control import nation_clarifications
-            result['session']['nationClarifications'] = nation_clarifications(session, reviewed, control, read_context=response_context)
-        return jsonify(result), 200
+        return _preview_fis_pair(event_context, detected, detected_names)
     except ImportValidationError as exc:
         db.session.rollback()
         return jsonify(exc.to_dict()), 422
@@ -2594,6 +2369,319 @@ def preview_fis_import():
         for path in temp_files:
             if path and os.path.exists(path):
                 os.unlink(path)
+
+
+def _preview_fis_pair(event_context, detected, detected_names, *, frames=None, batch=None):
+    entries_path = detected['entries']
+    room_path = detected['roomlist']
+    source_hash = hashlib.sha256(
+        Path(entries_path).read_bytes() + b'\0' + Path(room_path).read_bytes()
+        + b'\0event:' + str(event_context.id).encode('ascii')
+    ).hexdigest()
+    from imports.read_context import ImportReadContext
+    read_context=ImportReadContext(event_context.id)
+    from imports.official_links import proposals, issue_proposal
+    from imports.normalization import normalize_whitespace,canonical_fis_code
+    from excel_import import load_first_sheet
+    frame=frames[entries_path] if frames is not None else load_first_sheet(entries_path)
+    def preflight_fis(value):
+        try:return canonical_fis_code(value) or None
+        except ValueError:return '__INVALID_FIS__'
+    raw_people=[dict(firstname=normalize_whitespace(r.get('Firstname')),lastname=normalize_whitespace(r.get('Lastname')),
+        nationCode=normalize_whitespace(r.get('Nationcode')).upper(),function=normalize_whitespace(r.get('Function')),
+        fisCode=preflight_fis(r.get('Fiscode')),competitorId=normalize_whitespace(r.get('Competitorid/Staff ID')),
+        rowNumber=int(i)+2) for i,r in frame.iterrows() if normalize_whitespace(r.get('Present')).upper()!='CANCELLED']
+    raw_nations={p['nationCode'] for p in raw_people if p['nationCode']}
+    if len(raw_nations)==1:
+        from imports.event_context import active_competition_mapping
+        from competitions import competition_athlete_family
+        mapping=active_competition_mapping(event_context)
+        families={competition_athlete_family(mapping[c]) for c in frame.columns if c in mapping}
+        prior=ImportSession.query.filter_by(event_id=event_context.id,nation=next(iter(raw_nations))).first()
+        candidates=proposals(raw_people,next(iter(families)) if len(families)==1 else None,prior,read_context)
+        if candidates:
+            if batch is None:
+                issue_proposal(prior,candidates,source_hash=source_hash)
+            from imports.official_links import confirm_batch_links
+            confirm_batch_links(prior, candidates, source_hash, batch, current_user().username)
+            read_context = ImportReadContext(event_context.id)
+    result = create_fis_import_preview(entries_path, room_path, event_context,read_context=read_context,snapshot_scope=request.form.get('snapshotScope'), **({'frames': frames} if frames is not None else {}))
+    if batch is not None:
+        batch['tokens'].append(result['previewToken'])
+    session_id = request.form.get('sessionId')
+    if request.form.get('createSession') == 'true' or session_id:
+        nations = sorted({person.get('nationCode') for person in result['people'] + result.get('cancelledPeople', []) if person.get('nationCode')})
+        if not nations and session_id:
+            owner=db.session.get(ImportSession,normalize_event_id(session_id))
+            validate_session_event(owner,event_id=event_context.id)
+            nations=[owner.nation]
+        if len(nations) != 1:
+            return jsonify({'error': 'Eine Import Session muss genau eine Nation enthalten.', 'nations': nations}), 400
+        nation = nations[0]
+        user = current_user()
+        session = ImportSession.query.get(int(session_id)) if session_id else None
+        if session:
+            validate_session_event(session, event_id=event_context.id)
+        if session and session.nation != nation:
+            return jsonify({'error': 'Eine Version kann nur zur Session derselben Nation hinzugefügt werden.'}), 409
+        if not session:
+            # There is exactly one durable workflow per nation, including completed workflows.
+            session = ImportSession.query.filter_by(event_id=event_context.id, nation=nation).first()
+        if (session and session.status not in {'ARCHIVED', 'CANCELLED', 'REPLACED'}
+                and request.form.get('reuseKnownFiles') == 'true'
+                and request.form.get('snapshotScope') == 'AUTO'):
+            from imports.workflow import submission_heads, imported_submission_ids
+            from imports.change_plan import digest, state
+            scope = result.get('replacementScope') or {}
+            heads = submission_heads(session)
+            known = heads.get(scope.get('family')) if scope.get('kind') == 'SPORT_FAMILY' else None
+            # A known workbook may need a fresh source revision when an old
+            # parser discarded a row from a provably active/cancelled pair.
+            reuse_known = known is not None and known.source_hash == source_hash
+            if reuse_known:
+                recovered_pairs = {frozenset((row['rowNumber'], row['supersededByActiveRow']))
+                    for row in result.get('cancelledPeople', []) if row.get('supersededByActiveRow') is not None}
+                if recovered_pairs:
+                    reuse_known = not any(
+                        error.get('code') == 'ENTRY_DUPLICATE_PERSON'
+                        and frozenset((error['details'].get('row'), error['details'].get('previousRow'))) in recovered_pairs
+                        for error in json.loads(known.preview_json).get('errors', []) if error.get('details')
+                    )
+            if reuse_known:
+                def duplicate_rows_with_evidence(preview):
+                    return {error['details']['row'] for error in preview.get('errors', [])
+                            if error['code'] == 'ENTRY_DUPLICATE_PERSON'
+                            and error.get('details', {}).get('identityEvidence')}
+                duplicate_rows = duplicate_rows_with_evidence(result)
+                if duplicate_rows:
+                    reuse_known = duplicate_rows <= duplicate_rows_with_evidence(json.loads(known.preview_json))
+            if reuse_known:
+                imported = imported_submission_ids(session)
+                payload = _current_session_payload(session, include_preview=True, read_context=read_context,
+                                                   share_detail_context=True)
+                current = load_version_preview(session.current_version)
+                stored_context = (current.get('_workflow') or {}).get('importedStateFingerprint')
+                rules_changed = any(current.get(key) != result.get(key) for key in ('quotaRulesRevision', 'quotaRulesDigest'))
+                context_changed = rules_changed or (
+                    digest(state(session.event_id, session.nation)) != stored_context if stored_context else
+                    session.status != 'IMPORTED' and bool((payload.get('preview') or {}).get('planStale')))
+                withheld = bool(current.get('withheldPeople'))
+                complete = (session.status == 'IMPORTED' and not withheld
+                            and all(version.id in imported for version in heads.values()))
+                # Earlier takeovers could retain an explicit cancellation
+                # and still record a successful import of these exact files.
+                if complete and not context_changed and current.get('cancelledPeople'):
+                    previous_plan = (current.get('_workflow') or {}).get('plan') or {}
+                    retained = {person.get('personId') for person in previous_plan.get('people', {}).get('withheld', [])}
+                    if retained:
+                        from imports.change_plan import build_plan
+                        plan = build_plan(payload['preview'], read_context, version=session.current_version,
+                                          preserve_protected_removals=True)
+                        context_changed = any(person['personId'] in retained and person.get('removalReason')
+                                              for person in plan['people']['remove'])
+                if context_changed:
+                    message = 'Dateien unverändert. Der Prüfkontext hat sich geändert. Gemeinsame Prüfung erforderlich.'
+                elif withheld and session.status == 'IMPORTED':
+                    message = 'Dateien unverändert. Zurückgestellte Personen bleiben im Importplan sichtbar.'
+                elif complete:
+                    message = 'Dateien unverändert und bereits importiert.'
+                    if not stored_context:
+                        message += ' Für diese frühere Importversion ist kein vollständiger Kontextvergleich verfügbar.'
+                else:
+                    message = 'Dateien unverändert. Die vorhandene Prüfung kann fortgesetzt werden.'
+                PREVIEW_STORE.pop(result['previewToken'], None)
+                return jsonify({**(payload.get('preview') or {}), 'session': payload, 'knownFiles': True,
+                                'reusedKnownFiles': True, 'alreadyImported': complete and not context_changed,
+                                'knownFilesRequiresReview': context_changed, 'message': message})
+        if session and session.status == 'ARCHIVED' and not any(h.event_type == 'ARCHIVED' for h in session.history):
+            # Older archive calls had no history marker. Preserve their source boundary on first reuse.
+            boundary = max(session.versions, key=lambda v: v.version, default=None)
+            db.session.add(ImportSessionEvent(session_id=session.id, version_id=boundary.id if boundary else None,
+                event_type='ARCHIVED', title='Früheren Sessionabschluss übernommen',
+                description='Historische Quellen bleiben geschlossen; neue Dateien beginnen eine neue Prüfung.', username=user.username))
+            db.session.flush()
+            db.session.expire(session, ['history'])
+        if session and session.current_version and session.status != 'ARCHIVED':
+            previous_preview = json.loads(session.current_version.preview_json or '{}')
+            keys = {p.get('matchKey') for p in result['people']}
+            commands = {key: value for key, value in previous_preview.get('singleRoomQuotaExemptOverrides', {}).items()
+                        if key in keys and value in {None, 'WORLD_CHAMPION'}}
+            if commands:
+                result['singleRoomQuotaExemptOverrides'] = commands
+                result['carriedSingleRoomQuotaExemptKeys'] = list(commands)
+                result['singleRoomQuotaExemptOverrideRevisions'] = {key: value for key, value in previous_preview.get('singleRoomQuotaExemptOverrideRevisions', {}).items() if key in commands}
+                recalculate_fis_import_preview(result)
+                raw = PREVIEW_STORE.get(result['previewToken'])
+                if raw is not None:
+                    raw['singleRoomQuotaExemptOverrides'] = dict(commands)
+                    raw['carriedSingleRoomQuotaExemptKeys'] = list(commands)
+                    raw['singleRoomQuotaExemptOverrideRevisions'] = dict(result['singleRoomQuotaExemptOverrideRevisions'])
+                    recalculate_fis_import_preview(raw)
+        quota_issues = [
+            issue for issue in result['warnings']
+            if issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
+            and (issue.get('code') != 'QUOTA_SINGLE_ROOMS_EXCEEDED'
+                 or (issue.get('details') or {}).get('openExcessCount',
+                                                    (issue.get('details') or {}).get('excessCount', 0)) > 0)
+        ]
+        preserved_issues = [
+            issue for issue in result['warnings']
+            if issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
+            and (issue.get('details') or {}).get('preservedApprovedPeople')
+        ]
+        status = 'DRAFT' if result['errors'] else ('WAITING_FOR_NATION' if quota_issues else 'PROFESSIONALLY_REVIEWED')
+        if session and any(version.source_hash==source_hash for version in session.versions):
+            result['knownFiles']=True
+            result['message']='Bekannte Dateien wurden erneut gegen den aktuellen Stand geprüft.'
+        is_new = session is None
+        if is_new:
+            session = ImportSession(event_id=event_context.id, nation=nation, discipline=result.get('detectedDiscipline'),
+                status='DRAFT')
+            db.session.add(session)
+            db.session.flush()
+        next_version = session.next_version_number()
+        session.discipline = result.get('detectedDiscipline')
+        # A new version has already completed its technical preview here.
+        # Its workflow state must therefore be derived from the current
+        # result, not from the mere fact that the session existed before.
+        # In particular, an unchanged valid list has no open decision and
+        # can proceed directly to professional approval.
+        session.status = status
+        session.archived_at = None
+        session.approved_at = session.approved_by = None
+        version = ImportSessionVersion(session_id=session.id, version=next_version,
+            preview_token=result['previewToken'], preview_json=encoded(result),
+            entries_filename=detected_names['entries'], room_filename=detected_names['roomlist'],
+            source_hash=source_hash,
+            uploaded_by=user.username)
+        db.session.add(version)
+        db.session.flush()
+        session.current_version = version
+        for person in result['people']:
+            if person.get('singleRoomExemptionSource') == 'AUTO_REFERENCE' and person.get('worldChampionReferences'):
+                audit_status(person.get('matchKey'), 'AUTO_REFERENCE', 'WORLD_CHAMPION', user.username,
+                    person['worldChampionReferences'], result.get('eventId'), person.get('fisCode'),
+                    person.get('existingAthleteId'), session.id)
+                db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id,
+                    event_type='WORLD_CHAMPION_AUTO_REFERENCE', title='Weltmeisterstatus automatisch angewendet',
+                    description=json.dumps({'fisCode': person.get('fisCode'), 'references': person['worldChampionReferences']}, ensure_ascii=False), username=user.username))
+        for issue in preserved_issues:
+            details = issue.get('details') or {}
+            people = details.get('preservedApprovedPeople') or []
+            db.session.add(ImportApproval(
+                session_id=session.id, version_id=version.id, nation=nation,
+                approval_type='PRESERVED_APPROVED_EXTRA',
+                description='Bestehende Genehmigung übernommen',
+                quota_details_json=json.dumps(details, ensure_ascii=False),
+                approved_person_keys_json=json.dumps([item['personKey'] for item in people]),
+                decision='APPROVED', username=user.username))
+        db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id,
+            event_type='VERSION_RECEIVED', title=f'Version {next_version} erhalten',
+            description='Neue Meldeliste gespeichert; technische Prüfung abgeschlossen.' if not result['errors'] else 'Neue Meldeliste gespeichert; technische Fehler gefunden.',
+            username=user.username))
+        for issue in quota_issues:
+            details = dict(issue.get('details') or {})
+            combination = ' • '.join(filter(None, [details.get('nationCode'), details.get('discipline'), details.get('gender')]))
+            is_single_room = issue.get('code') == 'QUOTA_SINGLE_ROOMS_EXCEEDED'
+            if is_single_room and 'openExcessCount' in details:
+                preserved_keys = {
+                    item.get('personKey')
+                    for item in details.get('preservedApprovedPeople', [])
+                }
+                details['excessCount'] = details['openExcessCount']
+                details['singleRoomCandidates'] = [
+                    item for item in details.get('singleRoomCandidates', [])
+                    if item.get('personKey') not in preserved_keys
+                ]
+            current = details.get('importedSingleRooms') if is_single_room else details.get('importedOfficials')
+            allowed = details.get('singleRoomsAllowed') if is_single_room else details.get('officialQuota')
+            quota_title = f"{'Single Rooms' if is_single_room else 'Officials'} überschritten ({current} / {allowed})"
+            db.session.add(ImportApproval(session_id=session.id, version_id=version.id, nation=nation,
+                approval_type=issue.get('code', 'QUOTA'), description=quota_title,
+                quota_details_json=json.dumps(details, ensure_ascii=False), decision='PENDING', username=user.username))
+            db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id, event_type='QUOTA_VIOLATION',
+                title=quota_title,
+                description=combination, username=user.username))
+        if not quota_issues and not result['errors'] and not any(row.get('decisionStatus')=='PENDING' for row in result.get('athleteQuotaChecks',[])):
+            db.session.add(ImportSessionEvent(session_id=session.id, version_id=version.id, event_type='QUOTA_PASSED',
+                title='Quote erfüllt', description='Alle Kombinationen aus Nation, Disziplin und Gender sind erfüllt.',
+                username=user.username))
+        reviewed=refresh_plan(session,result,read_context=read_context,recalculate=False)
+        if any(e.get('code')=='IMPORT_SHARED_ACCOMMODATION_CONFLICT' for e in reviewed.get('errors',[])):
+            result.update(errors=reviewed['errors'],isValid=False)
+            session.status='DRAFT'
+        present_plan(result,reviewed['changePlan'])
+        result['planStale']=False
+        from import_control import build_import_control
+        control = build_import_control(reviewed,read_context)
+        from import_control import record_clarification_corrections
+        record_clarification_corrections(session, reviewed, control, user.username, new_list=True)
+        if batch is None:
+            db.session.commit()
+        else:
+            db.session.flush()
+            db.session.expire_all()
+        response_context = (ImportReadContext(session.event_id)
+                            if (reviewed.get('replacementScope') or {}).get('kind') == 'SPORT_FAMILY' else None)
+        result['session'] = session.to_dict(include_preview=True, read_context=response_context)
+        result['session']['importControl'] = control
+        from import_control import nation_clarifications
+        result['session']['nationClarifications'] = nation_clarifications(session, reviewed, control, read_context=response_context)
+    return jsonify(result), 200
+
+
+def _preview_fis_batch(event_context, sources, assigned, frames):
+    # The caller holds the accommodation lock throughout both sources and review.
+    nation = assigned[0]['nation']
+    from imports.change_plan import digest, state
+    slots = {(item['family'], item['fileType']): sources[item['index']] for item in assigned}
+    ordered = [(family, kind) for family in ('Freestyle', 'Snowboard') for kind in ('entries', 'roomlist')]
+    if set(slots) != set(ordered):
+        raise ValueError('Bitte beide vollständigen Dateipaare auswählen.')
+    batch = dict(tokens=[], confirmed_tokens=[], confirmation=json.loads(request.form.get('officialConfirmation', '{}')),
+                 base=digest(state(event_context.id, nation)),
+                 hashes=[hashlib.sha256(Path(slots[key][0]).read_bytes()).hexdigest() for key in ordered])
+    known, force = True, False
+    committed = False
+    try:
+        for family in ('Freestyle', 'Snowboard'):
+            paths, names = ({kind: slots[family, kind][index] for kind in ('entries', 'roomlist')} for index in (0, 1))
+            response = app.make_response(_preview_fis_pair(event_context, paths, names, frames=frames, batch=batch))
+            if response.status_code != 200:
+                return response
+            result = response.get_json()
+            session = result['session']
+            if session['nation'] != nation:
+                raise ValueError('Die Teilmeldungen gehören nicht zur selben Nation.')
+            known &= bool(result.get('reusedKnownFiles'))
+            force |= bool(result.get('knownFilesRequiresReview'))
+        sources = session.get('submissions') or []
+        if len(sources) != 2:
+            raise ValueError('Beide Teilmeldungen sind erforderlich.')
+        preview = session['preview']
+        selected = preview.get('submissionSources') or {}
+        current = all(str(selected.get(row['family'])) == str(row['versionId']) for row in sources)
+        recheck = force or not current or preview.get('planStale') or preview.get('quotaRulesChanged')
+        if recheck:
+            response = app.make_response(_recheck_import_session(int(session['id']),
+                {'sourceVersionIds': [row['versionId'] for row in sources]}, commit=False))
+            if response.status_code != 200:
+                return response
+            session = response.get_json()
+        response = jsonify({**session['preview'], 'session': session, 'knownFiles': known,
+            'reusedKnownFiles': True, 'knownFilesRequiresReview': False,
+            'alreadyImported': bool(known and not recheck and result.get('alreadyImported')),
+            'message': 'Dateien unverändert. Der gemeinsame Prüfstand wurde geladen.' if known else None})
+        db.session.commit()
+        committed = True
+        for token in batch['confirmed_tokens']:
+            PREVIEW_STORE.pop(token, None)
+        return response
+    finally:
+        if not committed:
+            db.session.rollback()
+        for token in batch['tokens']:
+            PREVIEW_STORE.pop(token, None)
 
 
 @app.route('/api/import/fis/confirm', methods=['POST'])
@@ -2854,19 +2942,23 @@ def check_import_correction(session, preview, data):
     return reason.strip(), verified_state
 
 
-def record_import_official_fields(session, preview, person_key, commands, reason):
+def record_import_official_fields(session, preview, person_key, commands, reason, *, persist=True, problems=None):
     from imports.official_links import record_field_review
     if (not isinstance(commands, list) or not 1 <= len(commands) <= 2
             or any(not isinstance(item, dict) or item.get('field') not in ('function', 'stay')
                    for item in commands)
             or len({item['field'] for item in commands}) != len(commands)):
         raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte Funktion oder Aufenthalt prüfen.')
+    events = []
     for item in commands:
         try:
-            record_field_review(session, preview, {**item, 'personKey': person_key}, current_user().username, reason)
+            event = record_field_review(session, preview, {**item, 'personKey': person_key}, current_user().username, reason, persist=persist)
+            if event is not None: events.append(event)
         except ImportValidationError as exc:
             exc.details = {**(exc.details or {}), 'field': item['field']}
-            raise
+            if problems is None: raise
+            problems.append(dict(field=item['field'], message=str(exc), error=exc.code))
+    return events
 
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-rates/<path:person_key>', methods=['PATCH'])
@@ -2876,17 +2968,24 @@ def stage_accommodation_rate(session_id, person_key):
 
 @app.route('/api/import/sessions/<int:session_id>/accommodation-requirements/<path:person_key>', methods=['PATCH'])
 def stage_accommodation_requirement(session_id, person_key, *, rates_only=False):
-    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence
+    from accommodation_requirements import OPERATIVE_FIELDS, operative_value, operative_source_values, operative_source_evidence, partner_identity
     from imports.identity import _find_existing_athlete
     from imports.read_context import ImportReadContext
     from imports.workflow import review_approvals
-    lock_accommodation_writes()
-    # Request validation may have loaded the draft before another writer committed.
+    data = request.get_json(silent=True) or {}
+    validate_only = data.get('validateOnly') is True
+    if not validate_only:
+        lock_accommodation_writes()
     db.session.expire_all()
-    session = ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
+    query = ImportSession.query.filter_by(id=session_id)
+    session = (query if validate_only else query.with_for_update()).first_or_404()
     if session.status in {'APPROVED', 'IMPORTED', 'REPLACED', 'ARCHIVED', 'CANCELLED'} or not session.current_version:
         return jsonify(error='The current import version is no longer editable'), 409
-    data = request.get_json(silent=True) or {}
+    problems = []
+    official_events = []
+    def invalid():
+        first = problems[0]
+        return jsonify(**first, fieldErrors=problems, canSave=False), 409
     if rates_only:
         data = {**{key: data[key] for key in ('versionId', 'planDigest', 'reason') if key in data},
                 'accommodationRateCategory': data.get('accommodationRateCategory')}
@@ -2934,30 +3033,28 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         from imports.workflow import require_submission_sources
         try:
             require_submission_sources(session, preview)
-            recalculate_fis_import_preview(preview, read_context=read_context)
         except ImportValidationError as exc:
             return jsonify(exc.to_dict()), 409
-        target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     old = {}
     previous = {}
     if operative is not None:
         if ('stay' in (target.get('sharedOfficialReview') or {}).get('fields', {})
                 and {'arrivalDate', 'departureDate'}.intersection(operative)):
-            return jsonify(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'), 409
+            problems.append(dict(message='Aufenthalt über die gemeinsame Official-Entscheidung prüfen.', field='arrivalDate'))
         if not data.get('versionId') or not data.get('planDigest'):
             return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
-        if existing and (set(operative) != {'sharedWithName'} or operative['sharedWithName'] != '') and (
-                existing.room_booking_memberships or existing.fis_room_assignments_as_person1
+        changed_fields = {key for key, value in operative.items() if existing and (
+            partner_identity(value, target['nationCode'], preview['people']) != partner_identity(existing.shared_with_name, target['nationCode'], preview['people'])
+            if key == 'sharedWithName' else operative_value(key, value) != getattr(existing, OPERATIVE_FIELDS[key]))}
+        protected_changes = changed_fields - ({'sharedWithName'} if operative.get('sharedWithName') == '' else set())
+        if existing and protected_changes and (existing.room_booking_memberships or existing.fis_room_assignments_as_person1
                 or existing.fis_room_assignments_as_person2):
-            return jsonify(message='Für diese Person bestehen Unterkunftszuweisungen.',
-                           field=next(iter(operative))), 409
+            problems.extend(dict(message='Für diese Person bestehen Unterkunftszuweisungen.', field=key) for key in sorted(protected_changes))
         if existing and existing.operative_stay_segments:
-            return jsonify(message='Operative Aufenthaltsabschnitte bitte in der Athletenverwaltung bearbeiten.',
-                           field=next(iter(operative))), 409
-        if ('roomType' in operative and existing
+            problems.append(dict(message='Operative Aufenthaltsabschnitte bitte in der Athletenverwaltung bearbeiten.', field=next(iter(operative))))
+        if ('roomType' in changed_fields and existing
                 and (existing.single_room_decision_id or existing.single_room_status == 'APPROVED_EXTRA')):
-            return jsonify(message='Für den Zimmertyp besteht bereits eine Genehmigung.',
-                           field='roomType'), 409
+            problems.append(dict(message='Für den Zimmertyp besteht bereits eine Genehmigung.', field='roomType'))
         old = {key: target.get(key) for key in operative}
         source = target.get('operativeAccommodationSource') or operative_source_values(target)
         source_rooms = [room for room in preview.get('rooms', [])
@@ -2969,13 +3066,14 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             if value is None:
                 message = {'roomType': 'Bitte einen gültigen Zimmertyp auswählen.',
                            'sharedWithName': 'Bitte einen Zimmerpartnerwunsch mit höchstens 200 Zeichen angeben.'}
-                return jsonify(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key), 400
+                problems.append(dict(message=message.get(key, 'Bitte ein gültiges Datum eingeben.'), field=key))
+                continue
             if key == 'sharedWithName' or value != operative_value(key, old[key]) or key in confirmed_fields:
                 corrections[key] = {'old': old[key], 'new': str(value), 'source': source.get(key),
                                     'sourceEvidence': source_evidence[key], 'reason': reason}
         early, late = (operative_value(key, operative.get(key, target.get(key))) for key in ('arrivalDate', 'departureDate'))
         if {'arrivalDate', 'departureDate'}.intersection(operative) and early and late and early >= late:
-            return jsonify(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'), 400
+            problems.append(dict(message='Die Abreise muss nach der Anreise liegen.', field='departureDate'))
     if has_requirement:
         old.update({key: target.get(key) for key in ('accommodationRequirement', 'accommodationRequirementSource')})
         overrides = preview.setdefault('accommodationRequirementOverrides', {})
@@ -2985,6 +3083,9 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                            and preview.get('submissionSources') and any(
                                (issue.get('details') or {}).get('personKey') == person_key
                                for issue in preview.get('sharedAccommodationIssues', [])))
+        deferred_source_decision = (target.get('unresolvedSourceAccommodation')
+                                    and (existing is None or target.get('deferredImportedPersonId') == existing.id)
+                                    and (target.get('fisCode') or target.get('competitorId')))
         if requested == 'UNRESOLVED':
             from accommodation_requirements import DEFERABLE_REQUIREMENT_ERRORS
             from imports.shared_accommodation import requires_stay_clarification
@@ -2997,7 +3098,7 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             unresolved_partner = any(w.get('code') == 'ROOM_PARTNER_NOT_FOUND'
                                      and (w.get('details') or {}).get('row') in room_rows
                                      for w in preview.get('warnings', []))
-            if (existing is not None or not (target.get('fisCode') or target.get('competitorId'))
+            if ((existing is not None and not deferred_source_decision) or not (target.get('fisCode') or target.get('competitorId'))
                     or not (data.get('versionId') and data.get('planDigest'))
                     or not (shared_deferral or unresolved_partner or target.get('unresolvedSourceAccommodation') or any(issue['code'] in DEFERABLE_REQUIREMENT_ERRORS
                                and (issue.get('details') or {}).get('personKey') == person_key
@@ -3007,19 +3108,25 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         if requested is None and previous.get('requirement') == 'NO_DISPO':
             requested = previous.get('beforeNoDispo')
         override = {'requirement': requested, 'base': requirement_projection(existing)}
+        releases = data.get('releaseBookingIds', previous.get('releaseBookingIds', []) if requested == 'NO_ROOM' else [])
+        owned = {str(item.room_booking_id) for item in existing.room_booking_memberships} if existing else set()
+        if (not isinstance(releases, list) or any(not isinstance(item, str) or item not in owned for item in releases)
+                or len(set(releases)) != len(releases) or releases and requested != 'NO_ROOM'):
+            problems.append(dict(field='accommodationRequirement', error='BOOKING_RELEASE_INVALID',
+                                 message='Bitte nur eigene Belegungen für No Room auswählen.'))
+        elif releases:
+            override['releaseBookingIds'] = releases
         from imports.shared_accommodation import is_shared_requirement_conflict
-        deferred_source_decision = (existing is None and target.get('unresolvedSourceAccommodation')
-                                    and (target.get('fisCode') or target.get('competitorId')))
         if requested in {'REQUIRED', 'NO_ROOM'} and (deferred_source_decision or any(
                 is_shared_requirement_conflict(issue) and issue['details']['personKey'] == person_key
                 for issue in preview.get('sharedAccommodationIssues', []))):
             if (requested == 'REQUIRED' and not deferred_source_decision
-                    and (operative or {}).get('sharedWithName') != ''
+                    and 'sharedWithName' not in (operative or {})
                     and (target.get('sharedWithName') or any(
                     person_key in (room.get('person1Key'), room.get('person2Key'))
                     and (room.get('person2Key') or room.get('sharedWithRawName'))
                     for room in preview.get('rooms', [])))):
-                return jsonify(message='Bitte Zimmerpartnerwunsch prüfen oder offenlassen.', field='sharedWithName'), 409
+                problems.append(dict(message='Bitte Zimmerpartnerwunsch prüfen oder offenlassen.', field='sharedWithName'))
             if not data.get('versionId') or not data.get('planDigest'):
                 return jsonify(error='STALE_PREVIEW', message='Bitte die Vorschau erneut öffnen.'), 409
             override['sharedRequirementDecision'] = True
@@ -3036,15 +3143,15 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
         overrides[person_key] = override
     effective_requirement = requested if has_requirement and requested is not None else target.get('accommodationRequirement')
     if operative and 'roomType' in operative and effective_requirement != 'REQUIRED':
-        return jsonify(message='Bitte „Unterkunft benötigt“ wählen.', field='roomType'), 409
+        problems.append(dict(message='Bitte „Unterkunft benötigt“ wählen.', field='roomType'))
     if has_rate:
         if 'versionId' in data and (
                 effective_requirement in NO_BOOKABLE_DEMAND
                 or target.get('accommodationRateSource') == 'APPROVAL'
                 or target.get('accommodationRateApprovalIds')
                 or (existing and (existing.room_booking_memberships or existing.accommodation_rate_approval_id))):
-            return jsonify(error='ACCOMMODATION_RATE_PROTECTED', field='accommodationRateCategory',
-                           message='Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.'), 409
+            problems.append(dict(error='ACCOMMODATION_RATE_PROTECTED', field='accommodationRateCategory',
+                           message='Der Tarif ist durch den Unterkunftsstatus, eine Buchung oder eine Genehmigung geschützt.'))
         old['accommodationRateCategory'] = target.get('accommodationRateCategory', 'STANDARD')
         preview.setdefault('accommodationRateOverrides', {})[person_key] = {
             'category': category, 'base': rate_projection(existing)}
@@ -3056,16 +3163,18 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
                 raise ImportValidationError('OFFICIAL_FIELD_REVIEW_INVALID', 'Bitte den gemeinsamen Entwurf erneut öffnen.')
             require_submission_sources(session, preview)
             versions = [version for version in submission_heads(session).values() if version.id in sources.values()]
-            fresh = merge_submission_previews(versions, read_context=read_context)
+            fresh = merge_submission_previews(versions, read_context=read_context, read_only=True)
             if has_sections:
                 from imports.shared_accommodation import confirm_stay_sections
                 section_review = confirm_stay_sections(session, fresh, previous_sections_draft, person_key,
                                                        read_context, current_user().username, reason,
-                                                       rows=data['staySections'])
+                                                       rows=data['staySections'], events=official_events)
             if has_official:
-                record_import_official_fields(session, fresh, person_key, data['officialFields'], reason)
+                official_events += record_import_official_fields(session, fresh, person_key, data['officialFields'], reason, persist=False, problems=problems)
+                records = [json.loads(event.description) for event in official_events if event.event_type == 'OFFICIAL_FIELD_REVIEW']
+                read_context.official_field_reviews = {(record['personKey'], record['field']): record for record in records}
                 read_context.merged_previews.clear()
-            merged = merge_submission_previews(versions, read_context=read_context)
+            merged = merge_submission_previews(versions, read_context=read_context, read_only=True)
             for field in ('accommodationRequirementOverrides', 'accommodationRateOverrides',
                           'operativeAccommodationOverrides', 'staySectionReviews',
                           'singleRoomQuotaExemptOverrides', 'singleRoomQuotaExemptOverrideRevisions'):
@@ -3075,29 +3184,38 @@ def stage_accommodation_requirement(session_id, person_key, *, rates_only=False)
             preview = merged
         except ImportValidationError as exc:
             db.session.rollback()
-            return jsonify({**exc.to_dict(), 'field': (exc.details or {}).get('field')}), 409
+            problems.append(dict(error=exc.code, message=str(exc), field=(exc.details or {}).get('field', 'stay')))
     preview['_currentApprovalIds'] = [a.id for a in review_approvals(session, preview)]
     if previous.get('requirement') == 'UNRESOLVED':
         target.update(previous.get('roomWish', {}))
     try:
         recalculate_fis_import_preview(preview, read_context=read_context)
-        if operative is not None:
-            issue = next((e for e in preview.get('errors', []) if e.get('code', '').startswith('OPERATIVE_ACCOMMODATION_')
-                          and e.get('details', {}).get('personKey') == person_key), None)
-            if issue:
-                db.session.rollback()
-                return jsonify(message=issue['message'], field=issue['details']['field']), 409
-        if (has_requirement or operative) and any(e.get('code') == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' and e.get('details', {}).get('personKey') == person_key for e in preview.get('errors', [])):
-            raise RequirementConflict(f"{target['accommodationRequirement']}_HAS_BOOKINGS", BOOKING_MESSAGE)
-    except RequirementConflict as exc:
-        db.session.rollback()
-        return jsonify(error=exc.code, reasonCode=exc.code, message=exc.message, field='accommodationRequirement'), 409
-    except ImportValidationError as exc:
-        db.session.rollback()
-        return jsonify(exc.to_dict()), 409
-    except ImportValidationError as exc:
-        db.session.rollback()
-        return jsonify(exc.to_dict()), 409
+        for issue in preview.get('errors', []):
+            details = issue.get('details') or {}
+            if details.get('personKey') != person_key:
+                continue
+            code = issue.get('code', '')
+            if code.startswith('OPERATIVE_ACCOMMODATION_') or code == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' or data.get('requireComplete'):
+                fields = details.get('fields') or [details.get('field') or ('accommodationRequirement' if 'ACCOMMODATION' in code else 'stay')]
+                for field in fields:
+                    problems.append(dict(field=field, message=issue['message'], error=(f"{requested or target['accommodationRequirement']}_HAS_BOOKINGS" if code == 'ACCOMMODATION_REQUIREMENT_BOOKINGS' else code)))
+    except (RequirementConflict, ImportValidationError) as exc:
+        problems.append(dict(error=exc.code, message=str(exc), field='accommodationRequirement'))
+    if problems:
+        return invalid()
+    if validate_only:
+        from imports.change_plan import build_plan
+        try:
+            build_plan(preview, read_context, version=session.current_version, verified_state=verified_state)
+        except ImportValidationError as exc:
+            fields = (exc.details or {}).get('fields') or ['']
+            problems.extend(dict(field=field, error=exc.code, message=str(exc)) for field in fields)
+            return invalid()
+        return jsonify(canSave=True, fieldErrors=[], versionId=str(session.current_version_id), planDigest=data.get('planDigest'))
+    db.session.add_all(official_events)
+    if official_events:
+        db.session.flush()
+        db.session.expire(session, ['history'])
     target = next(p for p in preview['people'] if p['matchKey'] == person_key)
     source_rows = target.get('sourceRows') or [{'versionId': preview.get('reviewSourceVersionId') or session.current_version_id,
                                                'row': target.get('sourceRowNumber', target.get('rowNumber'))}]
@@ -3783,12 +3901,16 @@ def cancel_import_session(session_id):
 @app.route('/api/import/sessions/<int:session_id>/recheck',methods=['POST'])
 def recheck_import_session(session_id):
     lock_accommodation_writes()
+    return _recheck_import_session(session_id, request.get_json(silent=True) or {}, commit=True)
+
+
+def _recheck_import_session(session_id, data, *, commit):
+    db.session.flush()
     db.session.expire_all()
     session=ImportSession.query.filter_by(id=session_id).with_for_update().first_or_404()
     if session.status == 'ARCHIVED':
         return jsonify(error='IMPORT_SESSION_CLOSED', message='Importsession geschlossen. Dateien erneut hochladen, um eine neue Prüfung zu beginnen.'), 409
     if not session.current_version:return jsonify(error='IMPORT_REVIEW_REQUIRED'),409
-    data=request.get_json(silent=True) or {}
     if 'expectedVersionId' in data and str(data['expectedVersionId']) != str(session.current_version_id):
         return jsonify(error='STALE_PREVIEW', message='Die Importversion wurde geändert. Bitte Prüfstand neu laden.'), 409
     if ('officialFieldReview' in data or 'staySectionsPersonKey' in data) and (not data.get('sourceVersionIds') or data.get('sourceVersionId') is not None):
@@ -3888,7 +4010,8 @@ def recheck_import_session(session_id):
     db.session.expire(session, ['history'])
     response = jsonify(_current_session_payload(session, include_preview=True, read_context=read_context,
                                                share_detail_context=True, freshly_planned=True))
-    db.session.commit()
+    if commit:
+        db.session.commit()
     return response
 
 

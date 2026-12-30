@@ -1055,8 +1055,13 @@ def test_fra_style_binary_conflicts_import_and_keep_decision_on_identical_reimpo
 
 
 @pytest.mark.parametrize('requirement', ['REQUIRED', 'NO_ROOM'])
-def test_joint_review_resolves_safe_source_requirement_before_import(owner, requirement):
-    _, sb, _, _ = fra_style_workbooks(owner, 'Double alone', 'FRA')
+@pytest.mark.parametrize('import_first', [False, True])
+def test_joint_review_resolves_safe_source_requirement_before_import(owner, requirement, import_first):
+    if import_first:
+        _, sb, _ = paired(owner, 'FS', 'SB', left=staff('FS', 'Double alone'),
+                          right=staff('SB', 'No room'), import_first=True)
+    else:
+        _, sb, _, _ = fra_style_workbooks(owner, 'Double alone', 'FRA')
     joint = compose(sb, owner)
     assert joint.status_code == 200, joint.json
     person = joint.json['preview']['people'][0]
@@ -1132,6 +1137,30 @@ def test_fra_staggered_reciprocal_partner_stays_import_without_operational_pair(
         (ids[0],'NO_ROOM'), (ids[1],'UNRESOLVED')]
     assert {i: db.session.get(ImportSessionVersion,i).preview_json for i in source_ids} == sources
 
+
+
+def test_changed_reimport_reopens_staggered_source_pair_without_assigning_partner(owner):
+    import pandas as pd
+    _, sb, snowboard, workbooks = staggered_fra_pair(owner)
+    run({'session': compose(sb, owner).json}, owner)
+    entries, rooms = [pd.read_excel(io.BytesIO(data)).to_dict('records') for data in workbooks['FS']]
+    upload(owner, 'FS', entries[::-1], room_data=rooms)
+    draft = compose(upload(owner, 'SB', snowboard[::-1]), owner).json
+    preview = draft['preview']
+    assert not preview['errors']
+    person = preview['people'][0]
+    path = f"/api/import/sessions/{draft['id']}"
+    saved = app.test_client().patch(f"{path}/accommodation-requirements/{person['matchKey']}", json={
+        'versionId': draft['currentVersionId'], 'planDigest': preview['changePlan']['digest'],
+        'accommodationRequirement': 'NO_ROOM',
+    })
+    assert saved.status_code == 200, saved.json.get('error')
+    checked = app.test_client().post(f'{path}/recheck')
+    assert checked.status_code == 200 and not checked.json['preview']['errors']
+    run({'session': checked.json}, owner)
+    assert {p.accommodation_requirement for p in Athlete.query.all()} == {'NO_ROOM', 'UNRESOLVED'}
+    assert all(not p.shared_with_name for p in Athlete.query.all())
+    assert RoomBooking.query.count() == 0
 
 
 def test_fra_partner_deferral_keeps_same_person_stay_conflict_blocking(owner):
@@ -1610,6 +1639,11 @@ def test_person_editor_saves_official_and_accommodation_changes_together(owner):
     result = client.patch(f'{path}/accommodation-requirements/{key}', json=rejected)
     assert result.status_code == 409, result.json
     assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
+    audit_count = ImportSessionEvent.query.count()
+    checked = client.patch(f'{path}/accommodation-requirements/{key}', json={**command, 'validateOnly': True, 'requireComplete': True})
+    assert checked.status_code == 200 and checked.json['canSave'], checked.json
+    assert ImportSessionEvent.query.count() == audit_count
+    assert client.get(path).json['preview']['changePlan']['digest'] == command['planDigest']
     result = client.patch(f'{path}/accommodation-requirements/{key}', json=command)
     assert result.status_code == 200, result.json
     assert Athlete.query.count() == 0
@@ -1740,7 +1774,7 @@ def test_operative_confirmation_requires_explicit_field_values(owner, fields, op
     assert response.json['error'] == 'INVALID_OPERATIVE_CONFIRMATION'
 
 
-def test_same_value_confirmation_cannot_bypass_existing_booking_protection(owner):
+def test_same_value_confirmation_preserves_bookings_but_actual_change_is_blocked(owner):
     from test_safe_reimport import booking
     run(upload(owner, 'SB'), owner)
     person = Athlete.query.order_by(Athlete.id).first()
@@ -1751,5 +1785,120 @@ def test_same_value_confirmation_cannot_bypass_existing_booking_protection(owner
     result = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
         json={'versionId': draft['session']['currentVersionId'], 'planDigest': draft['changePlan']['digest'],
               'operativeAccommodation': {'departureDate': person.departure_date.isoformat()}, 'confirmOperativeFields': ['departureDate']})
-    assert result.status_code == 409, result.json
+    assert result.status_code == 200, result.json
+    from datetime import timedelta
+    command = {'versionId': result.json['currentVersionId'], 'planDigest': result.json['preview']['changePlan']['digest'],
+               'operativeAccommodation': {'departureDate': (person.departure_date + timedelta(days=1)).isoformat()},
+               'confirmOperativeFields': ['departureDate']}
+    for validate in (True, False):
+        denied = app.test_client().patch(f"/api/import/sessions/{draft['session']['id']}/accommodation-requirements/{key}",
+                                         json={**command, 'validateOnly': validate})
+        assert denied.status_code == 409, denied.json
+        assert any(issue['field'] == 'departureDate' for issue in denied.json['fieldErrors'])
     assert db.session.get(RoomBooking, booked.id).to_dict() == before
+
+
+@pytest.mark.parametrize('open_partner', [False, True])
+def test_complete_disposition_confirmation_resolves_source_conflicts_without_booking_changes(owner, open_partner):
+    from test_safe_reimport import booking
+    _, incoming, _ = paired(owner, import_first=True,
+        left=staff('SB', room='No room'), right=staff('FS', room='Single', arrival='05.03.2027', departure='20.03.2027'))
+    person = Athlete.query.one()
+    person.accommodation_requirement = 'REQUIRED'
+    person.accommodation_requirement_source = 'MANUAL'
+    person.room_type = 'Double shared'
+    person.shared_with_name = 'Existing Partner'
+    db.session.commit()
+    booked = booking([person])
+    def booking_state():
+        return ({c.name: getattr(booked, c.name) for c in booked.__table__.columns},
+                [{c.name: getattr(item, c.name) for c in item.__table__.columns} for item in booked.occupants])
+    before = booking_state()
+    joint = compose(incoming, owner)
+    assert joint.status_code == 200, joint.json
+    draft = joint.json
+    preview = draft['preview']
+    key = preview['people'][0]['matchKey']
+    assert preview['errors']
+    path = f"/api/import/sessions/{draft['id']}/accommodation-requirements/{key}"
+    command = dict(versionId=draft['currentVersionId'], planDigest=preview['changePlan']['digest'], requireComplete=True,
+        accommodationRequirement='REQUIRED', confirmOperativeFields=['arrivalDate', 'departureDate', 'roomType', 'sharedWithName'],
+        operativeAccommodation=dict(arrivalDate=person.arrival_date.isoformat(), departureDate=person.departure_date.isoformat(),
+                                    roomType=person.room_type, sharedWithName='' if open_partner else person.shared_with_name))
+    client = app.test_client()
+    for _ in range(2):
+        checked = client.patch(path, json={**command, 'validateOnly': True})
+        assert checked.status_code == 200 and checked.json['canSave'], checked.json
+        assert booking_state() == before
+    saved = client.patch(path, json=command)
+    assert saved.status_code == 200, saved.json
+    assert not saved.json['preview']['errors']
+    assert booking_state() == before
+    run({'session': saved.json}, owner)
+    db.session.refresh(person)
+    assert person.shared_with_name == 'Existing Partner'
+    assert booking_state() == before
+    repeated = compose(incoming, owner)
+    assert repeated.status_code == 200 and not repeated.json['preview']['errors'], repeated.json
+    run({'session': repeated.json}, owner)
+    assert booking_state() == before
+    assert Athlete.query.count() == 1
+    changed = upload(owner, 'FS', data=staff('FS', room='Single', arrival='06.03.2027', departure='20.03.2027'))
+    renewed = compose(changed, owner)
+    assert renewed.status_code == 200 and renewed.json['preview']['errors'], renewed.json
+    assert not renewed.json['preview']['people'][0].get('operativeDispositionRetained')
+
+
+@pytest.mark.parametrize('requirement,assigned', [
+    ('REQUIRED', False), ('NO_ROOM', False), ('NO_DISPO', False), ('UNRESOLVED', False), ('NO_ROOM', True),
+])
+def test_reimport_reopens_shared_athlete_requirement(owner, requirement, assigned):
+    from models import FisRoomAssignment
+    fs = rows('FS')[:2]
+    sb = rows('SB')[:2]
+    for left, right in zip(fs, sb):
+        left['Room_type'] = 'Double alone'
+        right.update(Firstname=left['Firstname'], Fiscode=left['Fiscode'], Room_type='No room')
+        right['Competitorid/Staff ID'] = left['Competitorid/Staff ID']
+    upload(owner, 'FS', fs)
+    initial = compose(upload(owner, 'SB', sb), owner).json
+    assert run({'session': initial}, owner)['summary']['peopleCreated'] == 2
+    assert all(p.accommodation_requirement == 'UNRESOLVED' for p in Athlete.query.all())
+    person_id = Athlete.query.filter_by(fis_code=fs[0]['Fiscode']).one().id
+    assignment = FisRoomAssignment(person1_id=person_id, source_row_key='fis-request', room_type='Double alone',
+                                   room_number='101' if assigned else None)
+    db.session.add(assignment)
+    db.session.commit()
+    sb.append(rows('SB')[2])
+    draft = compose(upload(owner, 'SB', sb), owner).json
+    assert 'preview' in draft, (draft.get('error'), draft.get('message'))
+    target = next(p for p in draft['preview']['people'] if p['fisCode'] == fs[0]['Fiscode'])
+    assert target['unresolvedSourceAccommodation'] is not assigned
+    key = target['matchKey']
+    path = f"/api/import/sessions/{draft['id']}/accommodation-requirements/{key}"
+    command = dict(accommodationRequirement=requirement, versionId=draft['currentVersionId'],
+                   planDigest=draft['preview']['changePlan']['digest'])
+    client = app.test_client()
+    checked = client.patch(path, json={**command, 'validateOnly': True, 'requireComplete': True})
+    if assigned:
+        assert checked.status_code == 409 and checked.json['error'] == 'ACCOMMODATION_REQUIREMENT_UNRESOLVED'
+        assert run({'session': draft}, owner)['summary']['peopleCreated'] == 1
+        assert FisRoomAssignment.query.one().room_number == '101'
+        assert db.session.get(Athlete, person_id).accommodation_requirement == 'UNRESOLVED'
+        return
+    assert checked.status_code == 200 and checked.json['canSave'], checked.json.get('error')
+    assert all(p.accommodation_requirement == 'UNRESOLVED' for p in Athlete.query.all())
+    saved = client.patch(path, json=command)
+    assert saved.status_code == 200, saved.json.get('error')
+    assert not saved.json['preview']['errors']
+    assert run({'session': saved.json}, owner)['summary']['peopleCreated'] == 1
+    assert {p.accommodation_requirement for p in Athlete.query.filter_by(function='Athlete')} == {requirement, 'UNRESOLVED'}
+    assert RoomBooking.query.count() == 0
+    if requirement == 'UNRESOLVED':
+        upload(owner, 'FS', [*fs, rows('FS')[2]])
+        repeated = compose(upload(owner, 'SB', sb[::-1]), owner).json
+        resolved = client.patch(path, json=dict(accommodationRequirement='REQUIRED',
+            versionId=repeated['currentVersionId'], planDigest=repeated['preview']['changePlan']['digest']))
+        assert resolved.status_code == 200, resolved.json.get('error')
+        run({'session': resolved.json}, owner)
+        assert db.session.get(Athlete, person_id).accommodation_requirement == 'REQUIRED'

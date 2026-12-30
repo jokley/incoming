@@ -141,12 +141,15 @@ def _stay_review(person, rooms):
     return None
 
 
-def can_defer_imported_requirement(person):
+def can_defer_imported_requirement(person, *, reopen=False):
     """A joint review may defer a source-owned decision without touching protected housing."""
     return (person.accommodation_requirement_source == 'IMPORT'
             and person.accommodation_requirement in {'REQUIRED', 'NO_ROOM', 'UNRESOLVED'}
             and not person.room_booking_memberships
-            and not person.fis_room_assignments_as_person1
+            and (not person.fis_room_assignments_as_person1 or (
+                reopen and person.accommodation_requirement == 'UNRESOLVED'
+                and all(not (row.hotel_id or row.room_number or row.nightly_snapshot or row.person2_id or row.shared_with_raw_name)
+                        for row in person.fis_room_assignments_as_person1)))
             and not person.fis_room_assignments_as_person2
             and not person.operative_stay_segments
             and not person.single_room_decision_id
@@ -173,10 +176,14 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
         existing = _find_existing_athlete(person, maps)
         current = requirement_projection(existing)
         override = (overrides or {}).get(person.get('matchKey'))
+        deferred = person.get('unresolvedSourceAccommodation')
+        can_decide = deferred and (existing is None or (
+            person.get('deferredImportedPersonId') == existing.id
+            and can_defer_imported_requirement(existing, reopen=True)))
         if override and override.get('requirement') == 'UNRESOLVED':
             replay = (override.get('sharedDeferralReplay') and existing is not None
                       and existing.accommodation_requirement == 'UNRESOLVED' and can_defer_imported_requirement(existing))
-            if (existing is not None and not replay) or override['base'] != current or not (person.get('fisCode') or person.get('competitorId')):
+            if (existing is not None and not (replay or can_decide)) or override['base'] != current or not (person.get('fisCode') or person.get('competitorId')):
                 from imports.event_context import ImportValidationError
                 raise ImportValidationError('ACCOMMODATION_DEFERRAL_UNSAFE',
                     'Offene Unterkunft kann für diese Person nicht ohne Bestandsprüfung übernommen werden.')
@@ -189,8 +196,7 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
                           importAccommodationRequirement=None, accommodationRequirementReviewRequired=True,
                           roomType=None, sharedWithName=None)
             continue
-        deferred = person.get('unresolvedSourceAccommodation')
-        if (deferred and existing is None and override and override.get('sharedRequirementDecision')
+        if (can_decide and override and override.get('sharedRequirementDecision')
                 and override['base'] == current and override.get('requirement') in {'REQUIRED', 'NO_ROOM'}):
             selected = override['requirement']
             room_type = person.get('unresolvedSourceRequiredRoomType')
@@ -199,14 +205,13 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
                 person.update(effective, roomType=room_type if selected == 'REQUIRED' else None,
                               sharedWithName=None, sourceOnlyPartner=True, accommodationRequirementReviewRequired=False)
                 continue
-        allow_no_dispo = deferred and existing is None and override and override.get('requirement') in {None, 'NO_DISPO'}
+        allow_no_dispo = can_decide and override and override.get('requirement') in {None, 'NO_DISPO'}
         if (deferred or current['accommodationRequirement'] == 'UNRESOLVED') and override and not allow_no_dispo:
             from imports.event_context import ImportValidationError
             raise ImportValidationError('ACCOMMODATION_REQUIREMENT_UNRESOLVED',
                 'Der Unterkunftsbedarf dieser Person wird nach dem Import im Athletendetail entschieden.')
-        if person.get('unresolvedSourceAccommodation'):
-            if existing is not None and not (person.get('deferredImportedPersonId') == existing.id
-                                             and can_defer_imported_requirement(existing)):
+        if deferred:
+            if not can_decide:
                 person.update(current)
                 issues.append({'code': 'ACCOMMODATION_REQUIREMENT_EXISTING_PERSON',
                                'message': 'Offener Unterkunftsbedarf darf bestehende Personen nicht überschreiben.',
@@ -266,8 +271,10 @@ def apply_preview_requirements(people, rooms=(), overrides=None, *, read_context
             person.update(roomType=None, sharedWithName=None)
         person['importAccommodationRequirement'] = proposed
         person['accommodationRequirementReviewRequired'] = review
-        if person['accommodationRequirement'] == 'NO_ROOM' and (
-                bool(existing.room_booking_memberships) if read_context is not None and existing else has_bookings(existing)):
+        release_ids = set((override or {}).get('releaseBookingIds', []))
+        remaining_bookings = (any(str(item.room_booking_id) not in release_ids for item in existing.room_booking_memberships)
+                              if read_context is not None and existing else has_bookings(existing))
+        if person['accommodationRequirement'] == 'NO_ROOM' and remaining_bookings:
             issues.append({'code': 'ACCOMMODATION_REQUIREMENT_BOOKINGS', 'message': BOOKING_MESSAGE,
                            'details': {'personKey': person.get('matchKey')}})
         elif (source_requirement(values)[1] and effective['accommodationRequirementSource'] != 'MANUAL'
@@ -350,6 +357,12 @@ def operative_value(field, value):
         return None
 
 
+def partner_identity(value, nation, people):
+    from excel_import import _match_room_partner
+    partner = _match_room_partner(value, nation, people)
+    return ('person', partner.get('existingAthleteId') or partner['matchKey']) if partner else ('text', (value or '').strip().casefold())
+
+
 def operative_source_values(person):
     source = person.get('entryAccommodationSource') or person
     return {field: str(source[field]) if source.get(field) is not None else None for field in OPERATIVE_FIELDS}
@@ -403,6 +416,7 @@ def apply_operative_accommodation(preview, people, rooms, context):
             by_person.setdefault(key, []).append(room)
     issues, adjusted, additions = [], {}, []
     for person in people:
+        person.pop('operativeDispositionRetained', None)
         key = person['matchKey']
         existing = _find_existing_athlete(person, context.athlete_maps)
         persisted = saved.get(existing.id, {}) if existing else {}
@@ -423,7 +437,8 @@ def apply_operative_accommodation(preview, people, rooms, context):
         related = by_person.get(key, [])
         evidence = operative_source_evidence(person, related, preview.get('sharedAccommodationIssues', []))
         partner = decisions.get('sharedWithName')
-        if partner and partner.get('sourceEvidence') != evidence['sharedWithName']:
+        partner_ids = lambda values: {partner_identity(value, person['nationCode'], people) for value in values}
+        if partner and partner_ids(partner.get('sourceEvidence', [])) != partner_ids(evidence['sharedWithName']):
             # A source submission is reviewed again in the composed draft, but
             # staging it must preserve the already imported manual wish.
             if preview.get('submissionSources') or 'sharedWithName' in staged:
@@ -435,14 +450,26 @@ def apply_operative_accommodation(preview, people, rooms, context):
             values[field] = value
             reported = source.get(field)
             reported_values = evidence[field]
-            if value != operative_value(field, reported) or any(
-                    value != operative_value(field, item) for item in reported_values):
+            same = (lambda other: partner_identity(value, person['nationCode'], people) == partner_identity(other, person['nationCode'], people)) if field == 'sharedWithName' else (lambda other: value == operative_value(field, other))
+            if not same(reported) or any(not same(item) for item in reported_values):
                 deviations[field] = {'source': ' / '.join(reported_values) or reported,
-                    'reviewRequired': (reported_values != decision['sourceEvidence'] if 'sourceEvidence' in decision
+                    'reviewRequired': ((partner_ids(reported_values) != partner_ids(decision['sourceEvidence']) if field == 'sharedWithName' else reported_values != decision['sourceEvidence']) if 'sourceEvidence' in decision
                                        else (bool(decision.get('legacy')) or (decision['source'] is not None and
                                         operative_value(field, reported) != operative_value(field, decision['source']))))}
         person['operativeAccommodationDeviations'] = deviations
         person['operativeAccommodationFields'] = sorted(values)
+        # A complete, current confirmation of the live disposition can retain
+        # it despite conflicting source requests. Never infer it from bookings.
+        person['operativeDispositionRetained'] = bool(existing and set(OPERATIVE_FIELDS) <= values.keys()
+            and all(field in decisions and decisions[field].get('sourceEvidence') == evidence[field]
+                    for field in OPERATIVE_FIELDS if field != 'sharedWithName')
+            and not any(item['reviewRequired'] for item in deviations.values())
+            and all(values[field] == getattr(existing, attribute) for field, attribute in OPERATIVE_FIELDS.items()
+                    if field != 'sharedWithName')
+            and (not values['sharedWithName'] or partner_identity(values['sharedWithName'], person['nationCode'], people)
+                 == partner_identity(existing.shared_with_name, person['nationCode'], people))
+            and person.get('accommodationRequirement') == requirement_projection(existing)['accommodationRequirement']
+            and existing.arrival_date and existing.departure_date and existing.arrival_date < existing.departure_date)
         person.setdefault('_operativeAccommodationOriginal', {}).update({field: person.get(field) for field in values})
         person.update(values)
         if 'sharedWithName' in values:
@@ -491,12 +518,12 @@ def apply_operative_accommodation(preview, people, rooms, context):
             # One person's missing dates can be filled without changing the
             # Room List's shared request or the other person's dates.
             continue
-        if 'roomType' in values and len(related) > 1:
+        if 'roomType' in values and len(related) > 1 and not person['operativeDispositionRetained']:
             issues.append({'code': 'OPERATIVE_ACCOMMODATION_PARTNER',
                 'message': 'Für diese Person sind mehrere Zimmerwünsche gemeldet. Bitte zuerst den Aufenthalt klären.',
                 'details': {'personKey': key, 'field': 'roomType'}})
             continue
-        if changes_dates and start and end and len(related) <= 1:
+        if changes_dates and start and end and (len(related) <= 1 or person['operativeDispositionRetained']):
             person['operativeStayReviewed'] = True
         if len(related) == 1:
             room = related[0]

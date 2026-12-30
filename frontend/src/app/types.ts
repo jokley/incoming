@@ -172,6 +172,7 @@ export interface AccommodationCoverage {
     bookingId: string; hotelId: string; hotelName: string | null; accommodationType?: 'STANDARD' | 'EXTERNAL';
     roomTypeId: string | null; roomTypeName: string | null; roomNumber: string | null;
     countsAsSingle: boolean; conflictCodes: string[];
+    releasePlanned?: boolean; otherOccupants?: Array<{id: string; name: string; releasePlanned?: boolean}>;
   }>;
   coveredIntervals: AccommodationInterval[];
   openIntervals: AccommodationInterval[];
@@ -563,8 +564,8 @@ export interface FisImportIssue {
 export type ImportControlKind = 'error'|'clarification'|'info';
 export interface ImportControl {
   quotaGroups?: Array<{name:string;family:string|null}>;
-  people:Array<{personKey:string;stayWindow?:StayWindow;accommodationCoverage?:AccommodationCoverage|null;competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null}>;quotaContexts:Array<{nation:string;group:string;gender:string}>;internalNote?:string|null}>;
-  issues:Array<{kind:ImportControlKind;code:string;message:string;personKeys:string[];source?:string|null;row?:number|null}>;
+  people:Array<{personKey:string;stayWindow?:StayWindow;existingAccommodation?:Record<OperativeAccommodationField,string>&{accommodationRequirement:AccommodationRequirement}|null;accommodationCoverage?:AccommodationCoverage|null;competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null}>;quotaContexts:Array<{nation:string;group:string;gender:string}>;internalNote?:string|null}>;
+  issues:Array<{kind:ImportControlKind;code:string;message:string;personKeys:string[];source?:string|null;row?:number|null;resolution?:'AUTO'|'MANUAL'|'CLARIFY'|'PROTECTED'}>;
   competitions:Array<{id:string;name:string;group:string|null;gender:string|null;family?:string|null;people:number;athletes:number;sportEntries?:Array<{nation:string;reported:number;regularMax:number|null;status?:'NUMERIC_OK'|'TITLE_COVERED'|'REVIEW_REQUIRED'|'INCOMPLETE'|'TEAM_RULE';reason?:string;sharedPoolRegularMax?:number;sharedPoolChampionStarters?:number;sharedPoolUnverifiedAdditional?:number;poolPersonKeys?:string[];aboveRegular:number;championStarters:number;unverifiedAdditional:number;personKeys:string[];champions:Array<{personKey:string;source:string}>;sharedPoolReported:number|null;allocationConfirmed:false}>}>;
 }
 
@@ -595,6 +596,7 @@ export type ImportedStaySection = OperativeStaySegment & {
 };
 
 export interface FisImportPreviewPerson extends AccommodationRateFields, AccommodationRequirementFields {
+  operativePartnerReviewOpen?: boolean;
   reportedAccommodationRequests?: FisAccommodationRequest[];
   fisCode?: string | null;
   unresolvedSourceAccommodation?: boolean;
@@ -655,7 +657,7 @@ export interface ImportChangePlan {
   requiresDestructiveConfirmation: boolean;
   people: Record<'create'|'update'|'unchanged'|'remove', Array<{personId:number|null;personKey?:string;name:string;fisCode?:string;competitorId?:string;competitionIds?:number[];competitions?:Array<{id:number;name:string;importCode:string}>;bookingIds?:number[];approvalId?:number;approvalApplicability?:string;changes?:Array<{field:string;old:unknown;new:unknown}>;before?:Record<string,string|null>;removalReason?:string}>> & {withheld?: Array<{personId?:number;groupKey?:string;name?:string;reason:string;person?:{firstname:string;lastname:string}}>};
   memberships: Record<'add'|'remove'|'unchanged',Array<{personId?:number;personKey?:string;name?:string;competitionId:number;competitionName?:string;reason?:string}>>;
-  operations: {legacy?:Array<{id:number;action:string}>;fis?:Array<{id:number;action:string;survivorId?:number}>;clearPartnerFields?:number[];bookingIds:number[];deleteEmptyBookingIds:number[];partnerIds:number[];partners?:Array<{id:number;name:string}>;bookings:Array<{id:number;check_in_date:string;check_out_date:string;counts_as_single:boolean}>};
+  operations: {legacy?:Array<{id:number;action:string}>;fis?:Array<{id:number;action:string;survivorId?:number}>;clearPartnerFields?:number[];bookingIds:number[];deleteEmptyBookingIds:number[];partnerIds:number[];partners?:Array<{id:number;name:string}>;bookings:Array<{id:number;hotelName?:string|null;removedPeople?:Array<{id:number;name:string}>;remainingPeople?:Array<{id:number;name:string}>;check_in_date:string;check_out_date:string;counts_as_single:boolean}>};
 }
 
 export interface FisImportPreview {

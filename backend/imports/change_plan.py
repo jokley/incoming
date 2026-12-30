@@ -254,10 +254,23 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
     if any(old[i].get('operative_stay_segments') for i in removed):
         raise ImportValidationError('OPERATIVE_STAY_SEGMENTS_PROTECTED',
             'Der Import würde eine Person mit manuell gepflegten Aufenthaltsabschnitten entfernen.')
-    affected_bookings = {o['room_booking_id'] for o in snapshot['occupants'] if o['athlete_id'] in removed}
-    empty_bookings = {bid for bid in affected_bookings if all(o['athlete_id'] in removed for o in snapshot['occupants'] if o['room_booking_id']==bid)}
-    removed_occupants = [o for o in snapshot['occupants'] if o['athlete_id'] in removed]
-    related_partner_ids = {o['athlete_id'] for o in snapshot['occupants'] if o['room_booking_id'] in affected_bookings and o['athlete_id'] not in removed}
+    releases = set()
+    for person in preview['people']:
+        command = preview.get('accommodationRequirementOverrides', {}).get(person['matchKey'], {})
+        booking_ids = command.get('releaseBookingIds', [])
+        if not booking_ids:
+            continue
+        existing = _find_existing_athlete(person, read_context.athlete_maps)
+        own = [o for o in snapshot['occupants'] if existing and o['athlete_id'] == existing.id
+               and str(o['room_booking_id']) in booking_ids]
+        if person['accommodationRequirement'] != 'NO_ROOM' or {str(o['room_booking_id']) for o in own} != set(booking_ids):
+            raise ImportValidationError('BOOKING_RELEASE_INVALID', 'Die vorgemerkten eigenen Belegungen bitte erneut prüfen.')
+        releases.update(o['id'] for o in own)
+    removed_occupants = [o for o in snapshot['occupants'] if o['athlete_id'] in removed or o['id'] in releases]
+    removed_ids = {o['id'] for o in removed_occupants}
+    affected_bookings = {o['room_booking_id'] for o in removed_occupants}
+    empty_bookings = {bid for bid in affected_bookings if all(o['id'] in removed_ids for o in snapshot['occupants'] if o['room_booking_id']==bid)}
+    related_partner_ids = {o['athlete_id'] for o in snapshot['occupants'] if o['room_booking_id'] in affected_bookings and o['id'] not in removed_ids}
     related_partner_ids |= {r['athlete_id'] for r in snapshot['legacy'] if r['shared_with_athlete_id'] in removed and r['athlete_id'] not in removed}
     related_partner_ids |= {i for r in snapshot['fis'] if r['person1_id'] in removed or r['person2_id'] in removed for i in (r['person1_id'],r['person2_id']) if i and i not in removed}
     all_people = {p['id']:p for p in snapshot['people']+snapshot['partners']}
@@ -290,7 +303,14 @@ def build_plan(preview, read_context, *, version=None, preserve_protected_remova
                 item['competitionName'] = competition.name
         if item.get('personId') in cancelled and competition_athlete_family(read_context.competitions_by_id[item['competitionId']]) in cancelled[item['personId']]:
             item['reason'] = 'Stornierte Meldung (Present = CANCELLED)'
-    plan['requiresDestructiveConfirmation']=bool(removed or member_changes['remove'])
+    plan['requiresDestructiveConfirmation']=bool(removed or releases or member_changes['remove'])
+    booking_objects = {item.room_booking_id: item.room_booking for person in read_context.athletes for item in person.room_booking_memberships}
+    for booking in plan['operations']['bookings']:
+        live = booking_objects.get(booking['id'])
+        booking['hotelName'] = live.hotel.name if live and live.hotel else None
+        for label, removing in (('removedPeople', True), ('remainingPeople', False)):
+            booking[label] = [dict(id=o['athlete_id'], name=f"{all_people[o['athlete_id']]['firstname']} {all_people[o['athlete_id']]['lastname']}")
+                for o in snapshot['occupants'] if o['room_booking_id'] == booking['id'] and (o['id'] in removed_ids) == removing]
     plan['digest']=digest(plan)
     return json.loads(encoded(plan))
 
@@ -315,19 +335,26 @@ def verify_plan(preview, plan):
 
 
 
-def apply_removals(plan):
+def apply_removals(plan, *, phase='all'):
     """Apply only reviewed stable IDs; preserve surviving booking fields/evidence."""
     removed={p['personId'] for p in plan['people']['remove']}
+    ops = plan['operations']
+    event_id = plan['eventId']
+    if removed and db.session.query(Athlete.id).filter(Athlete.id.in_(removed),Athlete.event_id!=event_id).first():
+        raise ImportValidationError('IMPORT_EVENT_MISMATCH','Eventfremde Löschung abgewiesen.')
+    if phase != 'people':
+        db.session.execute(sa.delete(RoomBookingOccupant).where(RoomBookingOccupant.id.in_([o['id'] for o in ops['removeOccupants']])))
+        for bid in ops['deleteEmptyBookingIds']:
+            if db.session.query(RoomBookingOccupant.id).filter_by(room_booking_id=bid).first():
+                raise ImportValidationError('STALE_PREVIEW','Zu löschende Buchung ist nicht mehr leer.')
+        db.session.execute(sa.delete(RoomBooking).where(RoomBooking.event_id==event_id,RoomBooking.id.in_(ops['deleteEmptyBookingIds'])))
+    if phase == 'bookings':
+        return
     # Membership withdrawal of a shared person must not delete that person.
     for item in plan['memberships']['remove']:
         if item.get('personId') and item['personId'] not in removed:
             db.session.execute(sa.delete(AthleteCompetition).where(AthleteCompetition.athlete_id==item['personId'],AthleteCompetition.athlete_id.in_(sa.select(Athlete.id).where(Athlete.event_id==plan['eventId'])),AthleteCompetition.competition_id==item['competitionId']))
     if not removed:return
-    event_id=plan['eventId']
-    if db.session.query(Athlete.id).filter(Athlete.id.in_(removed),Athlete.event_id!=event_id).first():
-        raise ImportValidationError('IMPORT_EVENT_MISMATCH','Eventfremde Löschung abgewiesen.')
-    ops=plan['operations']
-    db.session.execute(sa.delete(RoomBookingOccupant).where(RoomBookingOccupant.id.in_([o['id'] for o in ops['removeOccupants']])))
     for item in ops['legacy']:
         if item['action']=='DELETE':db.session.execute(sa.delete(RoomAssignment).where(RoomAssignment.id==item['id']))
         else:db.session.execute(sa.update(RoomAssignment).where(RoomAssignment.id==item['id']).values(shared_with_athlete_id=None))
@@ -337,10 +364,6 @@ def apply_removals(plan):
     db.session.execute(sa.update(Athlete).where(Athlete.event_id==event_id,Athlete.id.in_(ops['clearPartnerFields'])).values(shared_with_name=None))
     db.session.execute(sa.delete(AthleteCompetition).where(AthleteCompetition.athlete_id.in_(removed)))
     db.session.execute(sa.delete(Athlete).where(Athlete.event_id==event_id,Athlete.id.in_(removed)))
-    for bid in ops['deleteEmptyBookingIds']:
-        if db.session.query(RoomBookingOccupant.id).filter_by(room_booking_id=bid).first():
-            raise ImportValidationError('STALE_PREVIEW','Zu löschende Buchung ist nicht mehr leer.')
-    db.session.execute(sa.delete(RoomBooking).where(RoomBooking.event_id==event_id,RoomBooking.id.in_(ops['deleteEmptyBookingIds'])))
 
 
 def cancellation_source_proven(person_id, selected_families, event_id, nation, context):

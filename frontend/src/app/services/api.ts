@@ -1,4 +1,5 @@
 import type { ExcelDemand } from './planningCalculations';
+import { previewFisSelection, type FisUploadFile } from './importPreview';
 import { DatabaseGeneration } from './databaseGeneration';
 import { EventRequestScope } from '../events/eventRequestScope';
 import type { EventCapabilities } from '../events/activeEventStore';
@@ -995,13 +996,23 @@ class ApiService {
     return this.request(`/admin/world-champions${value.id ? '/' + value.id : ''}`, { method: value.id ? 'PUT' : 'POST', body: JSON.stringify(value) });
   }
 
-  async previewFisImport(files: File[], createSession = false, sessionId?: string, eventId?: string, snapshotScope:'AUTO'|'FULL_NATION'='AUTO'): Promise<FisImportPreview & { session?: ImportSession; alreadyImported?: boolean; knownFiles?:boolean; reusedKnownFiles?:boolean; knownFilesRequiresReview?:boolean; message?: string }> {
+  async inspectFisFiles(files: File[]): Promise<{files: FisUploadFile[]}> {
+    const selected = this.eventScope.eventId;
+    if (!selected) throw new Error('Bitte ein Event auswählen.');
+    const body = new FormData();
+    body.append('eventId', selected);
+    body.append('inspectOnly', 'true');
+    files.forEach(file => body.append('files', file));
+    return this.request('/import/fis/preview', {method: 'POST', body});
+  }
+
+  async previewFisImport(files: File[], createSession = false, sessionId?: string, eventId?: string, snapshotScope:'AUTO'|'FULL_NATION'='AUTO', officialConfirmation?: {token:string;candidateKeys:string[];confirmed:true}): Promise<FisImportPreview & { session?: ImportSession; alreadyImported?: boolean; knownFiles?:boolean; reusedKnownFiles?:boolean; knownFilesRequiresReview?:boolean; message?: string }> {
     const selected = this.eventScope.eventId;
     if (!selected || (eventId && eventId !== selected)) throw new Error('Importsession und aktiver Eventkontext müssen übereinstimmen.');
-    const formData = new FormData();
+    const formData = previewFisSelection(files, createSession, snapshotScope);
+    if (officialConfirmation) formData.append('officialConfirmation', JSON.stringify(officialConfirmation));
     formData.append('snapshotScope',snapshotScope);
     if (createSession && snapshotScope === 'AUTO') formData.append('reuseKnownFiles','true');
-    files.forEach((file) => formData.append('files', file));
     if (createSession) formData.append('createSession', 'true');
     if (sessionId) formData.append('sessionId', sessionId);
     formData.append('eventId', selected);
@@ -1023,16 +1034,17 @@ class ApiService {
   async getImportSessionHistory(id: string): Promise<Pick<ImportSession, 'history'>> {
     return this.request(`/import/sessions/${id}?view=history`);
   }
-  async stageOperativeAccommodation(sessionId: string, personKey: string, changes: {
+  async stageOperativeAccommodation<Validate extends boolean = false>(sessionId: string, personKey: string, changes: {
     accommodationRequirement?: AccommodationRequirement | null;
     accommodationRateCategory?: 'STANDARD' | 'SPECIAL';
     operativeAccommodation?: import('../types').OperativeAccommodationChanges;
     confirmOperativeFields?: import('../types').OperativeAccommodationField[];
+    releaseBookingIds?: string[];
     officialFields?: import('../types').SharedOfficialDecision[];
     staySections?: import('../types').OperativeStaySegment[];
-  }, review: {versionId: string; planDigest: string; reason: string}): Promise<ImportSession> {
+  }, review: {versionId: string; planDigest: string; reason: string}, validateOnly?: Validate): Promise<Validate extends true ? {canSave: boolean; fieldErrors: {field: string; message: string}[]} : ImportSession> {
     return this.request(`/import/sessions/${sessionId}/accommodation-requirements/${encodeURIComponent(personKey)}?view=workspace`, {
-      method: 'PATCH', body: JSON.stringify({...changes, ...review}),
+      method: 'PATCH', body: JSON.stringify({...changes, ...review, validateOnly, requireComplete: true}),
     });
   }
   async stageSingleRoomQuotaExemption(sessionId: string, personKey: string, reason: SingleRoomQuotaExemptReason): Promise<ImportSession> {

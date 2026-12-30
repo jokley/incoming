@@ -116,6 +116,17 @@ test('CAN-style takeover shows four removals and no booking warning or checkbox'
  assert.match(protectedSummary,/Geschützt/);
 });
 
+test('shared accommodation conflict requires joint review even with current sources', () => {
+  const html = renderToStaticMarkup(createElement(PrimaryAction, {
+    session: {...sourceSession, status:'DRAFT'}, files:[], loading:false, confirming:false,
+    preview: {...preview, isValid:false, errors:[{code:'IMPORT_SHARED_ACCOMMODATION_CONFLICT'}],
+      submissionSources:{Snowboard:1, Freestyle:2}, changePlan:importPlan},
+    onPreview:()=>{}, onRecheck:()=>{}, onOpenTask:()=>{}, onImport:()=>{},
+  }));
+  assert.match(html, /Gemeinsame Prüfung fortsetzen/);
+  assert.doesNotMatch(html, /Importieren|Übernahme prüfen/);
+});
+
 test('blocked drafts offer recheck; stale approval never offers import',()=>{
  const cases=[
   {files:[{},{}],label:'Dateien prüfen',status:'APPROVED'},

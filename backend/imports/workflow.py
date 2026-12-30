@@ -230,6 +230,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
     shared_issues=[]
     official_issues = []
     reviews = field_reviews(versions[0].session) if len(sources) == 2 else {}
+    reviews.update(getattr(context, 'official_field_reviews', {}))
     unresolved_warnings=[]
     allow_unresolved = not consistency_only if allow_unresolved is None else allow_unresolved
     imported=imported_submission_ids(versions[0].session)
@@ -274,7 +275,7 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             or existing.single_room_quota_exempt_reason
         ))
 
-    def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False):
+    def compatible_partner(person, source, start, end, *, identical=False, importing_remaining=False, reopening=False):
         key = person['matchKey']
         rooms = [r for r in source.get('rooms', []) if key in (r.get('person1Key'), r.get('person2Key'))]
         paired = [r for r in rooms if r.get('person2Key') or r.get('sharedWithRawName')]
@@ -324,6 +325,15 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                     or any(r not in paired and member_key in (r.get('person1Key'), r.get('person2Key')) for r in source['rooms'])):
                 return False
             existing = _find_existing_athlete(member, context.athlete_maps)
+            # A fresh pair of files has no imported version IDs. A source-only
+            # partner still has their own stay, never an operative pairing.
+            if (reopening and existing and not existing.shared_with_name
+                    and (existing.arrival_date, existing.departure_date) == periods[member_key]
+                    and (existing.accommodation_requirement == 'UNRESOLVED' or (
+                        existing.accommodation_requirement == 'REQUIRED'
+                        and normalize_string(existing.room_type) == 'double shared'))
+                    and can_defer_imported_requirement(existing, reopen=True)):
+                continue
             if existing and staggered:
                 member_start, member_end = periods[member_key]
                 if identical and protected_accommodation(existing, member_start, member_end):
@@ -470,23 +480,23 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                                          and not existing.room_booking_memberships)
                         imported_requirement = (left if prior_version.id in imported and version.id not in imported
                                                 else right if version.id in imported and prior_version.id not in imported else None)
+                        same_stay = same_person and existing.arrival_date == agreed_start and existing.departure_date == agreed_end
+                        reopening = same_stay and existing.accommodation_requirement == 'UNRESOLVED'
                         importing_remaining = bool(
-                            same_person and not identical and imported_requirement
-                            and (
-                                existing.accommodation_requirement == existing.accommodation_requirement_import_value == imported_requirement
-                                or (existing.accommodation_requirement == 'UNRESOLVED'
-                                    and existing.accommodation_requirement_import_value is None)
-                            )
-                            and can_defer_imported_requirement(existing)
-                            and existing.arrival_date == agreed_start and existing.departure_date == agreed_end
+                            same_stay and (reopening or (
+                                not identical and imported_requirement
+                                and existing.accommodation_requirement == existing.accommodation_requirement_import_value == imported_requirement
+                            ))
+                            and can_defer_imported_requirement(existing, reopen=reopening)
                         )
                         protected = same_person and protected_accommodation(existing, agreed_start, agreed_end)
-                        if protected:
+                        if protected or (reopening and not importing_remaining):
                             retained_decision = existing
                         else:
                             safe_conflict = all(
                                 p['matchKey'] not in facts.get('accommodationRequirementOverrides', {})
-                                and compatible_partner(p, facts, agreed_start, agreed_end, identical=identical, importing_remaining=importing_remaining)
+                                and compatible_partner(p, facts, agreed_start, agreed_end, identical=identical,
+                                                       importing_remaining=importing_remaining, reopening=reopening)
                                 for p, facts in ((target, prior_source), (incoming, source))
                             )
                             can_defer = safe_conflict and ((existing is None and other is None) or importing_remaining)
@@ -502,10 +512,11 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
                 if can_defer or (retained_decision is not None and retained_decision.accommodation_requirement == 'UNRESOLVED'):
                     warning = issue(target, incoming, conflicts, left, right)
                     warning['code'] = 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED'
-                    warning['message'] = 'Person kann importiert werden. Unterkunftsbedarf bleibt offen; Disposition erst nach Entscheidung im Athletendetail.'
+                    warning['message'] = ('Unterkunftsbedarf hier entscheiden oder nach dem Import im Athletendetail klären.'
+                                          if can_defer else 'Unterkunftsbedarf bleibt offen. Bestehende Unterkunft im Athletendetail prüfen.')
                     unresolved_warnings.append(warning)
                     if deferred_imported_id is not None:
-                        target['deferredImportedPersonId'] = deferred_imported_id
+                        target.update(deferredImportedPersonId=deferred_imported_id, existingAthleteId=deferred_imported_id)
                     required_source = target if left == 'REQUIRED' else incoming
                     required_type = (required_source.get('entryAccommodationSource') or required_source).get('roomType')
                     target.update(
@@ -717,7 +728,8 @@ def merge_submission_previews(versions, *, consistency_only=False, read_context=
             prior = prior_requirement_decisions[key]
             if (existing and existing.accommodation_requirement_source == 'MANUAL'
                     and existing.accommodation_requirement == prior['requirement']):
-                commands[key] = {**prior, 'base': requirement_projection(existing)}
+                commands[key] = {**{field: value for field, value in prior.items() if field != 'releaseBookingIds'},
+                                 'base': requirement_projection(existing)}
     result['submissionSources']={(s.get('replacementScope') or {})['family']:v.id for v,s in sources}
     result['submissionSourceDigests']={str(v.id):digest(json.loads(v.preview_json)) for v,_ in sources}
     result['replacementScope']={'kind':'SPORT_FAMILY','families':sorted(result['submissionSources'])}
@@ -740,16 +752,13 @@ def require_submission_sources(session, preview):
 def importable_preview(preview, read_context):
     """Project person-scoped failures into the existing withheld roster."""
     from excel_import import recalculate_fis_import_preview
+    from import_control import PERSON_REVIEW_ERRORS
 
     withheld = {}
     people = {person['matchKey']: person for person in preview['people']}
     for issue in preview.get('errors', []):
         key = (issue.get('details') or {}).get('personKey')
-        if key not in people or issue['code'] not in {
-                'ACCOMMODATION_REQUIREMENT_BOOKINGS', 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
-                'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY',
-                'ACCOMMODATION_REQUIREMENT_SEGMENTS_PROTECTED', 'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
-                'IMPORT_SHARED_STAY_SECTIONS', 'IMPORT_STAY_SECTION_SOURCE_CHANGED', 'IMPORT_SHARED_PERSON_CONFLICT'}:
+        if key not in people or issue['code'] not in PERSON_REVIEW_ERRORS:
             return preview  # Unattributed errors or failed source validation protect the whole snapshot.
         withheld.setdefault(key, issue['message'])
     if not withheld or set(withheld) == people.keys():
@@ -796,33 +805,18 @@ def require_submission_consistency(session, preview, *, withheld=()):
         if (not preview.get('submissionSources')
                 and any(person.get('sharedOfficialReview') for person in merged['people'])):
             raise ImportValidationError('IMPORT_SHARED_PERSON_CONFLICT', 'Geprüfte Official-Angaben nur im gemeinsamen Nationsentwurf übernehmen.')
-        deferred = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
-                    if command.get('sharedDeferral') and command.get('requirement') == 'UNRESOLVED'}
-        from .shared_accommodation import is_shared_requirement_conflict
-        reviewed = {key for key, command in preview.get('accommodationRequirementOverrides', {}).items()
-                    if command.get('sharedRequirementDecision')}
-        from .shared_accommodation import section_matches, section_resolves, operative_stay_resolves
+        from .shared_accommodation import section_matches, reviewed_accommodation_resolves
         sections = {p['matchKey']: evidence for p in preview['people']
                     if (evidence := merged.get('staySectionProposals', {}).get(p['matchKey']))
                     and section_matches(p.get('operativeStaySegments', []), evidence)
                     and preview.get('submissionSources') == merged.get('submissionSources')}
-        reviewed_partners = {p['matchKey'] for p in preview['people']
-                             if (p.get('accommodationRequirement') == 'NO_ROOM'
-                                 and p.get('accommodationRequirementSource') == 'MANUAL'
-                                 or 'sharedWithName' in p.get('operativeAccommodationFields', ()))}
         people_by_key = {person['matchKey']: person for person in preview['people']}
-        conflicts=[e for e in merged.get('errors',[]) if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT','IMPORT_SHARED_STAY_SECTIONS','IMPORT_STAY_SECTION_SOURCE_CHANGED'}
-                   and (e.get('details') or {}).get('personKey') not in withheld
-                   and not section_resolves(e, sections)
-                   and not (preview.get('submissionSources') == merged.get('submissionSources')
-                            and operative_stay_resolves(e, people_by_key))
-                   and not (e.get('details', {}).get('conflictKind') == 'PARTNER_WISH'
-                            and e['details']['personKey'] in reviewed_partners
-                            and preview.get('submissionSources') == merged.get('submissionSources'))
-                   and not (preview.get('submissionSources') == merged.get('submissionSources')
-                            and e in merged.get('sharedAccommodationIssues', [])
-                            and ((e.get('details') or {}).get('personKey') in deferred
-                                 or (is_shared_requirement_conflict(e) and e['details']['personKey'] in reviewed)))]
+        conflicts = [e for e in merged.get('errors', [])
+                     if e.get('code') in {'IMPORT_SHARED_ACCOMMODATION_CONFLICT', 'IMPORT_SHARED_STAY_SECTIONS', 'IMPORT_STAY_SECTION_SOURCE_CHANGED'}
+                     and (e.get('details') or {}).get('personKey') not in withheld
+                     and not (preview.get('submissionSources') == merged.get('submissionSources')
+                              and reviewed_accommodation_resolves(e, people_by_key,
+                                  preview.get('accommodationRequirementOverrides', {}), sections))]
         if conflicts:raise ImportValidationError(conflicts[0]['code'],conflicts[0]['message'],details={'issues':conflicts})
 
 

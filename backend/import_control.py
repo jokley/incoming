@@ -1,11 +1,20 @@
 """Import explanations and append-only nation contacts; quota decisions stay separate."""
-from accommodation_requirements import NO_BOOKABLE_DEMAND
+from accommodation_requirements import NO_BOOKABLE_DEMAND, OPERATIVE_FIELDS, requirement_projection
 from collections import defaultdict
 from quota_service import quota_keys, is_athlete, athlete_quota_contexts
 
-CLARIFY = {'ACCOMMODATION_DEFERRED', 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'ROOM_PARTNER_NOT_FOUND','ROOM_PERSON_NOT_FOUND','ROOM_DUPLICATE_SINGLE','ROOM_CONFLICTING_STAY',
+CLARIFY = {'ACCOMMODATION_DEFERRED', 'IMPORT_SHARED_ACCOMMODATION_UNRESOLVED', 'IMPORT_ACCOMMODATION_RETAINED', 'ROOM_PARTNER_REVIEW_OPEN', 'ROOM_PARTNER_NOT_FOUND','ROOM_PERSON_NOT_FOUND','ROOM_DUPLICATE_SINGLE','ROOM_CONFLICTING_STAY',
            'ROOM_NO_DAY_OVERLAP','ENTRY_QUOTA_MEMBERSHIP_UNRESOLVED','ATHLETE_TARIFF_UNRESOLVED',
-           'QUOTA_SINGLE_ROOMS_EXCEEDED','QUOTA_ATHLETE_EXCEEDED'}
+           'QUOTA_SINGLE_ROOMS_EXCEEDED','QUOTA_ATHLETE_EXCEEDED','ENTRY_FUNCTION_UNRESOLVED'}
+
+PERSON_REVIEW_ERRORS = frozenset({
+    'ACCOMMODATION_REQUIREMENT_BOOKINGS', 'ACCOMMODATION_REQUIREMENT_SOURCE_CONFLICT',
+    'ACCOMMODATION_REQUIREMENT_SEPARATE_STAYS', 'ACCOMMODATION_REQUIREMENT_PARTNER_STAY',
+    'ACCOMMODATION_REQUIREMENT_SEGMENTS_PROTECTED', 'IMPORT_SHARED_ACCOMMODATION_CONFLICT',
+    'IMPORT_SHARED_STAY_SECTIONS', 'IMPORT_STAY_SECTION_SOURCE_CHANGED', 'IMPORT_SHARED_PERSON_CONFLICT',
+    'OPERATIVE_ACCOMMODATION_PARTNER', 'OPERATIVE_ACCOMMODATION_STAY',
+    'OPERATIVE_ACCOMMODATION_OFFICIAL_FUNCTION',
+})
 
 
 def _has_proven_segment_partner(segment):
@@ -50,7 +59,8 @@ def build_import_control(preview, context):
                 by_room[room.get('rowNumber')].add(str(key));person_rooms[str(key)].append(room)
     issues=[];known_keys=set(by_key);allowances=athlete_quota_contexts(people)
     def add(kind,code,message,keys=(),source=None,row=None):
-        issues.append(dict(kind=kind,code=code,message=message,personKeys=sorted(set(keys)&known_keys),source=source,row=row))
+        resolution = ('MANUAL' if code in PERSON_REVIEW_ERRORS and keys else 'PROTECTED') if kind == 'error' else 'CLARIFY' if kind == 'clarification' else 'AUTO'
+        issues.append(dict(kind=kind,code=code,message=message,personKeys=sorted(set(keys)&known_keys),source=source,row=row,resolution=resolution))
     for kind,items in [('error',preview.get('errors',[])),('warning',preview.get('warnings',[]))]:
         for issue in items:
             code=issue['code'];details=issue.get('details') or {};row=details.get('row') or details.get('rowNumber')
@@ -78,8 +88,19 @@ def build_import_control(preview, context):
         if athlete is None and getattr(context, 'athlete_maps', None) is not None:
             athlete = _find_existing_athlete(p, context.athlete_maps)
         bookings = [membership.room_booking for membership in athlete.room_booking_memberships] if athlete else []
+        coverage = athlete_accommodation_coverage(athlete, bookings) if athlete else None
+        if coverage:
+            releases = preview.get('accommodationRequirementOverrides', {}).get(key, {}).get('releaseBookingIds', [])
+            planned = {item['id'] for item in (preview.get('changePlan') or {}).get('operations', {}).get('removeOccupants', [])}
+            by_id = {str(booking.id): booking for booking in bookings}
+            for segment in coverage['segments']:
+                segment['releasePlanned'] = segment['bookingId'] in releases
+                segment['otherOccupants'] = [dict(id=str(item.athlete_id), name=f'{item.athlete.firstname} {item.athlete.lastname}', releasePlanned=item.id in planned)
+                    for item in by_id[segment['bookingId']].occupants if item.athlete_id != athlete.id]
         rows.append(dict(personKey=key,competitions=memberships,
-            accommodationCoverage=athlete_accommodation_coverage(athlete, bookings) if athlete else None,
+            existingAccommodation=({**requirement_projection(athlete), **{field: str(getattr(athlete, attr) or '')
+                for field, attr in OPERATIVE_FIELDS.items()}} if athlete else None),
+            accommodationCoverage=coverage,
             stayWindow=assess_stay(p.get('arrivalDate'),p.get('departureDate'),
                 resolved if all(resolved) else [],
                 schedule,p.get('accommodationRequirement')),
